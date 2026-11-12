@@ -132,7 +132,13 @@ func (a *APNsSender) Send(ctx context.Context, d Delivery) Result {
 	req.Header.Set("authorization", "bearer "+token)
 	req.Header.Set("apns-topic", a.config.BundleID)
 	req.Header.Set("apns-push-type", "alert")
-	req.Header.Set("apns-priority", "10")
+	now := time.Now()
+	req.Header.Set("apns-priority", apnsPriority(d.Urgency.orNormal()))
+	// Apple holds an undeliverable notification until this instant, then drops it.
+	req.Header.Set("apns-expiration", strconv.FormatInt(now.Add(d.TTL(now)).Unix(), 10))
+	if d.Topic != "" {
+		req.Header.Set("apns-collapse-id", d.Topic)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	if d.CorrelationID != "" {
 		req.Header.Set("X-Correlation-ID", d.CorrelationID)
@@ -152,6 +158,15 @@ func (a *APNsSender) Send(ctx context.Context, d Delivery) Result {
 		res.RetryAfter = time.Duration(min(seconds, 300)) * time.Second
 	}
 	return res
+}
+
+// apnsPriority maps urgency to Apple's two levels: 10 delivers at once, 5
+// lets the device batch delivery to save power.
+func apnsPriority(u Urgency) string {
+	if u == UrgencyLow || u == UrgencyVeryLow {
+		return "5"
+	}
+	return "10"
 }
 
 func classifyAPNs(status int) Result {

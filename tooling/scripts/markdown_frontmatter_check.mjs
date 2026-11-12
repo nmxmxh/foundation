@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 
@@ -29,7 +29,13 @@ console.log("markdown frontmatter check passed");
 function* walkMarkdown(dir) {
   for (const entry of readdirSync(dir).sort()) {
     const full = path.join(dir, entry);
-    const stat = statSync(full);
+    // lstat, not stat: build trees link to artefacts that may not exist (a
+    // Tauri jniLibs .so pointing into target/), and following a link can
+    // also loop. Documentation is never reached through a symlink.
+    const stat = lstatSync(full);
+    if (stat.isSymbolicLink()) {
+      continue;
+    }
     if (stat.isDirectory()) {
       if (skipDirNames.has(entry) || skipRelPaths.has(rel(full))) {
         continue;

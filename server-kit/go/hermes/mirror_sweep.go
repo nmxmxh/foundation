@@ -31,6 +31,12 @@ import (
 // ascending updated_at order, calling visit with each materialized record and
 // its updated_at. Implementations must bound their reads (LIMIT); the sweeper
 // re-polls immediately while a source keeps yielding rows.
+//
+// WARNING: a time cursor can skip a row permanently. updated_at = NOW() is the
+// start time of the writing transaction, not its commit time. A transaction
+// that starts first and commits last lands behind a cursor that already moved
+// past it, and only a restart (a full sync) recovers it. Use ChangedInCommits
+// with AddCommitSource for any table that can carry a change_xid column.
 type ChangedSince func(ctx context.Context, cursor time.Time, visit func(rec database.DomainRecord, updatedAt time.Time) error) error
 
 // DeletedSince streams record identities deleted after cursor, in ascending
@@ -61,6 +67,10 @@ type MirrorSweepOptions struct {
 	Interval time.Duration
 	// BatchSize bounds each UpsertRecords push (default 256).
 	BatchSize int
+	// CommitHorizon reads the oldest in-progress transaction ID. Commit
+	// sources (AddCommitSource) require it. Wire it to database.CommitHorizon
+	// on the database the sources read.
+	CommitHorizon CommitHorizonFunc
 }
 
 // MirrorSweepStats exposes sweeper progress for health/debug surfaces.
@@ -111,6 +121,7 @@ type mirrorSource struct {
 	changed        ChangedSince
 	deleted        DeletedSince
 	deletedRecords DeletedRecordsSince
+	committed      ChangedInCommits
 
 	// mu guards cursor for the whole of one sweep of this source, so a
 	// signal-driven SweepSource and a periodic SweepOnce cannot interleave on
@@ -118,6 +129,9 @@ type mirrorSource struct {
 	// reason to wait for each other.
 	mu     sync.Mutex
 	cursor time.Time
+	// commitCursor is the low bound of the next commit window. It is used
+	// only by a commit source, and it is always a past horizon.
+	commitCursor uint64
 
 	// dirty means "somebody said this source moved and nothing has swept it
 	// since". It is a flag rather than a queue because that is what makes a
@@ -350,6 +364,15 @@ func (m *MirrorSweeper) sweepOne(ctx context.Context, src *mirrorSource) (int, e
 	src.dirty.Store(false)
 	src.mu.Lock()
 	defer src.mu.Unlock()
+	if src.committed != nil {
+		n, next, err := m.sweepCommits(ctx, src)
+		m.swept.Add(int64(n))
+		if err != nil {
+			return n, err
+		}
+		src.commitCursor = next
+		return n, nil
+	}
 	n, next, err := m.sweepSource(ctx, src)
 	m.swept.Add(int64(n))
 	if err != nil {

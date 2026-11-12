@@ -15,3 +15,4 @@ DROP TABLE IF EXISTS foundation_event_log CASCADE;
 DROP TABLE IF EXISTS governance_state_records CASCADE;
 DROP TABLE IF EXISTS users CASCADE;
 DROP FUNCTION IF EXISTS update_updated_at_column CASCADE;
+DROP FUNCTION IF EXISTS foundation_stamp_change_xid CASCADE;

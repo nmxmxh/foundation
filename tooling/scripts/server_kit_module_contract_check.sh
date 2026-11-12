@@ -132,9 +132,10 @@ check_file_contains "registry exposes dispatch metrics snapshot" "$kit/registry/
 check_file_contains "registry tracks unknown event types" "$kit/registry/registry.go" "unknownEvents"
 check_file_contains "registry tests unknown event metrics" "$kit/registry/registry_test.go" "UnknownEvents"
 
-check_no_match "server-kit avoids raw process exits in library code" "\\bos\\.Exit\\s*\\(" "$kit" --glob '*.go' --glob '!**/*test.go'
+check_no_match "server-kit avoids raw process exits in library code" "\\bos\\.Exit\\s*\\(" "$kit" --glob '*.go' --glob '!**/*test.go' --glob '!**/cmd/**'
 check_no_match "server-kit avoids stdlib log package outside logger module" "\"log\"|\"log/slog\"" "$kit" --glob '*.go' --glob '!**/logger/**' --glob '!**/*test.go'
-check_no_match "server-kit avoids fmt.Print diagnostics in library code" "fmt\\.Print(f|ln)?\\s*\\(" "$kit" --glob '*.go' --glob '!**/*test.go'
+# cmd/ programs are command-line tools whose output IS their interface.
+check_no_match "server-kit avoids fmt.Print diagnostics in library code" "fmt\\.Print(f|ln)?\\s*\\(" "$kit" --glob '*.go' --glob '!**/*test.go' --glob '!**/cmd/**'
 check_no_match "Hermes byte estimator avoids formatting values" "fmt\\.Sprintf" "$kit/hermes/indexes.go"
 check_no_match "server-kit avoids deprecated grpc dialing APIs" "grpc\\.Dial(Context)?\\s*\\(|grpc\\.WithBlock\\s*\\(" "$kit" --glob '*.go' --glob '!**/*test.go'
 check_no_match "server-kit avoids unmanaged goroutine launch in request/router modules" "\\bgo\\s+func\\s*\\(" "$kit/httpapi" "$kit/graceful" "$kit/bootstrap" --glob '*.go' --glob '!**/*test.go'

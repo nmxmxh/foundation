@@ -1235,8 +1235,9 @@ func parseDataJSON(data []byte) (RecordData, error) {
 	if len(data) == 0 {
 		return nil, nil
 	}
+	// Decode directly. json.Unmarshal would scan the input once before it calls UnmarshalJSON.
 	var parsed RecordData
-	if err := json.Unmarshal(data, &parsed); err != nil {
+	if err := parsed.UnmarshalJSON(data); err != nil {
 		return nil, err
 	}
 	return parsed, nil

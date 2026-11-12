@@ -102,8 +102,9 @@ Usage:
   ovasabi update --project-dir=../trader_os_v1 [options]
   ovasabi refresh --project-dir=../trader_os_v1 [--dry-run] [--acknowledge-seed-drift]
   ovasabi fleet-update [--dry-run] [--force] [--validate] [--verify-idempotence]
-  ovasabi add feature <name> --commands=create,assign,complete [--projection=list] [--offline] [--realtime]
-  ovasabi agent graph [--capability=live_projection]
+  ovasabi add feature <name> --commands=create,assign --paths=internal/service/task/ [--projection=list] [--offline] [--realtime]
+  ovasabi agent graph [--capability=live_projection | --path=server-kit/go/hermes/ | --package=hermes | --list]
+  ovasabi agent risk --paths=internal/service/task/ [--from-git]
   ovasabi agent check --file=.foundation/changes/review-task.json
   ovasabi agent evidence --plan=.foundation/changes/review-task.json
   ovasabi license verify [options]
@@ -118,7 +119,7 @@ distribution and licensing boundary used by package-registry installs.`)
 
 func (a app) runAdd(ctx context.Context, args []string) error {
 	if len(args) < 2 || args[0] != "feature" {
-		return errors.New("usage: ovasabi add feature <name> --commands=create,assign [options]")
+		return errors.New("usage: ovasabi add feature <name> --commands=create,assign --paths=internal/service/<name>/ [options]")
 	}
 	feature := args[1]
 	if feature == "" {
@@ -134,10 +135,8 @@ func (a app) runAdd(ctx context.Context, args []string) error {
 	}
 	scriptArgs := []string{"plan", "--feature", feature, "--project-dir", projectDir}
 	for _, arg := range args[2:] {
-		if strings.HasPrefix(arg, "--commands=") {
-			scriptArgs = append(scriptArgs, "--commands", strings.TrimPrefix(arg, "--commands="))
-		} else if strings.HasPrefix(arg, "--projection=") {
-			scriptArgs = append(scriptArgs, "--projection", strings.TrimPrefix(arg, "--projection="))
+		if index := strings.IndexByte(arg, '='); strings.HasPrefix(arg, "--") && index > 2 {
+			scriptArgs = append(scriptArgs, arg[:index], arg[index+1:])
 		} else {
 			scriptArgs = append(scriptArgs, arg)
 		}
@@ -147,7 +146,7 @@ func (a app) runAdd(ctx context.Context, args []string) error {
 
 func (a app) runAgent(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: ovasabi agent graph|check|evidence [options]")
+		return errors.New("usage: ovasabi agent graph|risk|check|evidence [options]")
 	}
 	foundationDir, err := discoverFoundationDir()
 	if err != nil {

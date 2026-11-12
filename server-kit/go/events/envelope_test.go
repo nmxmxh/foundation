@@ -280,7 +280,8 @@ func TestValidateLazyMetadataFastPath(t *testing.T) {
 			mut: func(_ *Envelope, pb *foundationpb.Metadata) {
 				pb.ExtrasJson = []byte("{not json")
 			},
-			wantErr: "invalid character",
+			// Extras decode in one pass through the extension parser, not encoding/json.
+			wantErr: "extension JSON",
 		},
 	}
 	for name, tc := range cases {

@@ -100,8 +100,9 @@ func (w *WebPush) Send(ctx context.Context, d Delivery) Result {
 		Subscriber:      w.config.Subject,
 		VAPIDPublicKey:  w.config.PublicKey,
 		VAPIDPrivateKey: w.config.PrivateKey,
-		TTL:             3600,
-		Urgency:         webpush.UrgencyNormal,
+		TTL:             int(d.TTL(time.Now()) / time.Second),
+		Urgency:         webpush.Urgency(d.Urgency.orNormal()),
+		Topic:           d.Topic,
 		HTTPClient:      w.client,
 	})
 	if err != nil {

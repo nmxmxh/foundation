@@ -137,6 +137,50 @@ services:
       retries: 5
       start_period: 30s
 
+  # Background worker: runs scheduled and enqueued River jobs. Same image as
+  # the server, different command. Without this service no scheduled job runs.
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: final
+      args:
+        GO_VERSION: "${GO_VERSION:-1.26.10}"
+        ALPINE_VERSION: "${ALPINE_VERSION:-3.23}"
+        CACHE_NAMESPACE: "${DOCKER_CACHE_NAMESPACE:-ovasabi-foundation-v1}"
+        VERSION: "${VERSION:-dev}"
+    container_name: ${SERVICE_NAME:-{{PROJECT_NAME}}}-worker
+    command: ["./worker"]
+    stop_grace_period: 35s
+    depends_on:
+      app-redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: on-failure:3
+    healthcheck:
+      disable: true
+    environment:
+      APP_ENV: "${APP_ENV:-production}"
+      GOMEMLIMIT: "${WORKER_GOMEMLIMIT:-256MiB}"
+      GOGC: "${WORKER_GOGC:-80}"
+      DATABASE_URL: "${DATABASE_URL:-}"
+      DB_HOST: "${DB_HOST:-app-postgres}"
+      DB_PORT: "${DB_PORT:-5432}"
+      DB_USER: "${DB_USER:-postgres}"
+      DB_PASSWORD: "${DB_PASSWORD:-postgres}"
+      DB_NAME: "${DB_NAME:-{{PROJECT_NAME}}}"
+      DB_SSLMODE: "${DB_SSLMODE:-disable}"
+      DB_QUERY_TIMEOUT: "${DB_QUERY_TIMEOUT:-250ms}"
+      REDIS_URL: "redis://:${REDIS_PASSWORD:-redis}@app-redis:6379"
+      REDIS_PREFIX: "${REDIS_PREFIX:-{{PROJECT_NAME}}}"
+      JWT_SECRET: "${JWT_SECRET:-dev-change-me}"
+      JWT_SECRET_KEY: "${JWT_SECRET_KEY:-dev-change-me}"
+      ALLOWED_ORIGINS: "${ALLOWED_ORIGINS:-}"
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+    networks:
+      - app-network
+
   # Database Migrations
   migrate:
     build:

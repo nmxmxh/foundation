@@ -59,8 +59,40 @@ type fcmPayload struct {
 }
 
 type fcmMessage struct {
-	Token string          `json:"token"`
-	Data  json.RawMessage `json:"data,omitempty"`
+	Token   string          `json:"token"`
+	Data    json.RawMessage `json:"data,omitempty"`
+	Android *fcmAndroid     `json:"android,omitempty"`
+	APNs    *fcmHeaders     `json:"apns,omitempty"`
+	WebPush *fcmHeaders     `json:"webpush,omitempty"`
+}
+
+type fcmAndroid struct {
+	TTL         string `json:"ttl"`
+	Priority    string `json:"priority"`
+	CollapseKey string `json:"collapse_key,omitempty"`
+}
+
+type fcmHeaders struct {
+	Headers map[string]string `json:"headers"`
+}
+
+// fcmDeliveryOptions carries a delivery's lifetime, urgency, and topic into
+// each platform block FCM forwards: Android, APNs, and Web Push.
+func fcmDeliveryOptions(d Delivery, now time.Time) (*fcmAndroid, *fcmHeaders, *fcmHeaders) {
+	ttl := d.TTL(now)
+	seconds := strconv.Itoa(int(ttl / time.Second))
+	urgency := d.Urgency.orNormal()
+	android := &fcmAndroid{TTL: seconds + "s", Priority: "NORMAL", CollapseKey: d.Topic}
+	if urgency == UrgencyHigh {
+		android.Priority = "HIGH"
+	}
+	apns := map[string]string{"apns-priority": apnsPriority(urgency), "apns-expiration": strconv.FormatInt(now.Add(ttl).Unix(), 10)}
+	web := map[string]string{"TTL": seconds, "Urgency": string(urgency)}
+	if d.Topic != "" {
+		apns["apns-collapse-id"] = d.Topic
+		web["Topic"] = d.Topic
+	}
+	return android, &fcmHeaders{apns}, &fcmHeaders{web}
 }
 
 // Send delivers one notification to FCM v1.
@@ -86,10 +118,14 @@ func (f *FCMSender) Send(ctx context.Context, d Delivery) Result {
 		raw = wrapped
 	}
 
+	android, apns, web := fcmDeliveryOptions(d, time.Now())
 	bodyData, err := json.Marshal(fcmPayload{
 		Message: fcmMessage{
-			Token: d.Destination.Endpoint,
-			Data:  raw,
+			Token:   d.Destination.Endpoint,
+			Data:    raw,
+			Android: android,
+			APNs:    apns,
+			WebPush: web,
 		},
 	})
 	if err != nil {

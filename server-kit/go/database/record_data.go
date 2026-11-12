@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -173,7 +174,7 @@ func (v RecordValue) MarshalJSON() ([]byte, error) {
 	case RecordValueNull:
 		return []byte("null"), nil
 	case RecordValueString:
-		return strconv.AppendQuote(nil, v.Text), nil
+		return extension.AppendJSONQuote(nil, v.Text), nil
 	case RecordValueBool:
 		return []byte(strconv.FormatBool(strings.EqualFold(v.Text, "true") || v.Text == "1")), nil
 	case RecordValueInt:
@@ -187,10 +188,7 @@ func (v RecordValue) MarshalJSON() ([]byte, error) {
 		}
 		return []byte(strings.TrimSpace(v.Text)), nil
 	case RecordValueFloat:
-		if _, err := strconv.ParseFloat(strings.TrimSpace(v.Text), 64); err != nil {
-			return nil, err
-		}
-		return []byte(strings.TrimSpace(v.Text)), nil
+		return marshalFloatText(v.Text)
 	case RecordValueRaw:
 		if len(bytes.TrimSpace(v.Raw)) == 0 {
 			return []byte("null"), nil
@@ -389,7 +387,7 @@ func (d RecordData) MarshalJSON() ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		b.Write(strconv.AppendQuote(nil, field.Name))
+		b.Write(extension.AppendJSONQuote(nil, field.Name))
 		b.WriteByte(':')
 		b.Write(value)
 	}
@@ -398,7 +396,7 @@ func (d RecordData) MarshalJSON() ([]byte, error) {
 }
 
 func (d *RecordData) UnmarshalJSON(data []byte) error {
-	trimmed := bytes.TrimSpace(data)
+	trimmed := extension.TrimJSONSpace(data)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		*d = nil
 		return nil
@@ -499,4 +497,23 @@ func normalizeRecordFilters(filters []RecordFilter) []RecordFilter {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Field < out[j].Field })
 	return out
+}
+
+// marshalFloatText encodes float text as a JSON number.
+// Valid JSON number text is kept as written, so canonical bytes do not change.
+// Text that only strconv accepts, such as "+1" or "0x1p-2", is formatted again.
+// NaN and infinite values are errors, because JSON cannot encode them.
+func marshalFloatText(text string) ([]byte, error) {
+	trimmed := strings.TrimSpace(text)
+	f, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil {
+		return nil, err
+	}
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return nil, fmt.Errorf("%w: %s", extension.ErrUnsupportedFloat, trimmed)
+	}
+	if json.Valid([]byte(trimmed)) {
+		return []byte(trimmed), nil
+	}
+	return strconv.AppendFloat(nil, f, 'g', -1, 64), nil
 }

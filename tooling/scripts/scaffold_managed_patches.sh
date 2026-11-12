@@ -1739,6 +1739,43 @@ CREATE INDEX IF NOT EXISTS idx_foundation_event_log_claim
   done < <(find "$target/migrations" -maxdepth 1 -type f -name '*.up.sql' 2>/dev/null | sort)
 }
 
+# patch_worker_eventlog_maintenance wires eventlog.RegisterMaintenance into the
+# worker main. The call registers nothing until EVENTLOG_ARCHIVE_DIR is set, so
+# the patch changes no behavior by itself. It is atomic: all three edits land,
+# or the file is restored and a manual step is reported.
+# @since 0.0.1
+patch_worker_eventlog_maintenance() {
+  local main="$target/cmd/worker/main.go"
+  [[ -f "$main" ]] || return 0
+  grep -Fq 'eventlog.RegisterMaintenance' "$main" && return 0
+
+  local manual="[PATCH] manual step: ${main#$target/} has no canonical worker shape; call eventlog.RegisterMaintenance before engine.AddToWorkers and append its jobs to PeriodicJobs"
+  if ! grep -Eq '^	if [A-Za-z]+ := engine\.AddToWorkers\(workers\); [A-Za-z]+ != nil \{$' "$main" \
+    || ! grep -Eq 'PeriodicJobs:[[:space:]]+worker\.PeriodicJobs\(cfg\),' "$main" \
+    || ! grep -Fq '	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/database"' "$main" \
+    || ! grep -Eq '^	dbPool(, err)? :?= ' "$main"; then
+    printf '%s\n' "$manual"
+    return 0
+  fi
+
+  local before
+  before="$(mktemp)"
+  cp "$main" "$before"
+  perl -0pi -e 's/(\t"github\.com\/nmxmxh\/ovasabi_foundation\/server-kit\/go\/database"\n)/$1\t"github.com\/nmxmxh\/ovasabi_foundation\/server-kit\/go\/eventlog"\n/' "$main"
+  perl -0pi -e 's/(\n)(\tif (\w+) := engine\.AddToWorkers\(workers\); \3 != nil \{\n\t\t(\w+)\.Error)/$1\t\/\/ Foundation event log maintenance: settled rows past retention go to daily\n\t\/\/ archive files, then leave the table. Off until EVENTLOG_ARCHIVE_DIR is set.\n\teventLogJobs, eventLogErr := eventlog.RegisterMaintenance(engine, database.WrapPostgresPool(dbPool), os.Getenv)\n\tif eventLogErr != nil {\n\t\t$4.Error("invalid event log maintenance config", "error", eventLogErr)\n\t\tos.Exit(1)\n\t}\n$2/' "$main"
+  perl -0pi -e 's/(PeriodicJobs:[ \t]+)worker\.PeriodicJobs\(cfg\),/${1}append(worker.PeriodicJobs(cfg), eventLogJobs...),/' "$main"
+
+  if grep -Fq 'server-kit/go/eventlog"' "$main" \
+    && grep -Fq 'eventlog.RegisterMaintenance(engine' "$main" \
+    && grep -Fq 'append(worker.PeriodicJobs(cfg), eventLogJobs...)' "$main"; then
+    log_patch "worker main wires event log maintenance: ${main#$target/}"
+  else
+    cp "$before" "$main"
+    printf '%s\n' "$manual"
+  fi
+  rm -f "$before"
+}
+
 # @since 0.0.1
 patch_test_postgres_platform() {
   local file="$target/docker-compose.test.yml"
@@ -2992,6 +3029,33 @@ patch_compose_stop_grace_period() {
   fi
 }
 
+# Push notifications run through Foundation's sw-push.js, which sw.js loads
+# with importScripts after the app's sw-push-themes.js. sw.js is create-mode,
+# so existing apps get the line here. A worker that already handles 'push' has
+# its own notification code: adopting sw-push.js there means moving its rules
+# into themes, so it is reported rather than double-handled. The PUSH_ONLY
+# guard lets development register the worker for push without its caching.
+# @since 0.0.1
+patch_service_worker_push() {
+  local worker="$target/frontend/public/sw.js"
+  [[ -f "$worker" ]] || return 0
+  if grep -Eq "addEventListener\(['\"]push['\"]" "$worker"; then
+    printf '[PATCH] manual step: %s has its own push handler; move its rules into sw-push-themes.js and load sw-push.js\n' "${worker#$target/}"
+    return 0
+  fi
+  if ! grep -Fq 'PUSH_ONLY' "$worker" && grep -Fq "if (request.method !== 'GET') return" "$worker" \
+    && grep -Fq 'const isSameOrigin = (url) => url.origin === self.location.origin' "$worker"; then
+    perl -0pi -e "s/(const isSameOrigin = \(url\) => url\.origin === self\.location\.origin\n)/\$1\n\/\/ Registered as \/sw.js?mode=push in development: notifications only, so the\n\/\/ dev server's modules are never served from this cache.\nconst PUSH_ONLY = new URL(self.location.href).searchParams.get('mode') === 'push'\n/; s/if \(request\.method !== 'GET'\) return/if (PUSH_ONLY || request.method !== 'GET') return/" "$worker"
+    if grep -Fq 'PUSH_ONLY ||' "$worker"; then
+      log_patch "service worker skips caching when registered for push only: ${worker#$target/}"
+    fi
+  fi
+  if ! grep -Fq "sw-push.js" "$worker"; then
+    printf "\n// Push notifications: Foundation's handler (sw-push.js, updated with\n// Foundation) shows them in the themes this app sets in sw-push-themes.js.\nimportScripts('/sw-push-themes.js', '/sw-push.js')\n" >>"$worker"
+    log_patch "service worker loads Foundation push notifications: ${worker#$target/}"
+  fi
+}
+
 # The frontend build precompresses its assets (frontend-kit precompress-static.mjs)
 # and nginx serves the copies through brotli_static and gzip_static, so a request
 # costs a file read instead of a compression. Brotli 11 is about 11 percent smaller
@@ -3940,7 +4004,7 @@ if [[ "${2:-}" == "--only" ]]; then
   [[ ${#selected_patches[@]} -gt 0 && ${#selected_patches[@]} -le 32 ]] || exit 2
   for name in "${selected_patches[@]}"; do
     case "$name" in
-      frontend_linaria|browser_wasm_build|retire_go_wasm|rust_unit_output|runtime_native_dockerfile|tsconfig_base_dockerfile|nginx_edge_transport|wasm_speed_profile|go_security|rust_security|compose_tcp_idle_restart|static_precompression) ;;
+      frontend_linaria|browser_wasm_build|retire_go_wasm|rust_unit_output|runtime_native_dockerfile|tsconfig_base_dockerfile|nginx_edge_transport|wasm_speed_profile|go_security|rust_security|compose_tcp_idle_restart|static_precompression|service_worker_push|worker_eventlog_maintenance) ;;
       *) printf 'unsupported selected patch: %s\n' "$name" >&2; exit 2 ;;
     esac
   done
@@ -3969,6 +4033,7 @@ patch_compose_database_contract
 patch_compose_stop_grace_period
 patch_compose_tcp_idle_restart
 patch_static_precompression
+patch_service_worker_push
 patch_coolify_deploy_contract
 patch_coolify_routing_labels
 patch_reframe_frontend_dockerfile
@@ -4021,6 +4086,7 @@ patch_config_env_canonicalization
 patch_config_test_shape
 patch_frontend_tsconfig_shared_base
 patch_worker_main_river_direct_lane
+patch_worker_eventlog_maintenance
 patch_startup_state_store_cache_and_river_lane
 patch_server_enable_profiling
 patch_redundant_foundation_test_files

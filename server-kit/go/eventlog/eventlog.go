@@ -301,9 +301,11 @@ func scanPendingEntry(row database.RowScanner) (Entry, error) {
 	entry.CreatedAt = entry.CreatedAt.UTC()
 	entry.Metadata = extension.Object{}
 	if rawMetadata := strings.TrimSpace(metadataJSON); rawMetadata != "" {
-		if err := json.Unmarshal([]byte(rawMetadata), &entry.Metadata); err != nil {
+		metadata, err := extension.ObjectFromJSON([]byte(rawMetadata))
+		if err != nil {
 			return Entry{}, err
 		}
+		entry.Metadata = metadata
 	}
 	return entry, nil
 }

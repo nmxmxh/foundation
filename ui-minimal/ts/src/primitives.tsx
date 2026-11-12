@@ -129,6 +129,12 @@ export interface MinimalDropdownProps<T extends string> extends Omit<HTMLAttribu
   panelMinWidth?: number;
   matchTriggerWidth?: boolean;
   renderValue?: (option: MinimalOption<T> | undefined) => ReactNode;
+  /**
+   * Most options the panel draws at once. Matches past the cap are counted in
+   * a footer that asks for a narrower search, so a long list stays one short
+   * panel instead of hundreds of rows. The selected option is always drawn.
+   */
+  maxVisibleOptions?: number;
 }
 
 export interface MinimalBadgeProps extends HTMLAttributes<HTMLSpanElement> {
@@ -1139,10 +1145,17 @@ const Style = {
     ${styleBlock8}
     border-radius: ${minimalVars.radius.sm};
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
+    /* Without an icon the body must own the only, flexible column; in an
+       auto column it sized to its content and long errors crowded the edge. */
+    grid-template-columns: minmax(0, 1fr);
     gap: ${minimalVars.space.xs};
-    padding: 10px 12px;
-    font-size: 0.75rem;
+    padding: 12px 14px;
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+    &[data-minimal-icon="true"] {
+      grid-template-columns: auto minmax(0, 1fr);
+    }
   `,
   AlertIcon: styled.div`
     display: inline-flex;
@@ -1152,12 +1165,28 @@ const Style = {
   `,
   AlertBody: styled.div`
     display: grid;
-    gap: ${minimalVars.space["2xs"]};
+    gap: ${minimalVars.space.xs};
+    min-width: 0;
   `,
   AlertTitle: styled.strong`
     font-size: ${minimalVars.typography.captionSize};
     text-transform: uppercase;
     letter-spacing: 0.06em;
+    line-height: 1.35;
+  `,
+  /* The message reads in ink; the tone colour is carried by the title, edge
+     and ground. Amber or blue body copy on its own tint was hard to read. */
+  AlertText: styled.div`
+    color: ${minimalVars.color.textPrimary};
+  `,
+  /* Actions wrap onto their own row with real gaps, so two buttons never
+     touch and a narrow phone stacks them instead of clipping. */
+  AlertActions: styled.div`
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: ${minimalVars.space.xs};
+    margin-top: ${minimalVars.space["2xs"]};
   `,
   EmptyStateShell: styled.section<{ $align: HeaderAlign }>`
     align-items: ${({ $align }) => ($align === "center" ? "center" : "flex-start")};
@@ -2164,6 +2193,8 @@ const {
   AlertShell,
   AlertIcon,
   AlertBody,
+  AlertText,
+  AlertActions,
   AlertTitle,
   EmptyStateShell,
   EmptyIcon,
@@ -3089,6 +3120,7 @@ export const MinimalDropdown = <T extends string>({
   panelMinWidth = 0,
   matchTriggerWidth = true,
   renderValue,
+  maxVisibleOptions,
   ...props
 }: MinimalDropdownProps<T>) => {
   const generatedId = useId();
@@ -3111,13 +3143,42 @@ export const MinimalDropdown = <T extends string>({
 
   useDismissLayer(dismissRefs, open, () => setOpen(false));
 
-  const filteredOptions = useMemo(() => {
-    if (!showSearch || !search.trim()) {
+  // Each option's search text is built once per options list, not per keystroke.
+  const searchIndex = useMemo(
+    () => (showSearch ? options.map((option) => formatSearchableText(option)) : []),
+    [options, showSearch]
+  );
+
+  // Matches whose text starts with the query come first, then the rest in
+  // their original order.
+  const matchedOptions = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    if (!showSearch || !query) {
       return options;
     }
-    const query = search.trim().toLowerCase();
-    return options.filter((option) => formatSearchableText(option).includes(query));
-  }, [options, search, showSearch]);
+    const leading: MinimalOption<T>[] = [];
+    const inner: MinimalOption<T>[] = [];
+    options.forEach((option, index) => {
+      const text = searchIndex[index] ?? "";
+      if (text.startsWith(query)) leading.push(option);
+      else if (text.includes(query)) inner.push(option);
+    });
+    return [...leading, ...inner];
+  }, [options, search, showSearch, searchIndex]);
+
+  const filteredOptions = useMemo(() => {
+    const cap = maxVisibleOptions && maxVisibleOptions > 0 ? Math.floor(maxVisibleOptions) : 0;
+    if (!cap || matchedOptions.length <= cap) {
+      return matchedOptions;
+    }
+    const visible = matchedOptions.slice(0, cap);
+    const selected = matchedOptions.find((option) => option.value === value);
+    if (selected && !visible.includes(selected)) {
+      visible[cap - 1] = selected;
+    }
+    return visible;
+  }, [matchedOptions, maxVisibleOptions, value]);
+  const hiddenMatches = matchedOptions.length - filteredOptions.length;
 
   const getNextFocusableIndex = (
     currentIndex: number,
@@ -3387,6 +3448,11 @@ export const MinimalDropdown = <T extends string>({
                       </DropdownOptionButton>
                     ))
                   )}
+                  {hiddenMatches > 0 ? (
+                    <DropdownEmptyState role="status">
+                      {hiddenMatches} more. Type to narrow the list.
+                    </DropdownEmptyState>
+                  ) : null}
                 </DropdownList>
               </FloatingPanel>
             </FloatingPanelContainer>,
@@ -3423,12 +3489,12 @@ export const MinimalAlert = ({
   const liveMode = tone === "warning" || tone === "danger" ? "assertive" : "polite";
 
   return (
-    <AlertShell data-minimal="Alert" data-minimal-tone={tone} role={liveRole} aria-live={liveMode} {...props}>
+    <AlertShell data-minimal="Alert" data-minimal-tone={tone} data-minimal-icon={Boolean(icon)} role={liveRole} aria-live={liveMode} {...props}>
       {icon ? <AlertIcon>{icon}</AlertIcon> : null}
       <AlertBody>
         {title ? <AlertTitle>{title}</AlertTitle> : null}
-        <div>{children}</div>
-        {action ? <div>{action}</div> : null}
+        <AlertText>{children}</AlertText>
+        {action ? <AlertActions>{action}</AlertActions> : null}
       </AlertBody>
     </AlertShell>
   );

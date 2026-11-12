@@ -136,7 +136,10 @@ check_absent_path() {
   fi
 }
 
-check_no_match "CP no goto in handwritten sources" "\\bgoto\\b" "$target" --glob '*.go' --glob '*.rs' --glob '*.ts' --glob '*.tsx'
+# A goto statement is `goto label`. A method named goto (Playwright's
+# page.goto(url)) is a navigation call, not control flow, so the rule matches
+# the statement form only: not after a dot, followed by a label.
+check_no_match "CP no goto in handwritten sources" "(^|[^.[:alnum:]_])goto[[:space:]]+[[:alpha:]_]" "$target" --glob '*.go' --glob '*.rs' --glob '*.ts' --glob '*.tsx'
 # Audited unsafe sites. Each one owns a documented contract and a test:
 #   scratch/arena.go          typed arena views; CP-49 forbids pointer-carrying types
 #   kernellane/punch_darwin.go fcntl(F_PUNCHHOLE) takes a struct pointer

@@ -35,11 +35,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"reflect"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/scratch"
 )
@@ -269,7 +273,7 @@ func (v Value) appendJSON(dst []byte) ([]byte, error) {
 	case KindNull:
 		return append(dst, "null"...), nil
 	case KindString:
-		return strconv.AppendQuote(dst, v.str), nil
+		return AppendJSONQuote(dst, v.str), nil
 	case KindBool:
 		return strconv.AppendBool(dst, v.b), nil
 	case KindInt:
@@ -277,9 +281,13 @@ func (v Value) appendJSON(dst []byte) ([]byte, error) {
 	case KindUint:
 		return strconv.AppendUint(dst, v.u64, 10), nil
 	case KindFloat:
+		// JSON has no NaN or Infinity. encoding/json also refuses them.
+		if math.IsNaN(v.f64) || math.IsInf(v.f64, 0) {
+			return nil, fmt.Errorf("%w: %v", ErrUnsupportedFloat, v.f64)
+		}
 		return strconv.AppendFloat(dst, v.f64, 'g', -1, 64), nil
 	case KindBytes:
-		return strconv.AppendQuote(dst, base64.StdEncoding.EncodeToString(v.bytes)), nil
+		return AppendJSONQuote(dst, base64.StdEncoding.EncodeToString(v.bytes)), nil
 	case KindList:
 		return appendValueList(dst, v.list)
 	case KindObject:
@@ -303,7 +311,7 @@ func (o Object) appendJSON(dst []byte) ([]byte, error) {
 		if i > 0 {
 			dst = append(dst, ',')
 		}
-		dst = strconv.AppendQuote(dst, key)
+		dst = AppendJSONQuote(dst, key)
 		dst = append(dst, ':')
 		var err error
 		if dst, err = o[key].appendJSON(dst); err != nil {
@@ -347,7 +355,7 @@ func (o Object) appendJSONFast(dst []byte) ([]byte, error) {
 		if i > 0 {
 			dst = append(dst, ',')
 		}
-		dst = strconv.AppendQuote(dst, key)
+		dst = AppendJSONQuote(dst, key)
 		dst = append(dst, ':')
 		var err error
 		if dst, err = value.appendJSONFast(dst); err != nil {
@@ -472,7 +480,7 @@ func (o Object) appendJSONWithArena(dst []byte, arena *scratch.Arena) ([]byte, e
 		if i > 0 {
 			dst = append(dst, ',')
 		}
-		dst = strconv.AppendQuote(dst, key)
+		dst = AppendJSONQuote(dst, key)
 		dst = append(dst, ':')
 		var err error
 		if dst, err = o[key].appendJSONWithArena(dst, arena); err != nil {
@@ -530,7 +538,7 @@ func (v *Value) UnmarshalJSON(data []byte) error {
 }
 
 func (o *Object) UnmarshalJSON(data []byte) error {
-	trimmed := bytes.TrimSpace(data)
+	trimmed := TrimJSONSpace(data)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		*o = Object{}
 		return nil
@@ -552,7 +560,7 @@ func ObjectFromJSON(data []byte) (Object, error) {
 }
 
 func decodeValueBytes(data []byte) (Value, error) {
-	trimmed := bytes.TrimSpace(data)
+	trimmed := TrimJSONSpace(data)
 	if len(trimmed) == 0 {
 		return Null(), io.EOF
 	}
@@ -569,7 +577,7 @@ func decodeValueBytes(data []byte) (Value, error) {
 }
 
 func decodeObjectBytes(data []byte) (Object, error) {
-	parser := jsonParser{data: bytes.TrimSpace(data)}
+	parser := jsonParser{data: TrimJSONSpace(data)}
 	out, err := parser.parseObject()
 	if err != nil {
 		return nil, err
@@ -584,7 +592,7 @@ func decodeObjectBytes(data []byte) (Object, error) {
 // ForEachObjectField decodes a JSON object and invokes fn for each key and Value.
 // It avoids allocating intermediate map buckets or slice containers.
 func ForEachObjectField(data []byte, fn func(key string, val Value) error) error {
-	trimmed := bytes.TrimSpace(data)
+	trimmed := TrimJSONSpace(data)
 	if len(trimmed) == 0 {
 		return errors.New("empty JSON data")
 	}
@@ -593,6 +601,7 @@ func ForEachObjectField(data []byte, fn func(key string, val Value) error) error
 	if !parser.consumeByte('{') {
 		return errors.New("JSON data must be an object")
 	}
+	parser.depth = 1 // the top-level object counts as one level
 	parser.skipSpace()
 	if parser.consumeByte('}') {
 		parser.skipSpace()
@@ -632,9 +641,32 @@ func ForEachObjectField(data []byte, fn func(key string, val Value) error) error
 	return nil
 }
 
+// maxParseDepth bounds object and list nesting. It matches the encoding/json limit.
+// WARNING: the parser is recursive. Without this bound, deep input overflows the stack.
+// A Go stack overflow is fatal and cannot be recovered.
+const maxParseDepth = 10000
+
+// ErrUnsupportedFloat reports a NaN or infinite float, which JSON cannot encode.
+var ErrUnsupportedFloat = errors.New("extension JSON: unsupported float value")
+
+var (
+	errJSONTooDeep     = errors.New("extension JSON exceeds maximum nesting depth")
+	errJSONControlChar = errors.New("extension JSON string contains control character")
+)
+
 type jsonParser struct {
-	data []byte
-	pos  int
+	data  []byte
+	pos   int
+	depth int
+}
+
+// enter records one nesting level and fails past maxParseDepth.
+func (p *jsonParser) enter() error {
+	p.depth++
+	if p.depth > maxParseDepth {
+		return errJSONTooDeep
+	}
+	return nil
 }
 
 func (p *jsonParser) parseValue() (Value, error) {
@@ -688,9 +720,14 @@ func (p *jsonParser) parseObject() (Object, error) {
 	if !p.consumeByte('{') {
 		return nil, errors.New("extension object must be a json object")
 	}
+	if err := p.enter(); err != nil {
+		return nil, err
+	}
+	// An error ends the whole parse, so only success paths restore the depth.
 	out := Object{}
 	p.skipSpace()
 	if p.consumeByte('}') {
+		p.depth--
 		return out, nil
 	}
 	for {
@@ -709,6 +746,7 @@ func (p *jsonParser) parseObject() (Object, error) {
 		out[key] = value
 		p.skipSpace()
 		if p.consumeByte('}') {
+			p.depth--
 			return out, nil
 		}
 		if !p.consumeByte(',') {
@@ -723,9 +761,14 @@ func (p *jsonParser) parseList() ([]Value, error) {
 	if !p.consumeByte('[') {
 		return nil, errors.New("extension list must be a json array")
 	}
+	if err := p.enter(); err != nil {
+		return nil, err
+	}
+	// An error ends the whole parse, so only success paths restore the depth.
 	out := []Value{}
 	p.skipSpace()
 	if p.consumeByte(']') {
+		p.depth--
 		return out, nil
 	}
 	for {
@@ -736,6 +779,7 @@ func (p *jsonParser) parseList() ([]Value, error) {
 		out = append(out, value)
 		p.skipSpace()
 		if p.consumeByte(']') {
+			p.depth--
 			return out, nil
 		}
 		if !p.consumeByte(',') {
@@ -745,6 +789,7 @@ func (p *jsonParser) parseList() ([]Value, error) {
 	}
 }
 
+// parseString reads a JSON string. Strings without escapes take a copy-once path.
 func (p *jsonParser) parseString() (string, error) {
 	p.skipSpace()
 	if p.pos >= len(p.data) || p.data[p.pos] != '"' {
@@ -752,28 +797,123 @@ func (p *jsonParser) parseString() (string, error) {
 	}
 	p.pos++ // consume '"'
 	start := p.pos
-	escaped := false
 	for p.pos < len(p.data) {
 		ch := p.data[p.pos]
-		if ch == '\\' {
-			escaped = true
-			p.pos += 2 // skip escape character and the next character
-			continue
-		}
-		if ch == '"' {
-			strData := p.data[start:p.pos]
+		switch {
+		case ch == '"':
+			text := string(p.data[start:p.pos])
 			p.pos++ // consume '"'
-			if escaped {
-				return strconv.Unquote(string(p.data[start-1 : p.pos]))
-			}
-			return string(strData), nil
-		}
-		if ch < 0x20 {
-			return "", errors.New("extension JSON string contains control character")
+			return text, nil
+		case ch == '\\':
+			return p.parseEscapedString(start)
+		case ch < 0x20:
+			return "", errJSONControlChar
 		}
 		p.pos++
 	}
 	return "", io.ErrUnexpectedEOF
+}
+
+// parseEscapedString finishes a string after its first backslash.
+// It accepts only the RFC 8259 escapes. Go-only escapes such as \x41 are errors.
+func (p *jsonParser) parseEscapedString(start int) (string, error) {
+	buf := make([]byte, 0, p.pos-start+16)
+	buf = append(buf, p.data[start:p.pos]...)
+	for p.pos < len(p.data) {
+		ch := p.data[p.pos]
+		switch {
+		case ch == '"':
+			p.pos++ // consume '"'
+			return string(buf), nil
+		case ch < 0x20:
+			return "", errJSONControlChar
+		case ch != '\\':
+			buf = append(buf, ch)
+			p.pos++
+			continue
+		}
+		var err error
+		if buf, err = p.appendEscape(buf); err != nil {
+			return "", err
+		}
+	}
+	return "", io.ErrUnexpectedEOF
+}
+
+// appendEscape decodes one escape sequence at p.pos and appends its UTF-8 bytes.
+// A lone surrogate becomes U+FFFD, as encoding/json does.
+func (p *jsonParser) appendEscape(buf []byte) ([]byte, error) {
+	if p.pos+1 >= len(p.data) {
+		return buf, io.ErrUnexpectedEOF
+	}
+	esc := p.data[p.pos+1]
+	p.pos += 2
+	switch esc {
+	case '"', '\\', '/':
+		return append(buf, esc), nil
+	case 'b':
+		return append(buf, '\b'), nil
+	case 'f':
+		return append(buf, '\f'), nil
+	case 'n':
+		return append(buf, '\n'), nil
+	case 'r':
+		return append(buf, '\r'), nil
+	case 't':
+		return append(buf, '\t'), nil
+	case 'u':
+		r, err := p.readHex4()
+		if err != nil {
+			return buf, err
+		}
+		if utf16.IsSurrogate(r) {
+			r = p.readLowSurrogate(r)
+		}
+		return utf8.AppendRune(buf, r), nil
+	}
+	return buf, fmt.Errorf("extension JSON string has invalid escape at byte %d", p.pos-1)
+}
+
+// readLowSurrogate joins a high surrogate with a following \uXXXX low surrogate.
+// When no valid pair follows, it consumes nothing and returns U+FFFD.
+func (p *jsonParser) readLowSurrogate(high rune) rune {
+	if p.pos+1 >= len(p.data) || p.data[p.pos] != '\\' || p.data[p.pos+1] != 'u' {
+		return unicode.ReplacementChar
+	}
+	save := p.pos
+	p.pos += 2
+	low, err := p.readHex4()
+	if err == nil {
+		if joined := utf16.DecodeRune(high, low); joined != unicode.ReplacementChar {
+			return joined
+		}
+	}
+	p.pos = save
+	return unicode.ReplacementChar
+}
+
+// readHex4 reads exactly four hex digits at p.pos.
+func (p *jsonParser) readHex4() (rune, error) {
+	if len(p.data)-p.pos < 4 {
+		return 0, io.ErrUnexpectedEOF
+	}
+	var r rune
+	for _, ch := range p.data[p.pos : p.pos+4] {
+		var digit byte
+		switch {
+		case ch >= '0' && ch <= '9':
+			digit = ch - '0'
+		case ch >= 'a' && ch <= 'f':
+			digit = ch - 'a' + 10
+		case ch >= 'A' && ch <= 'F':
+			digit = ch - 'A' + 10
+		default:
+			return 0, fmt.Errorf("extension JSON string has invalid \\u escape at byte %d", p.pos)
+		}
+		r = r<<4 | rune(digit)
+	}
+	p.pos += 4
+	return r, nil
 }
 
 func (p *jsonParser) parseNumber() (string, error) {
@@ -1246,4 +1386,90 @@ func (o Object) ValidateKeys(allowed map[string]struct{}) error {
 		}
 	}
 	return nil
+}
+
+// TrimJSONSpace removes only the four RFC 8259 whitespace bytes from both ends.
+// bytes.TrimSpace also removes Unicode spaces such as \v and U+00A0, which JSON rejects.
+func TrimJSONSpace(data []byte) []byte {
+	start, end := 0, len(data)
+	for start < end && isJSONSpace(data[start]) {
+		start++
+	}
+	for end > start && isJSONSpace(data[end-1]) {
+		end--
+	}
+	return data[start:end]
+}
+
+func isJSONSpace(ch byte) bool {
+	return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r'
+}
+
+// AppendJSONQuote appends s as a quoted JSON string.
+// It keeps the strconv.AppendQuote output wherever that output is valid JSON.
+// Canonical bytes, and so drift hashes, stay stable for existing data.
+// It changes only the Go-only escapes, which JSON parsers reject:
+//   - \a, \v, \xNN, and DEL become \u00NN.
+//   - Invalid UTF-8 bytes become \ufffd, as encoding/json does.
+//   - \UNNNNNNNN becomes a UTF-16 surrogate pair.
+func AppendJSONQuote(dst []byte, s string) []byte {
+	dst = append(dst, '"')
+	start := 0
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c >= 0x20 && c < utf8.RuneSelf && c != '"' && c != '\\' && c != 0x7f {
+			i++
+			continue
+		}
+		dst = append(dst, s[start:i]...)
+		if c < utf8.RuneSelf {
+			dst = appendJSONEscapeASCII(dst, c)
+			i++
+			start = i
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == utf8.RuneError && size == 1:
+			dst = append(dst, `\ufffd`...)
+		case strconv.IsPrint(r):
+			dst = append(dst, s[i:i+size]...)
+		case r < 0x10000:
+			dst = appendJSONEscapeU4(dst, r)
+		default:
+			high, low := utf16.EncodeRune(r)
+			dst = appendJSONEscapeU4(appendJSONEscapeU4(dst, high), low)
+		}
+		i += size
+		start = i
+	}
+	dst = append(dst, s[start:]...)
+	return append(dst, '"')
+}
+
+// appendJSONEscapeASCII escapes one ASCII byte that cannot appear raw.
+func appendJSONEscapeASCII(dst []byte, c byte) []byte {
+	switch c {
+	case '"':
+		return append(dst, `\"`...)
+	case '\\':
+		return append(dst, `\\`...)
+	case '\b':
+		return append(dst, `\b`...)
+	case '\f':
+		return append(dst, `\f`...)
+	case '\n':
+		return append(dst, `\n`...)
+	case '\r':
+		return append(dst, `\r`...)
+	case '\t':
+		return append(dst, `\t`...)
+	}
+	return appendJSONEscapeU4(dst, rune(c))
+}
+
+// appendJSONEscapeU4 appends \uNNNN with lowercase hex, as strconv does.
+func appendJSONEscapeU4(dst []byte, r rune) []byte {
+	const hex = "0123456789abcdef"
+	return append(dst, '\\', 'u', hex[r>>12&0xf], hex[r>>8&0xf], hex[r>>4&0xf], hex[r&0xf])
 }

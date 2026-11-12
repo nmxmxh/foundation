@@ -3,7 +3,7 @@
 	check-core-validation-contract check-contract-drift check-runtime-contract-field-drift check-perfect-hash check-tsconfig-base check-agent-contract check-practice-controls check-runtime-performance-contracts check-frontend-runtime-workbench check-formal-methods check-spec-conformance check-operational-excellence check-go-fix check-go-static-analysis check-rust-static-analysis check-ts-static-analysis check-coding-practices check-testing-practices check-go-concurrency-practices \
 	check-rust-runtime-practices check-logging-practices check-metadata-practices check-dynamic-payload-practices check-database-practices check-atomic-lane-purity check-redis-practices check-river-practices check-migration-structure check-directory-ownership check-enforcement-integrity check-foundation-assets check-server-kit-module-contract check-server-kit-usage \
 	check-doc-references check-markdown-frontmatter check-ovasabi-cli check-package-licenses check-benchmark-evidence check-server-kit-module-parity bench-zerocopy-linux bench-holepunch-linux bench-ws-netlab bench-ws-netlab-tuning \
-	check-lifecycle-manifest check-app-security-profile check-coverage-ratchet check-benchmark-ratchet check-transport-ladder check-system-profiling lifecycle-manifest check-fleet
+	check-lifecycle-manifest check-app-security-profile check-coverage-ratchet check-benchmark-ratchet check-transport-ladder check-system-profiling lifecycle-manifest check-fleet check-fast
 
 .DEFAULT_GOAL := help
 
@@ -314,6 +314,8 @@ check-scaffold-idempotency:
 	@tests/nginx_edge_patch_test.sh
 	@tests/compose_tcp_idle_patch_test.sh
 	@tests/static_precompress_patch_test.sh
+	@tests/service_worker_push_patch_test.sh
+	@tests/worker_eventlog_maintenance_patch_test.sh
 
 check-scaffold-seed-drift:
 	@tests/scaffold_seed_drift_test.sh
@@ -333,6 +335,10 @@ check-frontend-commands-generator:
 
 check-agent-change:
 	@tests/agent_change_test.sh
+	@tests/fast_check_test.sh
+
+check-fast:
+	@FOUNDATION_GO_CACHE_DIR="$(FOUNDATION_GO_CACHE_DIR)" node tooling/scripts/fast_check.mjs --root .
 
 check-core-validation-contract:
 	@tests/core_validation_contract_test.sh
@@ -620,6 +626,7 @@ help:
 	@echo "  make test-bench-native-rust  Run native GPU/runtime Rust benchmark simulation"
 	@echo "  make bench-simd          Run opt-in Go SIMD columnar benchmarks (GOEXPERIMENT=simd)"
 	@echo "  make lint                Run foundation scaffold/practice checks"
+	@echo "  make check-fast          Run path-scoped tests and checks on changed files"
 	@echo "  make verify              Run lint, tests, TS typechecks, and generated scaffold smoke"
 	@echo "  make docker-up/down      Start/stop core service-backed test stack"
 	@echo "  make check-agent-contract  Run the agent workflow/documentation contract check"

@@ -29,6 +29,10 @@ const CORE_ASSETS = [NAVIGATION_FALLBACK_URL, '/manifest.webmanifest', '/favicon
 
 const isSameOrigin = (url) => url.origin === self.location.origin
 
+// Registered as /sw.js?mode=push in development: notifications only, so the
+// dev server's modules are never served from this cache.
+const PUSH_ONLY = new URL(self.location.href).searchParams.get('mode') === 'push'
+
 // Do not intercept API / websocket traffic.
 const isRuntimeRequest = (url) =>
   url.pathname.startsWith('/api/') || url.pathname.startsWith('/ws') || url.pathname.startsWith('/runtime/')
@@ -110,7 +114,7 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const { request } = event
-  if (request.method !== 'GET') return
+  if (PUSH_ONLY || request.method !== 'GET') return
 
   const url = new URL(request.url)
   if (!isSameOrigin(url) || isRuntimeRequest(url)) return
@@ -127,3 +131,7 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(staleWhileRevalidate(request))
   }
 })
+
+// Push notifications: Foundation's handler (sw-push.js, updated with
+// Foundation) shows them in the themes this app sets in sw-push-themes.js.
+importScripts('/sw-push-themes.js', '/sw-push.js')

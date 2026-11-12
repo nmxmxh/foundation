@@ -124,6 +124,16 @@ CREATE INDEX IF NOT EXISTS idx_foundation_event_log_org_time
 CREATE INDEX IF NOT EXISTS idx_foundation_event_log_type_time
     ON foundation_event_log (event_type, occurred_at DESC, id DESC);
 
+-- Commit-ordered change sources (hermes.AddCommitSource) stamp change_xid
+-- with this trigger. See database.ChangeXIDTriggerSQL.
+CREATE OR REPLACE FUNCTION foundation_stamp_change_xid()
+RETURNS TRIGGER AS $$
+BEGIN
+    NEW.change_xid := pg_current_xact_id();
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
 -- ============================================================================
 -- RIVER JOB QUEUE SCHEMA
 -- River is a background job processing system for Go applications

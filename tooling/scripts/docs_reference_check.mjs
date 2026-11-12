@@ -197,7 +197,29 @@ function resolvesFrom(file, token) {
   const candidates = bare.startsWith("/")
     ? [path.join(target, bare.slice(1))]
     : [path.resolve(path.dirname(file), bare), path.resolve(target, bare)];
-  return candidates.some((candidate) => existsSync(candidate));
+  if (candidates.some((candidate) => existsSync(candidate))) {
+    return true;
+  }
+  return resolvesInVendoredFoundation(file, bare);
+}
+
+// In a generated project, `docs/foundation/` is Foundation's own documentation,
+// written relative to the Foundation repository root and verified there by this
+// same check. Its citations resolve against the vendored `foundation/` tree.
+// A path inside a vendored Foundation module that the project does not carry
+// (the service-backed harness is deliberately never vendored) was verified at
+// the source; failing the project for it would fail a file the project cannot
+// edit, since `foundation-update` overwrites it.
+function resolvesInVendoredFoundation(file, bare) {
+  const vendoredRoot = path.join(target, "foundation");
+  if (relocatableRoot !== vendoredDocsRoot || escapesRoot(file, vendoredDocsRoot) || bare.startsWith("/")) {
+    return false;
+  }
+  if (existsSync(path.resolve(vendoredRoot, bare))) {
+    return true;
+  }
+  const module = bare.split("/").filter(Boolean)[0];
+  return Boolean(module) && module !== ".." && existsSync(path.join(vendoredRoot, module));
 }
 
 function escapesRoot(resolved, root) {

@@ -74,7 +74,14 @@ else
 fi
 
 if rg --files "$target" | rg -q '_test\.go$'; then
-  if rg --files "$target" | rg '/([^/]+_)?(extra|extras|edge|edges|coverage|residual|smoke)_test\.go$' >"$tmp_output"; then
+  # A name like edge_test.go is a generic overflow file ("edge cases") unless
+  # it is the test of a production file with the same name (edge.go), which is
+  # exactly the owner naming this rule asks for.
+  rg --files "$target" | rg '/([^/]+_)?(extra|extras|edge|edges|coverage|residual|smoke)_test\.go$' |
+    while IFS= read -r test_file; do
+      [[ -f "${test_file%_test.go}.go" ]] || print -r -- "$test_file"
+    done >"$tmp_output"
+  if [[ -s "$tmp_output" ]]; then
     echo "[FAIL] TE Go tests use production-owner filenames instead of generic overflow files"
     cat "$tmp_output"
     failed=1

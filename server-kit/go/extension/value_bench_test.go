@@ -1,6 +1,7 @@
 package extension
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -113,6 +114,43 @@ func BenchmarkObjectInterfaceMapObjectList(b *testing.B) {
 		items, ok := values["items"].([]map[string]any)
 		if !ok || len(items) != 3 {
 			b.Fatal("object list projection not preserved")
+		}
+	}
+}
+
+// decodeBenchJSON is a representative envelope extras document.
+// It is used to compare the stdlib pre-scan path with the direct parser.
+func decodeBenchJSON(b *testing.B) []byte {
+	b.Helper()
+	raw, err := marshalBenchObject().MarshalJSON()
+	if err != nil {
+		b.Fatal(err)
+	}
+	return raw
+}
+
+// BenchmarkObjectDecodeViaStdUnmarshal measures json.Unmarshal into Object.
+// The stdlib scans the full input once before it calls Object.UnmarshalJSON.
+func BenchmarkObjectDecodeViaStdUnmarshal(b *testing.B) {
+	raw := decodeBenchJSON(b)
+	b.SetBytes(int64(len(raw)))
+	b.ReportAllocs()
+	for b.Loop() {
+		var out Object
+		if err := json.Unmarshal(raw, &out); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkObjectDecodeDirect measures ObjectFromJSON, which parses once.
+func BenchmarkObjectDecodeDirect(b *testing.B) {
+	raw := decodeBenchJSON(b)
+	b.SetBytes(int64(len(raw)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := ObjectFromJSON(raw); err != nil {
+			b.Fatal(err)
 		}
 	}
 }

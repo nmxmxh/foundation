@@ -88,7 +88,11 @@ RUN --mount=type=cache,id=${CACHE_NAMESPACE}-gomod,target=/go/pkg/mod,sharing=lo
     CGO_ENABLED="${CGO_ENABLED:-0}" go build \
     -trimpath \
     -ldflags="-s -w -X main.Version=${VERSION:-dev}" \
-    -o /bin/server ./cmd/server
+    -o /bin/server ./cmd/server && \
+    CGO_ENABLED="${CGO_ENABLED:-0}" go build \
+    -trimpath \
+    -ldflags="-s -w -X main.Version=${VERSION:-dev}" \
+    -o /bin/worker ./cmd/worker
 
 # --- Final Stage ---
 FROM alpine:${ALPINE_VERSION} AS final
@@ -102,6 +106,9 @@ RUN --mount=type=cache,id=${CACHE_NAMESPACE}-apk-final,target=/var/cache/apk,sha
 RUN addgroup -S app && adduser -S app -G app
 
 COPY --from=builder /bin/server ./server
+# The same image runs the background worker (River jobs) with
+# `command: ["./worker"]`. Without it no scheduled job runs anywhere.
+COPY --from=builder /bin/worker ./worker
 COPY --from=builder /tmp/openapi.json ./openapi.json
 
 # Copy additional assets if the application needs them.

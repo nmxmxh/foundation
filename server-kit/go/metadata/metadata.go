@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -890,11 +889,23 @@ func (m EnvelopeMetadata) ToTransportProto() (*foundationpb.Metadata, error) {
 }
 
 func FromJSON(data []byte) (EnvelopeMetadata, error) {
-	var raw extension.Object
-	if err := json.Unmarshal(data, &raw); err != nil {
+	raw, err := decodeObjectJSON(data)
+	if err != nil {
 		return New(), err
 	}
 	return FromObject(raw), nil
+}
+
+// errEmptyJSON keeps the json.Unmarshal contract: blank input is an error.
+var errEmptyJSON = errors.New("metadata: unexpected end of JSON input")
+
+// decodeObjectJSON parses an object in one pass.
+// json.Unmarshal into extension.Object would scan the input once before the real parse.
+func decodeObjectJSON(data []byte) (extension.Object, error) {
+	if len(extension.TrimJSONSpace(data)) == 0 {
+		return nil, errEmptyJSON
+	}
+	return extension.ObjectFromJSON(data)
 }
 
 func FromTransportProto(pb *foundationpb.Metadata) (EnvelopeMetadata, error) {
@@ -944,9 +955,11 @@ func FromTransportProto(pb *foundationpb.Metadata) (EnvelopeMetadata, error) {
 		md.Attributes = copyStringMap(pb.GetAttributes())
 	}
 	if len(pb.GetExtrasJson()) > 0 {
-		if err := json.Unmarshal(pb.GetExtrasJson(), &md.Extras); err != nil {
+		extras, err := decodeObjectJSON(pb.GetExtrasJson())
+		if err != nil {
 			return New(), err
 		}
+		md.Extras = extras
 	}
 	return md, nil
 }

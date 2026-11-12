@@ -1009,6 +1009,139 @@ the bus over one slot per replica. Unmeasured here — the benchmark environment
 could not be restarted — so treat the write-path cost of `wal_level=logical` as
 an open question rather than a settled one.
 
+## Commit-Ordered Change Cursors (2026-11-11)
+
+A cursor over a value that a transaction assigns before it commits can skip a
+row forever. The time cursor `updated_at > cursor` has this defect, because
+`updated_at = NOW()` is the START time of the writing transaction.
+
+1. Transaction A starts at t=10 and writes a row.
+2. Transaction B starts at t=11, writes a row, and commits.
+3. The sweep reads B and moves the cursor to 11.
+4. A commits with `updated_at = 10`. No later sweep reads it.
+
+`TestTimeCursorSkipsLateCommitLive` in `server-kit/go/hermes` reproduces this
+on PostgreSQL 18. A `BIGSERIAL` cursor (`id > cursor`) fails the same way.
+
+### The rule
+
+Read change sources by transaction ID, not by time or sequence:
+
+- Stamp each row with `change_xid xid8 NOT NULL DEFAULT pg_current_xact_id()`.
+  A `BEFORE INSERT OR UPDATE` trigger with `foundation_stamp_change_xid()`
+  keeps it current. The template migration installs the function;
+  `database.ChangeXIDTriggerSQL` holds the same text.
+- Read the horizon first with `database.CommitHorizon`. It returns
+  `pg_snapshot_xmin(pg_current_snapshot())`, the oldest ID still in progress.
+- Read rows with `change_xid >= cursor AND change_xid < horizon`, then move the
+  cursor to the horizon.
+
+Every ID below the horizon has committed or aborted, so no row can appear
+below it later. A transaction gets its ID at its first write, not at its
+start, so a slow transaction that writes late still lands above the horizon.
+
+`hermes.MirrorSweeper.AddCommitSource` and `AddScopeCommitSource` implement
+this. Set `MirrorSweepOptions.CommitHorizon`. One commit source carries both
+upserts and hard deletes for a scope. Visit changes in `change_xid` order,
+deletions first at an equal ID.
+
+CAUTION: a long transaction holds the horizon back. Rows wait for it; they are
+not lost. Keep `idle_in_transaction_session_timeout` and `transaction_timeout`
+set, as the delay is as long as the longest open transaction.
+
+NOTE: `CommitHorizon` uses `xmin`, never `xmax`. `pg_snapshot_xmax` is the next ID to assign, and running writers sit below
+it. The live test fails when the horizon query uses `xmax`.
+
+The time lane (`AddSource`, `ChangedSince`) stays for tables that cannot take a
+new column. Its cursor holds the WARNING above. Move a source to the commit
+lane when you next touch its migration.
+
+## Event Log Archive And Pruning (2026-11-11)
+
+`foundation_event_log` is the outbox. It is not a history. Before this change,
+published rows stayed in it forever.
+
+`eventlog.Maintain` runs one bounded pass. It reads settled rows older than
+`Retention` (default 24 hours) in ID order, writes them to a daily archive
+file, and deletes them. A row is settled when it is published or it reached
+`MaxAttempts` (a dead letter). Unsettled rows are never archived or deleted,
+however old. The DELETE repeats the settled and cutoff conditions, so a row
+reset between the read and the delete stays.
+
+### Daily archive files
+
+Each file holds rows of one UTC day and is named by that day:
+
+```text
+eventlog/2026-11-10/2026-11-10_120-4810.fea.zst
+```
+
+A quiet day is one file. A busy day is split every `ChunkRows` rows (default
+20,000). The ID range keeps names unique and stable, so a retry after a crash
+rewrites the same file. `MaxChunks` (default 64) bounds one run, and
+`Remaining` reports work left over.
+
+A file keeps the binary envelope (which already carries correlation,
+metadata, schema, and timestamp), the ID, `created_at`, `event_id`,
+`event_type`, `organization_id`, and a published or dead-letter flag. It drops
+claims, attempts, errors, and the JSONB metadata copy. It is zstd-compressed
+and carries a SHA-256 digest. `eventlog.ReadArchive` decodes it under a size
+bound.
+
+Use `DirArchiveSink` for local files, or `ArchiveSinkFunc` around
+`objectstore.Store.PutBytes` with `eventlog.ArchiveContentType`. A sink must be
+durable before it returns, because the rows are deleted after it returns.
+
+WARNING: `Maintain` refuses to run without a sink. `DiscardWithoutArchive`
+deletes facts with no copy. Set it only on purpose.
+
+### Why the table is not partitioned
+
+Partitioning was built, measured, and removed:
+
+- A unique constraint on a partitioned table must include the partition key.
+  `UNIQUE (event_id, created_at)` does not stop a replay, because the replay
+  has a new `created_at`. The plain table keeps `event_id` globally unique.
+  `TestEventIDStaysUniqueLive` guards it.
+- With a one-day window, the table holds about one day of rows. A bounded
+  DELETE of a day's rows is cheap, and autovacuum keeps up.
+- Each live partition adds lock and planning cost to the relay's claim query.
+  pgbench, `-M prepared`, 300,000 rows: a plain table took 5 to 7.7 ms per
+  128-row claim, 11 partitions took 4.3 to 6.1 ms, and 39 partitions took
+  7.9 to 15.6 ms.
+
+Consider partitioning again only when one day's volume makes the DELETE and
+its vacuum expensive. Partition on a key that a replay keeps, such as the
+envelope timestamp, or uniqueness is lost.
+
+### Worker wiring
+
+`eventlog.RegisterMaintenance` registers the job on the worker engine and
+returns its River periodic job. The template worker main calls it before
+`engine.AddToWorkers`. The managed patch `worker_eventlog_maintenance` adds the
+same call to existing apps. A worker main without the canonical shape is left
+alone and reported as a manual step.
+
+| Variable | Default | Meaning |
+| :--- | :--- | :--- |
+| `EVENTLOG_ARCHIVE_DIR` | empty (off) | Directory for archive files. Use a durable volume. |
+| `EVENTLOG_RETENTION` | `24h` | Settled rows younger than this stay. Minimum `1h`. |
+| `EVENTLOG_MAINTENANCE_INTERVAL` | `1h` | Time between passes. Minimum `1m`. |
+| `EVENTLOG_ARCHIVE_UNPUBLISHED` | `false` | Archive rows no relay published. |
+
+A malformed value stops the worker at startup. It never falls back to a
+default, because a typo in retention must not delete rows early. Each tick
+carries a key for its own period, so the engine's replay guard never skips the
+next tick.
+
+WARNING: set `EVENTLOG_ARCHIVE_UNPUBLISHED=true` only for an app with no relay,
+where the event log is an audit record that nothing publishes. With a relay,
+it removes rows the relay has not published yet. Without it, an app with no
+relay keeps every row, because no row ever becomes settled.
+
+Run `Maintain` from one scheduled worker. A second concurrent run only repeats
+work. Existing apps need no migration: the table shape did not change.
+
 ## Context-aware shared cache loads
 
 `cache.GetOrSetContext` adds bounded construction without another value cache.

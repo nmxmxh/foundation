@@ -21,6 +21,12 @@ services:
       POSTGRES_USER: ${TEST_DB_USER:-postgres}
       POSTGRES_PASSWORD: ${TEST_DB_PASSWORD:-postgres}
       POSTGRES_DB: ${TEST_DB_NAME:-{{PROJECT_NAME}}_test}
+    # Every DB-gated Go suite is a separate test binary with its own pool, and
+    # `go test ./...` runs them at once. That peaks above 80 connections, so the
+    # default 100 left a few spare and a busy run refused a connection, which
+    # surfaced as a random suite failing. The test database is disposable, so
+    # it gets headroom instead of serialising the suites.
+    command: ["postgres", "-c", "max_connections=400"]
     ports:
       - "${TEST_DB_PORT:-0}:5432"
     volumes:

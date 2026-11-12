@@ -143,11 +143,15 @@ To update the entire fleet:
 
 ### Agent Change Orchestration
 
-`ovasabi agent graph`, `ovasabi add feature`, `ovasabi agent check`, and
-`ovasabi agent evidence` wrap `tooling/scripts/agent_change.mjs`. They connect
-capability ownership, lifecycle vocabulary, risk classification, pre-edit
-simulation, and evidence without replacing existing source generators.
-`tests/agent_change_test.sh` runs as `check-agent-change` in the lint gate.
+`ovasabi agent graph`, `ovasabi agent risk`, `ovasabi add feature`,
+`ovasabi agent check`, and `ovasabi agent evidence` wrap
+`tooling/scripts/agent_change.mjs`. They connect capability ownership,
+lifecycle vocabulary, path and AST risk classification, pre-edit simulation,
+and evidence without replacing existing source generators.
+`make check-fast` runs `tooling/scripts/fast_check.mjs` to verify touched slices
+before running `make verify`.
+`tests/agent_change_test.sh` and `tests/fast_check_test.sh` run as
+`check-agent-change` in the lint gate.
 
 ### Documentation Restructuring & Cleaning
 

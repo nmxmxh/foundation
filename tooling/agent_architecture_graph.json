@@ -1,53 +1,1583 @@
 {
   "schemaVersion": "1.0",
+  "pathRules": [
+    {
+      "pattern": "(^|/)(migrations|tooling|templates/scaffold\\.manifest\\.tsv|templates/docker|templates/config)/",
+      "risk": "tier1",
+      "reason": "Database migrations, enforcement tooling, scaffold manifest, or infra configuration"
+    },
+    {
+      "pattern": "(^|/)internal/(config|startup)/",
+      "risk": "tier1",
+      "reason": "Application configuration or dependency startup boundary"
+    },
+    {
+      "pattern": "^(foundation/)?(internal/service|internal/worker|internal/bootstrap|cmd|scripts|tests|templates/backend|frontend/src/(stores|hooks|lib))/",
+      "risk": "tier2",
+      "reason": "Domain service, worker, transport client, CLI, or test logic"
+    },
+    {
+      "pattern": "(^|/)docs/|\\.md$|\\.css$|\\.scss$|(^|/)frontend/src/styles/|(^|/)frontend/src/components/ui/",
+      "risk": "tier3",
+      "reason": "Documentation, styling, theme, or presentation layout"
+    }
+  ],
   "capabilities": [
     {
       "capability": "command_lifecycle",
       "owner": "server-kit/events",
-      "entrypoints": ["contracttest.VerifyCommandLifecycle", "generate_lifecycle_manifest.mjs"],
-      "invariants": ["RequestedBeforeTerminal", "ExactlyOneTerminalVisible", "MetadataPreserved"],
-      "consumers": ["domain-services", "workers", "generated-projects"],
-      "requiredEvidence": ["unit", "contract", "coverage"]
-    },
-    {
-      "capability": "live_projection",
-      "owner": "runtime-transport",
-      "entrypoints": ["createProjectionSource", "createTenantProjectionStore"],
-      "invariants": ["TenantScopeStable", "BoundedReconnect", "FallbackRefinement"],
-      "consumers": ["frontend-kit", "generated-projects"],
-      "requiredEvidence": ["unit", "contract", "coverage", "benchmark"]
-    },
-    {
-      "capability": "offline_frontend",
-      "owner": "frontend-kit",
-      "entrypoints": ["createPrototypeRuntimeContext", "createTenantSnapshotPersistence"],
-      "invariants": ["TenantScopeStable", "BoundedMemory", "FallbackRefinement"],
-      "consumers": ["generated-projects"],
-      "requiredEvidence": ["unit", "coverage", "profile"]
-    },
-    {
-      "capability": "background_work",
-      "owner": "server-kit/worker",
-      "entrypoints": ["worker.Register", "worker.Enqueue"],
-      "invariants": ["BoundedWork", "IdempotentRetry", "MetadataPreserved"],
-      "consumers": ["domain-services", "generated-projects"],
-      "requiredEvidence": ["unit", "integration", "contract"]
-    },
-    {
-      "capability": "runtime_compute",
-      "owner": "runtime-sdk",
-      "entrypoints": ["createRuntimeWorkbench", "ProcessPool.ExecuteInto"],
-      "invariants": ["FrameSizeBound", "FallbackRefinement", "BoundedWork"],
-      "consumers": ["frontend-kit", "server-kit/kernellane", "runtime-native"],
-      "requiredEvidence": ["unit", "parity", "coverage", "benchmark"]
+      "risk": "tier2",
+      "paths": [
+        "server-kit/go/events/",
+        "server-kit/go/registry/",
+        "server-kit/go/contracttest/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/events",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/registry",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/contracttest"
+      ],
+      "entrypoints": [
+        "events.EventEmitter",
+        "registry.Registry",
+        "contracttest.VerifyCommandLifecycle"
+      ],
+      "invariants": [
+        "RequestedBeforeTerminal",
+        "ExactlyOneTerminalVisible",
+        "MetadataPreserved"
+      ],
+      "consumers": [
+        "domain-services",
+        "workers",
+        "generated-projects"
+      ],
+      "ownerDocs": [
+        "docs/foundation_nervous_system.md",
+        "docs/state_event_model.md"
+      ],
+      "fastChecks": [
+        "check-lifecycle-manifest",
+        "check-contract-drift"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "contract",
+        "coverage"
+      ]
     },
     {
       "capability": "authorization",
       "owner": "server-kit/policy",
-      "entrypoints": ["policy.Evaluate", "auth.OrgIDFromContext"],
-      "invariants": ["TenantScopeStable", "AuthorizationDefaultDeny"],
-      "consumers": ["handlers", "workers", "projection-gateway"],
-      "requiredEvidence": ["unit", "integration", "tenant-negative", "security-review"]
+      "risk": "tier1",
+      "paths": [
+        "server-kit/go/auth/",
+        "server-kit/go/policy/",
+        "server-kit/go/security/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/auth",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/policy",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/security"
+      ],
+      "entrypoints": [
+        "policy.Evaluate",
+        "auth.OrgIDFromContext",
+        "security.Middleware"
+      ],
+      "invariants": [
+        "TenantScopeStable",
+        "AuthorizationDefaultDeny"
+      ],
+      "consumers": [
+        "handlers",
+        "workers",
+        "projection-gateway"
+      ],
+      "ownerDocs": [
+        "docs/security_practices.md",
+        "docs/post_quantum_security.md"
+      ],
+      "fastChecks": [
+        "check-app-security-profile",
+        "check-coverage-ratchet"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "integration",
+        "tenant-negative",
+        "security-review"
+      ]
+    },
+    {
+      "capability": "financial_money",
+      "owner": "server-kit/money",
+      "risk": "tier1",
+      "paths": [
+        "server-kit/go/money/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/money"
+      ],
+      "entrypoints": [
+        "money.Money",
+        "money.Add",
+        "money.Subtract",
+        "money.Allocate"
+      ],
+      "invariants": [
+        "IntegerMinorUnitsOnly",
+        "CheckedArithmetic",
+        "CurrencyMatchRequired"
+      ],
+      "consumers": [
+        "domain-services",
+        "workers"
+      ],
+      "ownerDocs": [
+        "docs/coding_practices.md",
+        "docs/mathematical_practices.md"
+      ],
+      "fastChecks": [
+        "check-coding-practices",
+        "check-coverage-ratchet"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "property",
+        "coverage",
+        "benchmark"
+      ]
+    },
+    {
+      "capability": "database_persistence",
+      "owner": "server-kit/database",
+      "risk": "tier1",
+      "paths": [
+        "server-kit/go/database/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/database"
+      ],
+      "entrypoints": [
+        "database.AtomicLane",
+        "database.CommitHorizon",
+        "database.WakeListener"
+      ],
+      "invariants": [
+        "TenantScopeStable",
+        "AtomicLanePureDB",
+        "BoundedQueryTimeouts"
+      ],
+      "consumers": [
+        "domain-services",
+        "hermes",
+        "eventlog"
+      ],
+      "ownerDocs": [
+        "docs/database_practices.md",
+        "docs/migration_practices.md"
+      ],
+      "fastChecks": [
+        "check-database-practices",
+        "check-atomic-lane-purity"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "integration",
+        "query-plan",
+        "coverage"
+      ]
+    },
+    {
+      "capability": "hermes_projection_plane",
+      "owner": "server-kit/hermes",
+      "risk": "tier1",
+      "paths": [
+        "server-kit/go/hermes/",
+        "server-kit/go/hermessnapshot/",
+        "server-kit/go/projectiongw/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/hermes",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/hermessnapshot",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/projectiongw"
+      ],
+      "entrypoints": [
+        "hermes.Store",
+        "hermes.MirrorSweeper",
+        "hermessnapshot.FileStore",
+        "projectiongw.Handler"
+      ],
+      "invariants": [
+        "BoundedMemory",
+        "TenantScopeStable",
+        "FreshnessVisible",
+        "FallbackToPostgres"
+      ],
+      "consumers": [
+        "httpserver",
+        "runtime-transport",
+        "generated-projects"
+      ],
+      "ownerDocs": [
+        "docs/hermes_hotplane.md",
+        "docs/hermes_read_modes.md",
+        "docs/projection_freshness_contract.md"
+      ],
+      "fastChecks": [
+        "check-atomic-lane-purity",
+        "check-transport-ladder"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "race",
+        "coverage",
+        "benchmark"
+      ]
+    },
+    {
+      "capability": "event_audit_log",
+      "owner": "server-kit/eventlog",
+      "risk": "tier1",
+      "paths": [
+        "server-kit/go/eventlog/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/eventlog"
+      ],
+      "entrypoints": [
+        "eventlog.Logger",
+        "eventlog.Maintain",
+        "eventlog.Archive"
+      ],
+      "invariants": [
+        "AppendOnlyEvidence",
+        "TenantScopeStable",
+        "MetadataPreserved"
+      ],
+      "consumers": [
+        "domain-services",
+        "workers"
+      ],
+      "ownerDocs": [
+        "docs/database_practices.md",
+        "docs/foundation_nervous_system.md"
+      ],
+      "fastChecks": [
+        "check-database-practices",
+        "check-logging-practices"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "integration",
+        "coverage"
+      ]
+    },
+    {
+      "capability": "request_metadata",
+      "owner": "server-kit/metadata",
+      "risk": "tier1",
+      "paths": [
+        "server-kit/go/metadata/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/metadata"
+      ],
+      "entrypoints": [
+        "metadata.WithCorrelationID",
+        "metadata.FromContext",
+        "metadata.ContextOverlay"
+      ],
+      "invariants": [
+        "MetadataPreserved",
+        "TenantScopeStable"
+      ],
+      "consumers": [
+        "events",
+        "httpapi",
+        "worker",
+        "logger"
+      ],
+      "ownerDocs": [
+        "docs/foundation_nervous_system.md",
+        "docs/security_practices.md"
+      ],
+      "fastChecks": [
+        "check-metadata-practices",
+        "check-dynamic-payload-practices"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "coverage"
+      ]
+    },
+    {
+      "capability": "object_storage",
+      "owner": "server-kit/objectstore",
+      "risk": "tier1",
+      "paths": [
+        "server-kit/go/objectstore/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/objectstore"
+      ],
+      "entrypoints": [
+        "objectstore.Store",
+        "objectstore.TenantKey"
+      ],
+      "invariants": [
+        "TenantScopeStable",
+        "PathTraversalBlocked",
+        "BoundedWork"
+      ],
+      "consumers": [
+        "transfer",
+        "hermessnapshot",
+        "eventlog"
+      ],
+      "ownerDocs": [
+        "docs/transfer_lane.md",
+        "docs/security_practices.md"
+      ],
+      "fastChecks": [
+        "check-coding-practices",
+        "check-coverage-ratchet"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "tenant-negative",
+        "coverage"
+      ]
+    },
+    {
+      "capability": "mesh_placement",
+      "owner": "server-kit/placement",
+      "risk": "tier1",
+      "paths": [
+        "server-kit/go/placement/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/placement"
+      ],
+      "entrypoints": [
+        "placement.MirrorFrame",
+        "placement.ChunkTicket"
+      ],
+      "invariants": [
+        "BoundedWork",
+        "FallbackRefinement"
+      ],
+      "consumers": [
+        "hermes",
+        "kernellane"
+      ],
+      "ownerDocs": [
+        "docs/mesh_dispatch_practices.md",
+        "docs/runtime_foundation.md"
+      ],
+      "fastChecks": [
+        "check-go-concurrency-practices",
+        "check-transport-ladder"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "race",
+        "coverage"
+      ]
+    },
+    {
+      "capability": "scratch_arena",
+      "owner": "server-kit/scratch",
+      "risk": "tier1",
+      "paths": [
+        "server-kit/go/scratch/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/scratch"
+      ],
+      "entrypoints": [
+        "scratch.Arena",
+        "scratch.Alloc"
+      ],
+      "invariants": [
+        "NoGoPointersInArena",
+        "BoundedMemory",
+        "ZeroHotpathAlloc"
+      ],
+      "consumers": [
+        "hermes",
+        "appbench",
+        "httpserver"
+      ],
+      "ownerDocs": [
+        "docs/coding_practices.md",
+        "docs/performance_lab.md"
+      ],
+      "fastChecks": [
+        "check-coding-practices",
+        "check-runtime-performance-contracts"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "benchmark",
+        "coverage"
+      ]
+    },
+    {
+      "capability": "vector_and_string_kernels",
+      "owner": "server-kit/vectorstr",
+      "risk": "tier1",
+      "paths": [
+        "server-kit/go/vectorstr/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/vectorstr"
+      ],
+      "entrypoints": [
+        "vectorstr.Equal16",
+        "vectorstr.FoldASCII"
+      ],
+      "invariants": [
+        "ScalarFallbackParity",
+        "ZeroHotpathAlloc"
+      ],
+      "consumers": [
+        "httpapi",
+        "httpserver",
+        "hermes"
+      ],
+      "ownerDocs": [
+        "docs/performance_lab.md",
+        "docs/optimization_points.md"
+      ],
+      "fastChecks": [
+        "check-perfect-hash",
+        "check-runtime-performance-contracts"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "parity",
+        "benchmark"
+      ]
+    },
+    {
+      "capability": "wire_contracts",
+      "owner": "runtime-transport/protos",
+      "risk": "tier1",
+      "paths": [
+        "runtime-transport/protos/",
+        "runtime-transport/schemas/",
+        "runtime-sdk/protocols/",
+        "config-contracts/schemas/"
+      ],
+      "entrypoints": [
+        "foundation.v1.RuntimeEnvelope",
+        "foundation.v1.ProjectionMutation"
+      ],
+      "invariants": [
+        "SingleSourceContract",
+        "BackwardCompatibleWireShape",
+        "MetadataPreserved"
+      ],
+      "consumers": [
+        "server-kit",
+        "runtime-transport",
+        "runtime-sdk",
+        "config-contracts"
+      ],
+      "ownerDocs": [
+        "docs/foundation_nervous_system.md",
+        "docs/runtime_sab_capnp_contracts.md"
+      ],
+      "fastChecks": [
+        "check-contract-drift",
+        "check-runtime-contract-field-drift",
+        "check-lifecycle-manifest"
+      ],
+      "requiredEvidence": [
+        "contract",
+        "parity",
+        "human-approval"
+      ]
+    },
+    {
+      "capability": "runtime_configuration",
+      "owner": "config-contracts",
+      "risk": "tier1",
+      "paths": [
+        "config-contracts/go/",
+        "config-contracts/ts/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/config-contracts/go/runtimeconfig"
+      ],
+      "tsPackages": [
+        "@ovasabi/config-contracts"
+      ],
+      "entrypoints": [
+        "runtimeconfig.Load",
+        "validatePublicRuntimeConfig"
+      ],
+      "invariants": [
+        "PublicServerConfigSplit",
+        "ExplicitResourceBudgets",
+        "NoSecretsInPublicConfig"
+      ],
+      "consumers": [
+        "startup",
+        "runtime-transport",
+        "frontend-kit"
+      ],
+      "ownerDocs": [
+        "docs/foundation_architecture_contract.md",
+        "docs/security_practices.md"
+      ],
+      "fastChecks": [
+        "check-contract-drift",
+        "check-ts-static-analysis"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "contract",
+        "security-review"
+      ]
+    },
+    {
+      "capability": "runtime_compute",
+      "owner": "runtime-sdk",
+      "risk": "tier1",
+      "paths": [
+        "runtime-sdk/go/",
+        "runtime-sdk/rust/",
+        "runtime-sdk/ts/",
+        "server-kit/go/kernellane/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/runtime-sdk/go/resultauth",
+        "github.com/nmxmxh/ovasabi_foundation/runtime-sdk/go/runtimehost",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/kernellane"
+      ],
+      "rustCrates": [
+        "ovrt-core",
+        "ovrt-dispatch",
+        "ovrt-browser",
+        "ovrt-unit",
+        "ovrt-ffi",
+        "ovrt-native",
+        "ovrt-network",
+        "ovrt-wasm-host",
+        "ovrt-parity-fixture"
+      ],
+      "tsPackages": [
+        "@ovasabi/runtime-sdk"
+      ],
+      "entrypoints": [
+        "createRuntimeWorkbench",
+        "ProcessPool.ExecuteInto",
+        "kernellane.Dispatch"
+      ],
+      "invariants": [
+        "FrameSizeBound",
+        "FallbackRefinement",
+        "BoundedWork",
+        "AcquireReleaseOrdering"
+      ],
+      "consumers": [
+        "frontend-kit",
+        "runtime-native",
+        "generated-projects"
+      ],
+      "ownerDocs": [
+        "docs/runtime_foundation.md",
+        "docs/rust_runtime_practices.md",
+        "docs/runtime_transport_optimization.md"
+      ],
+      "fastChecks": [
+        "check-rust-static-analysis",
+        "check-rust-runtime-practices",
+        "check-runtime-performance-contracts"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "parity",
+        "coverage",
+        "benchmark"
+      ]
+    },
+    {
+      "capability": "native_runtime_shell",
+      "owner": "runtime-native",
+      "risk": "tier1",
+      "paths": [
+        "runtime-native/rust/",
+        "runtime-native/ts/"
+      ],
+      "rustCrates": [
+        "ovasabi-runtime-native"
+      ],
+      "tsPackages": [
+        "@ovasabi/runtime-native"
+      ],
+      "entrypoints": [
+        "createNativeTransport",
+        "ovrt_native::dispatch_frame"
+      ],
+      "invariants": [
+        "UnitAllowlistEnforced",
+        "BinaryHotpathOnly",
+        "FallbackRefinement"
+      ],
+      "consumers": [
+        "generated-projects"
+      ],
+      "ownerDocs": [
+        "docs/runtime_native.md",
+        "docs/gpu_practices.md",
+        "docs/native_resource_bindings.md"
+      ],
+      "fastChecks": [
+        "check-rust-static-analysis",
+        "check-rust-runtime-practices",
+        "check-ts-static-analysis"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "security-review",
+        "benchmark"
+      ]
+    },
+    {
+      "capability": "live_projection",
+      "owner": "runtime-transport",
+      "risk": "tier2",
+      "paths": [
+        "runtime-transport/go/",
+        "runtime-transport/ts/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/runtime-transport/go/transport"
+      ],
+      "tsPackages": [
+        "@ovasabi/runtime-transport"
+      ],
+      "entrypoints": [
+        "createProjectionSource",
+        "createTenantProjectionStore",
+        "createAppRuntime"
+      ],
+      "invariants": [
+        "TenantScopeStable",
+        "BoundedReconnect",
+        "FallbackRefinement"
+      ],
+      "consumers": [
+        "frontend-kit",
+        "generated-projects"
+      ],
+      "ownerDocs": [
+        "docs/state_event_model.md",
+        "docs/frontend_command_registry.md"
+      ],
+      "fastChecks": [
+        "check-transport-ladder",
+        "check-ts-static-analysis"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "contract",
+        "coverage",
+        "benchmark"
+      ]
+    },
+    {
+      "capability": "offline_frontend",
+      "owner": "frontend-kit",
+      "risk": "tier2",
+      "paths": [
+        "frontend-kit/ts/"
+      ],
+      "tsPackages": [
+        "@ovasabi/frontend-kit"
+      ],
+      "entrypoints": [
+        "createPrototypeRuntimeContext",
+        "createIndexedDBStorage",
+        "createRuntimeExternalStore"
+      ],
+      "invariants": [
+        "TenantScopeStable",
+        "BoundedMemory",
+        "FallbackRefinement"
+      ],
+      "consumers": [
+        "generated-projects"
+      ],
+      "ownerDocs": [
+        "docs/frontend_resilience_practices.md",
+        "docs/frontend_runtime_workbench.md",
+        "docs/frontend_scaffold_sync.md"
+      ],
+      "fastChecks": [
+        "check-frontend-runtime-workbench",
+        "check-frontend-surface-practices",
+        "check-ts-static-analysis"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "coverage",
+        "profile"
+      ]
+    },
+    {
+      "capability": "ui_primitives",
+      "owner": "ui-minimal",
+      "risk": "tier3",
+      "paths": [
+        "ui-minimal/ts/"
+      ],
+      "tsPackages": [
+        "@ovasabi/ui-minimal"
+      ],
+      "entrypoints": [
+        "MinimalAppShell",
+        "MinimalButton",
+        "MinimalInput"
+      ],
+      "invariants": [
+        "ReducedMotionRespected",
+        "SideEffectFreePackage",
+        "NoRuntimeClassComponents"
+      ],
+      "consumers": [
+        "generated-projects"
+      ],
+      "ownerDocs": [
+        "docs/styling_design_practices.md",
+        "docs/render_surface_lane.md"
+      ],
+      "fastChecks": [
+        "check-frontend-surface-practices",
+        "check-ts-static-analysis"
+      ],
+      "requiredEvidence": [
+        "lint",
+        "visual-review"
+      ]
+    },
+    {
+      "capability": "background_work",
+      "owner": "server-kit/worker",
+      "risk": "tier2",
+      "paths": [
+        "server-kit/go/worker/",
+        "server-kit/go/chain/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/worker",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/chain"
+      ],
+      "entrypoints": [
+        "worker.Register",
+        "worker.Enqueue",
+        "chain.Run"
+      ],
+      "invariants": [
+        "BoundedWork",
+        "IdempotentRetry",
+        "MetadataPreserved"
+      ],
+      "consumers": [
+        "domain-services",
+        "generated-projects"
+      ],
+      "ownerDocs": [
+        "docs/go_concurrency_bug_practices.md",
+        "docs/coding_practices.md"
+      ],
+      "fastChecks": [
+        "check-river-practices",
+        "check-go-concurrency-practices"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "integration",
+        "contract"
+      ]
+    },
+    {
+      "capability": "http_ingress_and_compression",
+      "owner": "server-kit/httpserver",
+      "risk": "tier2",
+      "paths": [
+        "server-kit/go/httpapi/",
+        "server-kit/go/httpserver/",
+        "server-kit/go/protoapi/",
+        "server-kit/go/compress/",
+        "server-kit/go/versioning/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/httpapi",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/httpserver",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/protoapi",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/compress",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/versioning"
+      ],
+      "entrypoints": [
+        "httpserver.Server",
+        "httpapi.Catalog",
+        "compress.StreamingCompressor"
+      ],
+      "invariants": [
+        "RateLimitIngress",
+        "BoundedRequestBody",
+        "MetadataPreserved"
+      ],
+      "consumers": [
+        "generated-projects",
+        "runtime-transport"
+      ],
+      "ownerDocs": [
+        "docs/foundation_tour.md",
+        "docs/security_practices.md"
+      ],
+      "fastChecks": [
+        "check-transport-ladder",
+        "check-domain-contract-consistency"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "contract",
+        "coverage"
+      ]
+    },
+    {
+      "capability": "internal_frame_dispatch",
+      "owner": "server-kit/grpcsvc",
+      "risk": "tier2",
+      "paths": [
+        "server-kit/go/grpcsvc/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/grpcsvc"
+      ],
+      "entrypoints": [
+        "grpcsvc.NewDirectFrameClient",
+        "grpcsvc.Router.DispatchFrame",
+        "grpcsvc.RegisterFrame"
+      ],
+      "invariants": [
+        "DirectDispatchZeroAlloc",
+        "NoInternalJSONEnvelope",
+        "MetadataPreserved"
+      ],
+      "consumers": [
+        "bootstrap",
+        "domain-services"
+      ],
+      "ownerDocs": [
+        "docs/foundation_benchmarks.md",
+        "docs/performance_practices.md"
+      ],
+      "fastChecks": [
+        "check-transport-ladder",
+        "check-benchmark-ratchet"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "benchmark",
+        "coverage"
+      ]
+    },
+    {
+      "capability": "websocket_realtime",
+      "owner": "server-kit/wsrouting",
+      "risk": "tier2",
+      "paths": [
+        "server-kit/go/wsrouting/",
+        "server-kit/go/wsmetrics/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/wsrouting",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/wsmetrics"
+      ],
+      "entrypoints": [
+        "wsrouting.Router",
+        "wsmetrics.Collector"
+      ],
+      "invariants": [
+        "BoundedFanout",
+        "TenantScopeStable",
+        "GracefulBackpressure"
+      ],
+      "consumers": [
+        "httpserver",
+        "runtime-transport"
+      ],
+      "ownerDocs": [
+        "docs/websocket_scaling.md",
+        "docs/hermes_read_modes.md"
+      ],
+      "fastChecks": [
+        "check-go-concurrency-practices",
+        "check-coverage-ratchet"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "race",
+        "coverage"
+      ]
+    },
+    {
+      "capability": "service_bootstrap",
+      "owner": "server-kit/bootstrap",
+      "risk": "tier2",
+      "paths": [
+        "server-kit/go/bootstrap/",
+        "server-kit/go/startup/",
+        "server-kit/go/graceful/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/bootstrap",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/startup",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/graceful"
+      ],
+      "entrypoints": [
+        "bootstrap.RegisterTypedHandlers",
+        "bootstrap.HandlerExecutionController",
+        "graceful.Shutdown"
+      ],
+      "invariants": [
+        "BoundedHandlerConcurrency",
+        "DeterministicShutdownOrder"
+      ],
+      "consumers": [
+        "generated-projects"
+      ],
+      "ownerDocs": [
+        "docs/foundation_quick_start.md",
+        "docs/foundation_guide.md"
+      ],
+      "fastChecks": [
+        "check-server-kit-usage",
+        "check-go-concurrency-practices"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "integration",
+        "coverage"
+      ]
+    },
+    {
+      "capability": "resilience_runtime",
+      "owner": "server-kit/resilience",
+      "risk": "tier2",
+      "paths": [
+        "server-kit/go/resilience/",
+        "server-kit/go/circuitbreaker/",
+        "server-kit/go/retry/",
+        "server-kit/go/degradation/",
+        "server-kit/go/healthcheck/",
+        "server-kit/go/scaling/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/resilience",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/circuitbreaker",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/retry",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/degradation",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/healthcheck",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/scaling"
+      ],
+      "entrypoints": [
+        "resilience.Runtime",
+        "circuitbreaker.Breaker",
+        "retry.Do",
+        "healthcheck.Registry"
+      ],
+      "invariants": [
+        "BoundedRetries",
+        "ExplicitFallbackMode",
+        "ZeroAllocClosedCircuit"
+      ],
+      "consumers": [
+        "startup",
+        "database",
+        "redis",
+        "adapter"
+      ],
+      "ownerDocs": [
+        "docs/foundation_guide.md",
+        "docs/coding_practices.md"
+      ],
+      "fastChecks": [
+        "check-coding-practices",
+        "check-benchmark-ratchet"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "coverage",
+        "benchmark"
+      ]
+    },
+    {
+      "capability": "redis_coordination",
+      "owner": "server-kit/redis",
+      "risk": "tier2",
+      "paths": [
+        "server-kit/go/redis/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/redis"
+      ],
+      "entrypoints": [
+        "redis.Client",
+        "redis.NewMemoryClient"
+      ],
+      "invariants": [
+        "BoundedTTL",
+        "TenantPrefixedKeys",
+        "InMemoryParityMock"
+      ],
+      "consumers": [
+        "events",
+        "cache",
+        "security",
+        "hermes"
+      ],
+      "ownerDocs": [
+        "docs/redis_practices.md",
+        "docs/coding_practices.md"
+      ],
+      "fastChecks": [
+        "check-redis-practices",
+        "check-coverage-ratchet"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "integration",
+        "coverage"
+      ]
+    },
+    {
+      "capability": "caching_layer",
+      "owner": "server-kit/cache",
+      "risk": "tier2",
+      "paths": [
+        "server-kit/go/cache/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/cache"
+      ],
+      "entrypoints": [
+        "cache.Cache",
+        "cache.GenerationMemo"
+      ],
+      "invariants": [
+        "BoundedCacheSize",
+        "MeasuredLayeringEvidence",
+        "ZeroAllocCacheHit"
+      ],
+      "consumers": [
+        "resilience",
+        "domain-services"
+      ],
+      "ownerDocs": [
+        "docs/database_practices.md",
+        "docs/redis_practices.md"
+      ],
+      "fastChecks": [
+        "check-benchmark-ratchet",
+        "check-coverage-ratchet"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "benchmark",
+        "coverage"
+      ]
+    },
+    {
+      "capability": "transfer_and_bulk",
+      "owner": "server-kit/transfer",
+      "risk": "tier2",
+      "paths": [
+        "server-kit/go/transfer/",
+        "server-kit/go/bulk/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/transfer",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/bulk"
+      ],
+      "entrypoints": [
+        "transfer.Manager",
+        "bulk.Processor"
+      ],
+      "invariants": [
+        "BoundedChunkSize",
+        "BookendLifecycleEvents",
+        "TenantScopeStable"
+      ],
+      "consumers": [
+        "domain-services",
+        "frontend-kit"
+      ],
+      "ownerDocs": [
+        "docs/transfer_lane.md",
+        "docs/foundation_nervous_system.md"
+      ],
+      "fastChecks": [
+        "check-benchmark-ratchet",
+        "check-coverage-ratchet"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "contract",
+        "benchmark"
+      ]
+    },
+    {
+      "capability": "outbound_adapters",
+      "owner": "server-kit/adapter",
+      "risk": "tier2",
+      "paths": [
+        "server-kit/go/adapter/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/adapter",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/adapter/emailx",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/adapter/oauthx",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/adapter/pushx",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/adapter/smsx",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/adapter/whatsappx"
+      ],
+      "entrypoints": [
+        "adapter.Registry",
+        "pushx.Dispatcher",
+        "oauthx.Client"
+      ],
+      "invariants": [
+        "BoundedExternalTimeouts",
+        "NoSecretsInLogs",
+        "ExplicitFailureSurface"
+      ],
+      "consumers": [
+        "workers",
+        "domain-services"
+      ],
+      "ownerDocs": [
+        "docs/security_practices.md",
+        "docs/coding_practices.md"
+      ],
+      "fastChecks": [
+        "check-coding-practices",
+        "check-coverage-ratchet"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "coverage"
+      ]
+    },
+    {
+      "capability": "external_connectors",
+      "owner": "server-kit/connector",
+      "risk": "tier2",
+      "paths": [
+        "server-kit/go/connector/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/connector"
+      ],
+      "entrypoints": [
+        "connector.HTTPConnector",
+        "connector.WSConnector"
+      ],
+      "invariants": [
+        "BoundedExternalTimeouts",
+        "HealthProbeBound"
+      ],
+      "consumers": [
+        "adapter",
+        "domain-services"
+      ],
+      "ownerDocs": [
+        "docs/coding_practices.md",
+        "docs/websocket_scaling.md"
+      ],
+      "fastChecks": [
+        "check-coding-practices",
+        "check-go-concurrency-practices"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "coverage"
+      ]
+    },
+    {
+      "capability": "discovery_gateway",
+      "owner": "server-kit/discovergw",
+      "risk": "tier2",
+      "paths": [
+        "server-kit/go/discovergw/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/discovergw"
+      ],
+      "entrypoints": [
+        "discovergw.Gateway"
+      ],
+      "invariants": [
+        "TenantScopeStable",
+        "BoundedWork"
+      ],
+      "consumers": [
+        "httpserver"
+      ],
+      "ownerDocs": [
+        "docs/foundation_guide.md"
+      ],
+      "fastChecks": [
+        "check-coverage-ratchet"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "coverage"
+      ]
+    },
+    {
+      "capability": "error_taxonomy",
+      "owner": "server-kit/errors",
+      "risk": "tier2",
+      "paths": [
+        "server-kit/go/errors/",
+        "server-kit/go/domainerr/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/errors",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/domainerr"
+      ],
+      "entrypoints": [
+        "errors.Wrap",
+        "domainerr.New"
+      ],
+      "invariants": [
+        "CategorizedHTTPMapping",
+        "NoSensitiveLeakInErrors"
+      ],
+      "consumers": [
+        "all-go-packages"
+      ],
+      "ownerDocs": [
+        "docs/coding_practices.md",
+        "docs/security_practices.md"
+      ],
+      "fastChecks": [
+        "check-coding-practices",
+        "check-coverage-ratchet"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "coverage"
+      ]
+    },
+    {
+      "capability": "typed_extensions",
+      "owner": "server-kit/extension",
+      "risk": "tier2",
+      "paths": [
+        "server-kit/go/extension/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/extension"
+      ],
+      "entrypoints": [
+        "extension.Value",
+        "extension.ParseStrict"
+      ],
+      "invariants": [
+        "NoUnboundedMapAny",
+        "StrictTypedPayload"
+      ],
+      "consumers": [
+        "metadata",
+        "events"
+      ],
+      "ownerDocs": [
+        "docs/coding_practices.md",
+        "docs/foundation_nervous_system.md"
+      ],
+      "fastChecks": [
+        "check-dynamic-payload-practices",
+        "check-benchmark-ratchet"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "benchmark",
+        "coverage"
+      ]
+    },
+    {
+      "capability": "feature_flags",
+      "owner": "server-kit/featureflags",
+      "risk": "tier2",
+      "paths": [
+        "server-kit/go/featureflags/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/featureflags"
+      ],
+      "entrypoints": [
+        "featureflags.Evaluator"
+      ],
+      "invariants": [
+        "DeterministicRollout",
+        "TenantScopeStable"
+      ],
+      "consumers": [
+        "domain-services",
+        "httpserver"
+      ],
+      "ownerDocs": [
+        "docs/foundation_guide.md"
+      ],
+      "fastChecks": [
+        "check-coverage-ratchet"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "coverage"
+      ]
+    },
+    {
+      "capability": "observability_telemetry",
+      "owner": "server-kit/observability",
+      "risk": "tier2",
+      "paths": [
+        "server-kit/go/observability/",
+        "server-kit/go/logger/",
+        "server-kit/go/metrics/",
+        "server-kit/go/slo/",
+        "server-kit/go/tracing/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/observability",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/logger",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/metrics",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/slo",
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/tracing"
+      ],
+      "entrypoints": [
+        "observability.Init",
+        "logger.FromContext",
+        "tracing.StartSpan"
+      ],
+      "invariants": [
+        "CorrelationIDPropagated",
+        "SecretRedactionEnforced"
+      ],
+      "consumers": [
+        "all-go-packages"
+      ],
+      "ownerDocs": [
+        "docs/delivery_metrics_practices.md",
+        "docs/security_practices.md"
+      ],
+      "fastChecks": [
+        "check-logging-practices",
+        "check-operational-excellence"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "coverage"
+      ]
+    },
+    {
+      "capability": "intelligence_signals",
+      "owner": "server-kit/intelligence",
+      "risk": "tier2",
+      "paths": [
+        "server-kit/go/intelligence/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/intelligence"
+      ],
+      "entrypoints": [
+        "intelligence.Extractor"
+      ],
+      "invariants": [
+        "BoundedSignalExtraction",
+        "UntrustedInputValidated"
+      ],
+      "consumers": [
+        "registry",
+        "domain-services"
+      ],
+      "ownerDocs": [
+        "docs/ai_practices.md",
+        "docs/ai_threat_model.md"
+      ],
+      "fastChecks": [
+        "check-coverage-ratchet"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "coverage"
+      ]
+    },
+    {
+      "capability": "system_profiling",
+      "owner": "server-kit/profiling",
+      "risk": "tier2",
+      "paths": [
+        "server-kit/go/profiling/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/profiling"
+      ],
+      "entrypoints": [
+        "profiling.Handler"
+      ],
+      "invariants": [
+        "BoundedCaptureDuration",
+        "NoProfileArtifactsCommitted"
+      ],
+      "consumers": [
+        "httpserver"
+      ],
+      "ownerDocs": [
+        "docs/system_profiling_practices.md",
+        "docs/performance_lab.md"
+      ],
+      "fastChecks": [
+        "check-system-profiling"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "coverage"
+      ]
+    },
+    {
+      "capability": "chaos_testing",
+      "owner": "server-kit/chaos",
+      "risk": "tier2",
+      "paths": [
+        "server-kit/go/chaos/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/chaos"
+      ],
+      "entrypoints": [
+        "chaos.Injector"
+      ],
+      "invariants": [
+        "TestDrillIsolation",
+        "BoundedFaultInjection"
+      ],
+      "consumers": [
+        "resilience",
+        "tests"
+      ],
+      "ownerDocs": [
+        "docs/testing_practices.md"
+      ],
+      "fastChecks": [
+        "check-testing-practices"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "coverage"
+      ]
+    },
+    {
+      "capability": "benchmark_harness",
+      "owner": "server-kit/appbench",
+      "risk": "tier2",
+      "paths": [
+        "server-kit/go/appbench/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/appbench"
+      ],
+      "entrypoints": [
+        "appbench.Benchmarks"
+      ],
+      "invariants": [
+        "AllocationCeilingsMonotonic",
+        "FastLaneNeverPaysCompatCost"
+      ],
+      "consumers": [
+        "tooling"
+      ],
+      "ownerDocs": [
+        "docs/foundation_benchmarks.md",
+        "docs/performance_practices.md"
+      ],
+      "fastChecks": [
+        "check-benchmark-ratchet",
+        "check-benchmark-evidence"
+      ],
+      "requiredEvidence": [
+        "benchmark"
+      ]
+    },
+    {
+      "capability": "service_backed_testing",
+      "owner": "server-kit/servicebacked",
+      "risk": "tier2",
+      "paths": [
+        "server-kit/go/servicebacked/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/servicebacked"
+      ],
+      "entrypoints": [
+        "servicebacked.Harness"
+      ],
+      "invariants": [
+        "FoundationOnlyPrunedFromProjects",
+        "BoundedLoadPressure"
+      ],
+      "consumers": [
+        "tests"
+      ],
+      "ownerDocs": [
+        "docs/testing_practices.md",
+        "docs/foundation_architecture_contract.md"
+      ],
+      "fastChecks": [
+        "check-server-kit-module-parity"
+      ],
+      "requiredEvidence": [
+        "integration"
+      ]
+    },
+    {
+      "capability": "api_documentation",
+      "owner": "server-kit/apidocs",
+      "risk": "tier3",
+      "paths": [
+        "server-kit/go/apidocs/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/apidocs"
+      ],
+      "entrypoints": [
+        "apidocs.Handler"
+      ],
+      "invariants": [
+        "ReadOnlySpecProjection"
+      ],
+      "consumers": [
+        "httpserver"
+      ],
+      "ownerDocs": [
+        "docs/foundation_guide.md"
+      ],
+      "fastChecks": [
+        "check-doc-references"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "lint"
+      ]
     }
   ]
 }

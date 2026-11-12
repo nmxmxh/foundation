@@ -56,3 +56,7 @@ Thumbs.db
 
 # Temporary files
 tmp/
+
+# Any install or tool cache, at any depth (a root vitest run writes
+# node_modules/.vite).
+node_modules/

@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/database"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/eventlog"
 	workerkit "github.com/nmxmxh/ovasabi_foundation/server-kit/go/worker"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
@@ -103,6 +104,13 @@ func main() {
 		log.ErrorContext(ctx, "failed to register engine processors", "error", err)
 		os.Exit(1)
 	}
+	// Foundation event log maintenance: settled rows past retention go to daily
+	// archive files, then leave the table. Off until EVENTLOG_ARCHIVE_DIR is set.
+	eventLogJobs, eventLogErr := eventlog.RegisterMaintenance(engine, database.WrapPostgresPool(dbPool), os.Getenv)
+	if eventLogErr != nil {
+		log.Error("invalid event log maintenance config", "error", eventLogErr)
+		os.Exit(1)
+	}
 	if err := engine.AddToWorkers(workers); err != nil {
 		log.ErrorContext(ctx, "failed to bridge engine processors onto river", "error", err)
 		os.Exit(1)
@@ -112,7 +120,7 @@ func main() {
 	riverCfg := &river.Config{
 		Workers:      workers,
 		Queues:       engine.RiverQueueConfig(worker.DefaultQueueConfig(cfg)),
-		PeriodicJobs: worker.PeriodicJobs(cfg),
+		PeriodicJobs: append(worker.PeriodicJobs(cfg), eventLogJobs...),
 	}
 	workerkit.ApplyRetentionPolicy(riverCfg, workerkit.RetentionPolicyForTier(workerkit.RetentionTier(cfg.RiverRetentionTier)))
 	if cfg.RiverCompletedJobRetention > 0 {

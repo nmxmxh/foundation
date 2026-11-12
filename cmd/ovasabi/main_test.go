@@ -346,7 +346,8 @@ func TestAgentGraphAndFeaturePlanUseSharedChangeTool(t *testing.T) {
 		want []string
 	}{
 		{args: []string{"agent", "graph", "--capability=live_projection"}, want: []string{filepath.Join(root, "tooling/scripts/agent_change.mjs"), "graph", "--capability", "live_projection"}},
-		{args: []string{"add", "feature", "review-task", "--commands=create,complete", "--projection=list", "--offline", "--realtime"}, want: []string{filepath.Join(root, "tooling/scripts/agent_change.mjs"), "plan", "--feature", "review-task"}},
+		{args: []string{"agent", "risk", "--paths=server-kit/go/money/"}, want: []string{filepath.Join(root, "tooling/scripts/agent_change.mjs"), "risk", "--paths", "server-kit/go/money/"}},
+		{args: []string{"add", "feature", "review-task", "--commands=create,complete", "--paths=internal/service/review/", "--projection=list", "--offline", "--realtime"}, want: []string{filepath.Join(root, "tooling/scripts/agent_change.mjs"), "plan", "--feature", "review-task"}},
 	} {
 		runner := &recordingRunner{}
 		a := app{stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}, runner: runner, client: http.DefaultClient}

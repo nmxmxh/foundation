@@ -25,31 +25,38 @@ conflict policy, fallback, invariants, evidence, and approval level.
 
 ```bash
 ovasabi agent graph --capability=live_projection
-ovasabi add feature review-task --commands=create,assign,complete --projection=list --offline --realtime
+ovasabi agent graph --path=server-kit/go/hermes/mirror_commit.go
+ovasabi agent risk --paths=internal/service/billing/pay.go
+ovasabi add feature review-task --commands=create,assign,complete --paths=internal/service/review/ --projection=list --offline --realtime
 ovasabi agent check --file=.foundation/changes/review-task.json
 ovasabi agent evidence --plan=.foundation/changes/review-task.json
+make check-fast
 ```
 
-`add feature` writes `.foundation/changes/<feature>.json`. It does not generate
-domain meaning or overwrite project code. After approval, agents use the
-existing contract and scaffold generators to implement the declared slice.
+`add feature` requires at least one of `--paths`, `--capabilities`, or `--from-git`.
+It writes `.foundation/changes/<feature>.json` without generating domain code.
+`make check-fast` runs scoped Go, Rust, TypeScript, and lint checks for touched files.
+For `tier1` Go packages, `make check-fast` also runs `go test -race`.
+`make verify` remains the full merge gate.
 
 ## Risk-aware autonomy
 
 | Risk | Scope | Approval | Minimum evidence |
 | --- | --- | --- | --- |
-| `tier1` | auth/policy, money/ledger, tenant/schema, crypto, WASM memory | required | unit, integration, contract, security review, human approval |
-| `tier2` | services, workers, handlers, transport, projections | review | unit, contract, coverage |
-| `tier3` | styling, copy, theme, layout, content | autonomous | lint, visual review |
+| `tier1` | auth, policy, money, database, hermes, runtime-sdk, runtime-native, contracts, migrations, unsafe AST imports | required | unit, integration, contract, security review, human approval |
+| `tier2` | services, workers, handlers, transport, projections, CLI, tests | review | unit, contract, coverage |
+| `tier3` | styling, copy, theme, layout, documentation | autonomous | lint, visual review |
 
-Classification is conservative and visible. A reviewer may always raise the
-tier; tooling must never silently lower it.
+Risk classification derives from touched paths, capability graph ownership, and AST package imports.
+Feature names never determine risk.
+Tooling rejects any plan that lowers risk below its path or AST tier.
 
 ## Semantic checks
 
 The model check rejects commands without requested/success/failed terminals,
 unbounded workers, non-positive attempts, realtime plans without projections,
-missing fallback/conflict policy, and Tier 1 plans without human approval.
+missing scope paths or capabilities, risk downgrades, missing fallback/conflict
+policy, and Tier 1 plans without human approval.
 
 Runtime proof remains owned by lifecycle contract tests, tenant-negative tests,
 idempotency tests, optimized/fallback parity, generated projection checks, and

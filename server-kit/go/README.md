@@ -82,6 +82,11 @@ A unified client for Redis operations.
   `BulkLoad` for trusted snapshot replacement during rebuild/repair.
 - **Eventlog**: Append-only event evidence for lifecycle and operational
   inspection. Keep it tied to correlation, tenant, and schema metadata.
+  `Maintain` keeps the table small: settled rows past one day go to daily
+  zstd archive files, then leave the table.
+- **Commit-ordered sweeps**: `MirrorSweeper.AddCommitSource` reads changes by
+  transaction ID below `database.CommitHorizon`, so a late commit cannot be
+  skipped. See "Commit-Ordered Change Cursors" in `docs/database_practices.md`.
 - **Projection Contract**: Generic projection messages live in
   `runtime-transport/protos/foundation/v1/projection.proto`.
 

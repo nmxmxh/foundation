@@ -348,6 +348,23 @@ export const canDispatch = (
   return false;
 };
 
+/**
+ * How long one transport attempt may run before the bus aborts it.
+ *
+ * This was 3 s, which undercut the HTTP transport's own 30 s bound and aborted
+ * ordinary reads on a slow mobile link: the browser listed them as "canceled"
+ * at 2.99 s and the caller saw a failure for data that was on its way.
+ */
+export const DEFAULT_DISPATCH_TIMEOUT_MS = 15_000;
+
+/** Same event and payload, in any key order, is the same read. */
+const stableKey = (value: unknown): string =>
+  JSON.stringify(value, (_key, item: unknown) =>
+    item && typeof item === "object" && !Array.isArray(item)
+      ? Object.fromEntries(Object.entries(item as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)))
+      : item
+  );
+
 const dispatchWithTimeout = async <TPayload>(
   strategy: TransportStrategy,
   envelope: RuntimeEnvelope<TPayload>,
@@ -365,6 +382,7 @@ const dispatchWithTimeout = async <TPayload>(
 
 export const createCommandBus = (options: CommandBusOptions) => {
   const strategiesByKind = new Map(options.strategies.map((strategy) => [strategy.kind, strategy]));
+  const inflightReads = new Map<string, Promise<unknown>>();
 
   return {
     async dispatch<TPayload>(envelope: RuntimeEnvelope<TPayload>): Promise<unknown> {
@@ -384,54 +402,69 @@ export const createCommandBus = (options: CommandBusOptions) => {
         throw new Error(`dispatch is not allowed for ${normalizedEnvelope.eventType}`);
       }
 
-      const transports = route.transportOrder ?? Array.from(PERFORMANCE_TRANSPORT_ORDER);
-      let lastError: Error | null = null;
+      const send = async (): Promise<unknown> => {
+        const transports = route.transportOrder ?? Array.from(PERFORMANCE_TRANSPORT_ORDER);
+        let lastError: Error | null = null;
 
-      for (let index = 0; index < transports.length; index += 1) {
-        const transport = transports[index];
-        const strategy = strategiesByKind.get(transport);
-        if (!strategy) {
-          continue;
+        for (let index = 0; index < transports.length; index += 1) {
+          const transport = transports[index];
+          const strategy = strategiesByKind.get(transport);
+          if (!strategy) {
+            continue;
+          }
+
+          const startedAt = performance.now();
+          try {
+            const result = await dispatchWithTimeout(
+              strategy,
+              normalizedEnvelope,
+              route,
+              options.defaultTimeoutMs ?? DEFAULT_DISPATCH_TIMEOUT_MS
+            );
+            options.onDiagnostics?.({
+              transport,
+              fallback: index > 0,
+              durationMs: performance.now() - startedAt,
+              eventType: normalizedEnvelope.eventType,
+              schemaVersion: normalizedEnvelope.metadata.schemaVersion,
+              correlationId: normalizedEnvelope.metadata.correlationId,
+              requestId: normalizedEnvelope.metadata.requestId,
+              idempotencyKey: normalizedEnvelope.metadata.idempotencyKey,
+              attempt: index + 1,
+            });
+            return result;
+          } catch (error) {
+            lastError = error instanceof Error ? error : new Error("transport dispatch failed");
+            options.onDiagnostics?.({
+              transport,
+              fallback: index > 0,
+              durationMs: performance.now() - startedAt,
+              eventType: normalizedEnvelope.eventType,
+              schemaVersion: normalizedEnvelope.metadata.schemaVersion,
+              correlationId: normalizedEnvelope.metadata.correlationId,
+              requestId: normalizedEnvelope.metadata.requestId,
+              idempotencyKey: normalizedEnvelope.metadata.idempotencyKey,
+              attempt: index + 1,
+              error: lastError.message,
+            });
+          }
         }
 
-        const startedAt = performance.now();
-        try {
-          const result = await dispatchWithTimeout(
-            strategy,
-            normalizedEnvelope,
-            route,
-            options.defaultTimeoutMs ?? 3000
-          );
-          options.onDiagnostics?.({
-            transport,
-            fallback: index > 0,
-            durationMs: performance.now() - startedAt,
-            eventType: normalizedEnvelope.eventType,
-            schemaVersion: normalizedEnvelope.metadata.schemaVersion,
-            correlationId: normalizedEnvelope.metadata.correlationId,
-            requestId: normalizedEnvelope.metadata.requestId,
-            idempotencyKey: normalizedEnvelope.metadata.idempotencyKey,
-            attempt: index + 1,
-          });
-          return result;
-        } catch (error) {
-          lastError = error instanceof Error ? error : new Error("transport dispatch failed");
-          options.onDiagnostics?.({
-            transport,
-            fallback: index > 0,
-            durationMs: performance.now() - startedAt,
-            eventType: normalizedEnvelope.eventType,
-            schemaVersion: normalizedEnvelope.metadata.schemaVersion,
-            correlationId: normalizedEnvelope.metadata.correlationId,
-            requestId: normalizedEnvelope.metadata.requestId,
-            idempotencyKey: normalizedEnvelope.metadata.idempotencyKey,
-            attempt: index + 1,
-            error: lastError.message,
-          });
-        }
+        throw lastError ?? new Error(`no transport strategy could dispatch ${normalizedEnvelope.eventType}`);
+      };
+      if (route.method.toUpperCase() !== "GET") {
+        return send();
       }
-
-      throw lastError ?? new Error(`no transport strategy could dispatch ${normalizedEnvelope.eventType}`);
+      // Identical reads in flight share one request: several mounted views
+      // asking for the same catalogue at once otherwise fan out N copies.
+      const key = `${normalizedEnvelope.eventType}|${stableKey(normalizedEnvelope.payload)}`;
+      const pending = inflightReads.get(key);
+      if (pending) {
+        return pending;
+      }
+      const request = send().finally(() => inflightReads.delete(key));
+      inflightReads.set(key, request);
+      return request;
     },
     async subscribe(
       pattern: string,
