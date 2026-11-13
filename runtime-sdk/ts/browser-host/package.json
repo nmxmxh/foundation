@@ -14,7 +14,8 @@
     "./renderSurfaceWorker": "./src/renderSurfaceWorker.ts",
     "./canvasStage": "./src/canvasStage.ts",
     "./frameClock": "./src/frameClock.ts",
-    "./renderMarks": "./src/renderMarks.ts"
+    "./renderMarks": "./src/renderMarks.ts",
+    "./gpuFramePacer": "./src/gpuFramePacer.ts"
   },
   "types": "./src/index.ts",
   "scripts": {

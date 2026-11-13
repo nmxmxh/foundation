@@ -493,6 +493,37 @@ describe("the quality ladder", () => {
       expect(demotions(sent)[0]).toMatchObject({ diagnostics: { tier: 1 } });
     });
 
+    it("lets a pass put two frames in flight, and no more", async () => {
+      let inFlight = 0;
+      let maxInFlight = 0;
+      let draws = 0;
+      const { scope, send } = makeScope();
+      serveRenderSurface(
+        "test",
+        {
+          build: () => ({
+            ...gpuPass(
+              () => {
+                inFlight += 1;
+                maxInFlight = Math.max(maxInFlight, inFlight);
+                // 40 ms of GPU work against a 25 ms cadence: the queue fills.
+                return new Promise((resolve) => setTimeout(() => (inFlight -= 1, resolve(undefined)), 40));
+              },
+              () => (draws += 1),
+            ),
+            framesInFlight: 2,
+          }),
+        },
+        scope,
+      );
+
+      send(init());
+      await vi.advanceTimersByTimeAsync(400);
+      expect(maxInFlight, "the second frame was encoded while the first drew").toBe(2);
+      expect(maxInFlight, "a third frame queued behind two").toBeLessThanOrEqual(2);
+      expect(draws).toBeGreaterThan(3);
+    });
+
     it("leaves a GPU that finishes inside its cadence alone", async () => {
       let draws = 0;
       const { scope, sent, send } = makeScope();

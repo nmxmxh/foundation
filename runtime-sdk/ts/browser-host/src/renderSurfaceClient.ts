@@ -96,6 +96,22 @@ export type RenderSurfacePass<TState> = {
    */
   settled?: () => Promise<unknown>;
   /**
+   * How many frames may be on the GPU at once when `settled` is set, 1 to 3.
+   * Default 1.
+   *
+   * One frame in flight puts the browser's completion polling on the critical
+   * path: the next frame cannot start until the last one is *reported* done,
+   * which is later than when it *is* done. Measured on an Apple GPU
+   * (2026-11-13): 6.75 ms a frame with frames queued, 8.16 ms with one in
+   * flight. At 2 the next frame is encoded while the last one draws, and the
+   * gate only closes when two are still outstanding, by which time the older
+   * has almost always finished. Latency grows by at most one frame. Each
+   * frame's completion is epoch-tagged, so a retired pass's frame landing late
+   * releases nothing. See `GpuFramePacer` for a loop that also times frames
+   * with the GPU's own timestamps.
+   */
+  framesInFlight?: number;
+  /**
    * Publish per-frame numbers for the diagnostics channel. Optional.
    *
    * `draw` returns `void`, so a pass cannot report anything about the frame it
@@ -328,8 +344,8 @@ export const serveRenderSurface = <TState, TWarm = unknown>(
   let lastDrawAt = 0;
   let targetNextFrame = 0;
   /* GPU backpressure — see `RenderSurfacePass.settled`. */
-  let awaitingGpu = false;
-  let awaitingSince = 0;
+  /* Submit times of the frames still on the GPU, oldest first. */
+  const inFlight: number[] = [];
   let skippedSinceDraw = false;
   let gpuEpoch = 0;
 
@@ -485,13 +501,15 @@ export const serveRenderSurface = <TState, TWarm = unknown>(
      * behind it — latency, and memory, that the viewer pays and the ladder
      * never sees. So this slot is a miss, and nothing is submitted.
      */
-    if (awaitingGpu && now - awaitingSince < SETTLE_TIMEOUT_MS) {
+    const depth = Math.max(1, Math.min(3, Math.floor(pass.framesInFlight ?? 1)));
+    const full = inFlight.length >= depth;
+    if (full && now - inFlight[0]! < SETTLE_TIMEOUT_MS) {
       skippedSinceDraw = true;
       judge(true);
       schedule(current.cadenceMs, now);
       return;
     }
-    if (awaitingGpu && requireGpuCompletion) {
+    if (full && requireGpuCompletion) {
       stopped = true;
       stop(true);
       pass.dispose();
@@ -499,7 +517,8 @@ export const serveRenderSurface = <TState, TWarm = unknown>(
       emit({ kind: "FAILED", surface, reason: "GPU completion timed out" });
       return;
     }
-    awaitingGpu = false;
+    // Past the timeout the oldest frames are given up on, as one frame was before.
+    if (full) inFlight.length = 0;
 
     const delta = lastDrawAt === 0 ? current.cadenceMs : now - lastDrawAt;
     lastDrawAt = now;
@@ -526,14 +545,13 @@ export const serveRenderSurface = <TState, TWarm = unknown>(
     pass.draw(state, frameDescriptor);
 
     if (pass.settled) {
-      awaitingGpu = true;
-      awaitingSince = now;
+      inFlight.push(now);
       // The epoch, not a flag: a frame from a retired pass settling late must
       // not release the wait of the pass that replaced it.
       const epoch = gpuEpoch;
       const release = () => {
         if (epoch !== gpuEpoch) return;
-        awaitingGpu = false;
+        inFlight.shift();
         if (!skippedSinceDraw || !running || stopped || !visible) return;
         // Resume a missed slot when work completes. Preserve the current cadence floor.
         const readyAt = Math.max(performance.now(), lastDrawAt + rung().cadenceMs);
@@ -585,7 +603,7 @@ export const serveRenderSurface = <TState, TWarm = unknown>(
     // Visibility changes retain the outstanding fence. Only retirement invalidates it.
     if (retire) {
       gpuEpoch += 1;
-      awaitingGpu = false;
+      inFlight.length = 0;
     }
     skippedSinceDraw = false;
     if (timer !== null) {

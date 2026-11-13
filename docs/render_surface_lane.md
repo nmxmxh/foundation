@@ -69,7 +69,9 @@ Moving between ladder rungs adjusts resolution, cadence, and computation budget 
 A WebGPU `draw` returns at `queue.submit`, before the GPU has done the work, so a loop that times `draw` cannot see GPU overload.
 Measured on real hardware: 101 frames queued and seconds of latency while the loop reported 40 Hz on rung zero.
 
-- A pass that sets `settled` (for WebGPU, `() => device.queue.onSubmittedWorkDone()`) keeps at most one frame in flight.
+- A pass that sets `settled` (for WebGPU, `() => device.queue.onSubmittedWorkDone()`) keeps at most `framesInFlight` frames on the GPU: 1 by default, up to 3. At 2 the browser's completion polling leaves the critical path (measured 8.16 → 6.75 ms a frame on an Apple GPU, 2026-11-13).
+- Completions are epoch-tagged: a frame from a retired pass that lands late releases nothing.
+- `GpuFramePacer` gives a loop outside this client the same pacing, plus GPU time from timestamps (`gpuMs`, `source`). Judge duty and heat on that, not on completion latency, which includes polling.
 - A tick that finds the previous frame unsettled draws nothing and counts as a miss, so GPU overload demotes like CPU overload.
 - The loop stops waiting after 2 s, so a promise that never resolves cannot freeze the surface.
 - WebGL2 fence completion is verified in the lab. Production backpressure still requires a pass-owned `settled` callback.

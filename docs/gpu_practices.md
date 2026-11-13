@@ -492,6 +492,39 @@ several seconds late.
    need a bounded `settled` adapter before they provide GPU backpressure.
    See the [WebGL specification](https://registry.khronos.org/webgl/specs/latest/2.0/#3.7.14).
 
+### Bounded frames in flight, observed by epoch (2026-11-13)
+
+One frame in flight stops queue growth, but it also puts the browser's
+completion polling on the critical path. `onSubmittedWorkDone()` resolves when
+the browser's GPU process is next polled, not when the GPU finishes, and the
+next frame's CPU work waits behind that too. Measured on an Apple GPU (ovasabi
+world, 2.07 MP): 6.75 ms a frame with frames queued, 8.16 ms with one in
+flight, submit-to-completion 7.58 ms p50 and 28.9 ms worst. A ladder that read
+that latency as GPU time saw about 0.9 ms of polling as work.
+
+1. **Bound the queue; do not serialise it.** A pass may set `framesInFlight`
+   (1 to 3, default 1). At 2 the next frame is encoded while the last one draws,
+   and the gate closes only when two are outstanding, when the older has almost
+   always finished. Latency grows by at most one frame.
+2. **Observe completion; never wait on it.** Each frame's completion is a
+   callback tagged with the frame's epoch. A retire advances the epoch, so a
+   late frame from a retired pass releases nothing.
+3. **Judge the GPU by the GPU.** `GpuFramePacer.begin` has the encoder add
+   timestamp writes to the frame's own passes: the first pass begun writes
+   the start, every pass writes the end, and the last to finish leaves its
+   time. The pair is read back a frame or two later and reported as `gpuMs`
+   with `source: "timestamp"`. Without `timestamp-query` it falls back to
+   completion latency and reports `source: "completion"`, so a reader knows
+   what it holds. Duty and heat rules belong on the timestamp figure.
+4. **Never bracket a frame with passes of your own.** Metal writes no
+   timestamps for an empty pass (both read 0), and on a tile GPU a pass with
+   no data dependency on the frame runs alongside it: start and end markers
+   read 0.48 ms for a 9 ms frame (measured 2026-11-13). The frame's last pass
+   reads what earlier passes wrote, so it cannot finish early.
+5. **Align resolves.** A `resolveQuerySet` destination offset must be a
+   multiple of 256; per-frame pairs packed 16 bytes apart failed validation on
+   every frame after the first.
+
 ## Releasing what you allocated
 
 GPU resources are the ones no profiler will tell you about. A texture, a buffer,

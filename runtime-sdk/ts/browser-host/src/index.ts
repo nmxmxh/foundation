@@ -23,6 +23,7 @@ export * from "./renderSurfaceWorker";
 export * from "./canvasStage";
 export * from "./frameClock";
 export * from "./frameTelemetry";
+export * from "./gpuFramePacer";
 export * from "./uiQuality";
 export * from "./renderMarks";
 export * from "./webgpuDeviceProbe";
