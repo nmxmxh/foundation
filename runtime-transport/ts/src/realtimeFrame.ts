@@ -64,7 +64,7 @@ export function readRealtimeFrame(
  * returned, then `finish` for the bytes to send.
  */
 export class RealtimeFrameWriter {
-  readonly view: DataView;
+  readonly view: DataView<ArrayBuffer>;
   private at = 0;
   private count = 0;
 
@@ -92,8 +92,11 @@ export class RealtimeFrameWriter {
     return payload;
   }
 
-  /** The finished frame: a view of the reused buffer, valid until the next `begin`. */
-  finish(): Uint8Array {
+  /**
+   * The finished frame: a view of the reused buffer, valid until the next
+   * `begin`. Typed over `ArrayBuffer`, as `WebSocket.send` requires.
+   */
+  finish(): Uint8Array<ArrayBuffer> {
     this.view.setUint16(2, this.count, true);
     return new Uint8Array(this.view.buffer, 0, this.at);
   }

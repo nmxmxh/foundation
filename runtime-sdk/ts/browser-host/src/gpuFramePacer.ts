@@ -75,11 +75,14 @@ export interface PacerDevice {
 
 /** Usage flags, taken from the browser when present so the module loads where WebGPU is absent. */
 const usage = (name: "QUERY_RESOLVE" | "COPY_SRC" | "COPY_DST" | "MAP_READ", fallback: number): number => {
-  const flags = (globalThis as { GPUBufferUsage?: Record<string, number> }).GPUBufferUsage;
+  const flags = (globalThis as unknown as { GPUBufferUsage?: Record<string, number> }).GPUBufferUsage;
   return flags?.[name] ?? fallback;
 };
 const MAP_READ_MODE = (): number =>
   (globalThis as { GPUMapMode?: { READ: number } }).GPUMapMode?.READ ?? 1;
+const DISPOSE_SYMBOL: unique symbol = (
+  (Symbol as { dispose?: symbol }).dispose ?? Symbol.for("Symbol.dispose")
+) as never;
 
 /** The timing of one finished frame. */
 export interface GpuFrameTiming {
@@ -322,6 +325,10 @@ export class GpuFramePacer {
     this.disposed = true;
     this.outstandingSince.clear();
     this.releaseTimestamps();
+  }
+
+  [DISPOSE_SYMBOL](): void {
+    this.dispose();
   }
 
   private record(epoch: number, gpuMs: number, source: GpuFrameTiming["source"]): void {
