@@ -1,6 +1,6 @@
 # Realtime WebSockets: Handover (coalesced writes, rate tiers, binary lane, uplink, datagrams)
 
-Status: opened 2026-11-15 from ovasabi's open-world beta work. **F1 built** (2026-11-15, `projectiongw/coalesce.go`); F2–F10 open.
+Status: opened 2026-11-15 from ovasabi's open-world beta work. **F1 built** (coalesced writes) and **F2 built as per-subscriber frames** (2026-11-15); F3–F10 open.
 Goal: **projectiongw carries realtime traffic (inputs, actions, voice) for tens of thousands of sockets a node, at a socket write a tick, with latency set by the link and not by the stack.**
 
 Evidence lives in ovasabi:
@@ -26,7 +26,7 @@ Evidence lives in ovasabi:
 | # | Change | Where | Why (evidence) |
 | --- | --- | --- | --- |
 | F1 | **Coalesced writes.** A socket gathers every frame due this tick across its scopes and writes once, as one message or `writev` | `projectiongw` multiplex pump (`SubscribeMultiplexHandler`) | Syscalls were 60%. With one write a tick, frames a second no longer grow with the scopes a socket holds |
-| F2 | **Rate tiers a subscription.** Each audience key is given a send rate (own cell full, neighbours 5–10 Hz). The hub skips ticks for lower tiers, and a skipped tier keeps only the newest frame | `projectiongw.Hub`, `SubscribeKeys` options | Neighbour interest is most of what a client receives; this cuts frames a second, which is the bound |
+| F2 | **Built as per-subscriber frames (§2b), which replace rate tiers.** Originally: rate tiers a subscription. Each audience key is given a send rate (own cell full, neighbours 5–10 Hz). The hub skips ticks for lower tiers, and a skipped tier keeps only the newest frame | `projectiongw.Hub`, `SubscribeKeys` options | Neighbour interest is most of what a client receives; this cuts frames a second, which is the bound |
 | F3 | **A binary realtime lane as API.** `Gateway.Publish(key, bytes, seq)` for opaque payloads, encoded once a key, next to the record lane. Keep the slow-consumer drop and resync rule | `projectiongw` | The soak had to call `Hub().Broadcast` with a hand-built `Frame`. It works, but it is not a contract |
 | F4 | **Uplink on the same socket.** A typed inbound hook (`OnClientFrame(subject, scope, bytes)`) with a size and rate budget. Today the reader pump discards client frames | `projectiongw/http.go` reader pump | Inputs and voice go up on the socket they come down on: one connection a player |
 | F5 | **Datagrams behind the same hub.** WebTransport datagrams for the realtime lane, with the WebSocket kept for snapshots, control and actions | new transport beside `http.go` | Measured HOL cost (row 5). The envelope is datagram-ready: no stream state, fits one packet |
@@ -62,6 +62,33 @@ The ovasabi envelope soak. Each player follows its own cell and eight neighbours
 
 Record-mode frames (6 KB) still collapse at 2,048 × 9 cells, because they would need ~17 Gbit/s. That is bytes, not writes; the envelope payload is the answer there.
 
+## 2b. F2: per-subscriber frames from shared chunks, built and measured
+
+Rate tiers slow whole cells down. Per-subscriber frames do better: each client gets exactly what it can perceive, and the server pays the encoding cost once.
+
+- **`Frame.Chunks`.** A frame may be a list of already-encoded pieces. The writer sends them as one WebSocket message, inside F1's single `writev`, with no copy. Pieces are shared and immutable once published.
+- **`Gateway.Publish(scope, audience, frame)`.** Sends a caller-built frame to one audience, bypassing Hermes. This is the realtime lane. A subscriber that is its own audience gets frames built for it alone. The hub's bounds and slow-consumer resync still apply.
+- **Tests:** `TestChunkedFrameIsOneMessage` and `TestPublishReachesOneAudience`. The package is race-clean, and `BenchmarkWebSocketDelivery` is unchanged.
+
+How ovasabi uses it (`WORLD_SOAK_MODE=interest`):
+
+- Each tick, each actor is encoded once: its state with its current input (24 B), and its input changes (10 B each).
+- Every 4 ticks, each player's interest set is refreshed: the actors within 10 m, searched in its own and the 8 surrounding cells.
+- Each player's frame is the list of pointers it needs. An actor's state is sent when it comes into view and once a second after; its input changes are sent while it is in view.
+
+At 20 Hz, 64 a cell, loopback:
+
+| Players | Envelope, own + 8 neighbour cells | Per-subscriber interest, 10 m |
+| ---: | --- | --- |
+| 1,024 | 181 kbit/s, 184k msgs/s, p99 21.5 ms | 39 kbit/s, 20k msgs/s, p99 14 ms |
+| 4,096 | 181 kbit/s, 737k msgs/s, p99 55.5 ms | **46 kbit/s, 82k msgs/s, p99 33 ms** |
+| 6,144 | not run | **44 kbit/s, 123k msgs/s, p99 46 ms, 100% delivered** |
+
+- **Prediction error at each correction**, with players running the actors they hold from inputs, and contact resolved per cell: p50 0 cm, p95 21–26 cm, p99 ~230 cm. The p99 is actors at the edge of view being pushed by people the player cannot see.
+- **The lever for that tail:** the authority knows who is in contact, so it can correct those actors more often than once a second.
+- **A spawn must carry state *and* current input.** Without the input, an actor coming into view is predicted from rest; p95 was 177 cm until it did.
+- **What partial views give up:** a cell-wide hash no longer applies. Agreement is checked per actor at each correction instead.
+
 ## 3. Rules learnt (for `game_runtime_practices.md`)
 
 1. Send causes (inputs, actions), not state. Send state only on join, on resync, and as a checkpoint.
@@ -70,6 +97,8 @@ Record-mode frames (6 KB) still collapse at 2,048 × 9 cells, because they would
 4. Show others extrapolated from their inputs under ~75 ms RTT. From ~100 ms, interpolate one interval behind and judge actions by rewind.
 5. The rewind cap is at least RTT plus the interpolation interval (300 ms covers 200 ms RTT). A future-tick action is judged when the authority reaches that tick.
 6. A periodic state hash proves agreement. On a mismatch the client takes a complete snapshot; it is never patched.
+7. Send each client what it can perceive, not what its cells contain. Encode once an actor, and compose each client's frame as a list of shared chunks.
+8. An actor coming into view is sent its state and its current input together.
 
 ## 4. Not Foundation (stays in ovasabi)
 

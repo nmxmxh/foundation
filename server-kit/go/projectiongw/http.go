@@ -416,7 +416,7 @@ func (g *Gateway) SubscribeHandler(config HandlerConfig) http.Handler {
 					return outFrame{}, false
 				}
 				lastEpoch = next.Epoch
-				return outFrame{payload: next.Envelope}, true
+				return frameOut(next), true
 			default:
 				return outFrame{}, false
 			}
@@ -442,7 +442,7 @@ func (g *Gateway) SubscribeHandler(config HandlerConfig) http.Handler {
 				}
 				// Every frame already queued for this subscription (one per
 				// audience the caller follows) goes out in the same write.
-				batch := co.gather(outFrame{payload: frame.Envelope}, drain)
+				batch := co.gather(frameOut(frame), drain)
 				if err := co.write(batch); err != nil {
 					return
 				}
@@ -603,7 +603,7 @@ func (g *Gateway) SubscribeMultiplexHandler(config HandlerConfig) http.Handler {
 							cancel()
 							return
 						}
-						if !co.queue(ctx.Done(), outFrame{payload: frame.Envelope}) {
+						if !co.queue(ctx.Done(), frameOut(frame)) {
 							return
 						}
 					}

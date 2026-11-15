@@ -45,6 +45,22 @@ const (
 type outFrame struct {
 	text    bool
 	payload []byte
+	chunks  [][]byte // when set, the message is these pieces in order; payload is ignored
+}
+
+func (f outFrame) size() int {
+	if f.chunks == nil {
+		return len(f.payload)
+	}
+	n := 0
+	for _, c := range f.chunks {
+		n += len(c)
+	}
+	return n
+}
+
+func frameOut(frame Frame) outFrame {
+	return outFrame{payload: frame.Envelope, chunks: frame.Chunks}
 }
 
 // coalescer writes batches of frames to one connection.
@@ -68,7 +84,7 @@ func newCoalescer(conn *websocket.Conn, mu *sync.Mutex, wait time.Duration) *coa
 	_, tcp := raw.(*net.TCPConn)
 	return &coalescer{conn: conn, raw: raw, tcp: tcp, mu: mu, wait: wait,
 		headers: make([]byte, 0, coalesceMaxFrames*10), spans: make([]int, 0, coalesceMaxFrames+1),
-		backing: make(net.Buffers, 0, 2*coalesceMaxFrames)}
+		backing: make(net.Buffers, 0, 4*coalesceMaxFrames)}
 }
 
 // write sends every frame in batch with one write.
@@ -85,7 +101,7 @@ func (c *coalescer) write(batch []outFrame) error {
 		if f.text {
 			opcode = websocket.TextMessage
 		}
-		c.headers = appendFrameHeader(c.headers, opcode, len(f.payload))
+		c.headers = appendFrameHeader(c.headers, opcode, f.size())
 		c.spans = append(c.spans, len(c.headers))
 	}
 	if err := c.raw.SetWriteDeadline(time.Now().Add(c.wait)); err != nil {
@@ -95,7 +111,13 @@ func (c *coalescer) write(batch []outFrame) error {
 		buffers := c.backing[:0]
 		for i, f := range batch {
 			buffers = append(buffers, c.headers[c.spans[i]:c.spans[i+1]])
-			if len(f.payload) > 0 {
+			if f.chunks != nil {
+				for _, chunk := range f.chunks {
+					if len(chunk) > 0 {
+						buffers = append(buffers, chunk)
+					}
+				}
+			} else if len(f.payload) > 0 {
 				buffers = append(buffers, f.payload)
 			}
 		}
@@ -108,7 +130,13 @@ func (c *coalescer) write(batch []outFrame) error {
 	c.scratch = c.scratch[:0]
 	for i, f := range batch {
 		c.scratch = append(c.scratch, c.headers[c.spans[i]:c.spans[i+1]]...)
-		c.scratch = append(c.scratch, f.payload...)
+		if f.chunks != nil {
+			for _, chunk := range f.chunks {
+				c.scratch = append(c.scratch, chunk...)
+			}
+		} else {
+			c.scratch = append(c.scratch, f.payload...)
+		}
 	}
 	_, err := c.raw.Write(c.scratch)
 	if cap(c.scratch) > 4*coalesceMaxBytes {
@@ -138,7 +166,7 @@ func appendFrameHeader(dst []byte, opcode byte, n int) []byte {
 // batch instead of each waking the writer.
 func (c *coalescer) gather(first outFrame, next func() (outFrame, bool)) []outFrame {
 	c.batch = append(c.batch[:0], first)
-	bytes := len(first.payload)
+	bytes := first.size()
 	runtime.Gosched()
 	for len(c.batch) < coalesceMaxFrames && bytes < coalesceMaxBytes {
 		f, ok := next()
@@ -146,7 +174,7 @@ func (c *coalescer) gather(first outFrame, next func() (outFrame, bool)) []outFr
 			break
 		}
 		c.batch = append(c.batch, f)
-		bytes += len(f.payload)
+		bytes += f.size()
 	}
 	return c.batch
 }

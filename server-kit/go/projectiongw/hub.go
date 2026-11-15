@@ -40,6 +40,13 @@ type Frame struct {
 	Watermark string
 	// Epoch is the hermes projection epoch the frame was produced at.
 	Epoch uint64
+	// Chunks, when set, is the frame's message assembled from shared,
+	// already-encoded pieces, and Envelope is ignored. The writer sends the
+	// pieces as one WebSocket message in one vectored write, without copying
+	// them. This is how a frame is built per subscriber at encode-once cost:
+	// encode each piece once a tick, and give every subscriber the list of the
+	// pieces it needs. Pieces are shared and must not change once published.
+	Chunks [][]byte
 }
 
 // Subscription is a live per-scope delta feed. Frames is closed when the

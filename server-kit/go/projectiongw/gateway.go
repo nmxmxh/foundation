@@ -190,6 +190,17 @@ func NewGateway(store *hermes.Store, queueSize int, opts ...Option) (*Gateway, e
 	return g, nil
 }
 
+// Publish sends a frame the caller built to every subscriber of one audience
+// of a scope, bypassing Hermes. It is the realtime lane: per-tick traffic
+// (inputs, actions, per-subscriber views) that must not be materialized as
+// records. Address one subscriber by giving it an audience of its own. The
+// hub's bounds apply: a full subscriber queue drops the frame, counts it, and
+// the writer emits a resync. Build per-subscriber frames from shared pieces
+// with Frame.Chunks.
+func (g *Gateway) Publish(scope *foundationpb.ProjectionScope, audience string, frame Frame) {
+	g.hub.Broadcast(AudienceScopeKey(scope, audience), frame)
+}
+
 // Close detaches the gateway's store observer. It is safe to call more than once.
 func (g *Gateway) Close() {
 	if g.cancel != nil {

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	foundationpb "github.com/nmxmxh/ovasabi_foundation/runtime-transport/go/generated/foundation/v1"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/hermes"
 )
 
 // TestCoalescedWriteIsOrdinaryFrames proves one coalesced write reaches a
@@ -85,5 +87,82 @@ func TestAppendFrameHeaderLengths(t *testing.T) {
 		if got := appendFrameHeader(nil, websocket.BinaryMessage, c.n); !bytes.Equal(got, c.want) {
 			t.Fatalf("n=%d: % x, want % x", c.n, got, c.want)
 		}
+	}
+}
+
+// TestChunkedFrameIsOneMessage proves a frame assembled from shared pieces
+// reaches the client as one message equal to the pieces in order, between
+// ordinary frames in the same write, and that the pieces are not modified.
+func TestChunkedFrameIsOneMessage(t *testing.T) {
+	shared := [][]byte{[]byte("head"), bytes.Repeat([]byte{'x'}, 300), nil, []byte("tail")}
+	whole := bytes.Join(shared, nil)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := projectionUpgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		var mu sync.Mutex
+		co := newCoalescer(conn, &mu, time.Second)
+		if err := co.write([]outFrame{{payload: []byte("before")}, frameOut(Frame{Chunks: shared}), {payload: []byte("after")}}); err != nil {
+			t.Error(err)
+		}
+		_, _, _ = conn.ReadMessage()
+	}))
+	defer server.Close()
+	client, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+	for _, want := range [][]byte{[]byte("before"), whole, []byte("after")} {
+		_, got, err := client.ReadMessage()
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("got %q (%v), want %q", got, err, want)
+		}
+	}
+	if !bytes.Equal(bytes.Join(shared, nil), whole) {
+		t.Fatal("shared pieces were modified")
+	}
+}
+
+// TestPublishReachesOneAudience proves Publish addresses exactly the
+// subscribers of one audience and bypasses Hermes.
+func TestPublishReachesOneAudience(t *testing.T) {
+	store, err := hermes.NewStore(hermes.ProjectionSpec{Name: "signals", Domain: "signals", Collection: "ticks",
+		IndexedFields: []string{"symbol"}, MaxRecords: 16, MaxBytes: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw, err := NewGateway(store, 4, WithAudience(AudienceConfig{Policies: map[string]AudiencePolicy{
+		"signals/ticks": {Mode: AudiencePerRecord, Fields: []string{"symbol"}},
+	}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Close()
+	scope := &foundationpb.ProjectionScope{TenantId: "org_1", Domain: "signals", Collection: "ticks"}
+	mine, err := gw.SubscribeAudience(scope, []string{"p1"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := gw.SubscribeAudience(scope, []string{"p2"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw.Publish(scope, "p1", Frame{Chunks: [][]byte{[]byte("a"), []byte("b")}})
+	select {
+	case f := <-mine.Frames:
+		if string(bytes.Join(f.Chunks, nil)) != "ab" {
+			t.Fatalf("chunks %q", f.Chunks)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("p1 got nothing")
+	}
+	select {
+	case f := <-other.Frames:
+		t.Fatalf("p2 got %v", f)
+	default:
 	}
 }
