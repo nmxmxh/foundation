@@ -1,0 +1,87 @@
+syntax = "proto3";
+
+package foundation.v1;
+
+option go_package = "github.com/nmxmxh/ovasabi_foundation/runtime-transport/go/generated/foundation/v1;foundationpb";
+
+// The realtime lane's control plane.
+//
+// A realtime lane is one WebSocket a participant: per-tick frames down,
+// per-tick frames up, both in the binary realtime frame (below), served by
+// projectiongw (coalesced writes, per-subscriber frames from shared records,
+// a budgeted uplink). These messages open the lane and describe it; they never
+// travel on it.
+//
+// Realtime frame, version 1 (the hot plane; codecs in Go `realtime` and TS
+// `realtimeFrame`, vectors in schemas/foundation/v1/realtime_frame_vectors.json):
+//
+//   header 8 B   magic 0x52 ('R') · version u8 · record count u16 · tick u32
+//   record       kind u8 · length u16 · payload (length bytes)
+//
+// Little-endian. A record names its own length, so a reader skips a kind it
+// does not know: a lane can add kinds without breaking older clients. Kind 0
+// is reserved. Kinds 1–127 belong to the application; 128–255 are reserved
+// for Foundation.
+//
+// Why not protobuf or Cap'n Proto on the hot plane: a frame is composed per
+// subscriber from records encoded once per tick and shared by reference
+// (projectiongw Frame.Chunks, one vectored write). Fixed records of 10–30 B
+// with a 3 B record header keep that composition copy-free; a protobuf
+// repeated field or a Cap'n Proto message cannot be assembled from shared
+// pre-encoded pieces, and Cap'n Proto's segment table and word alignment
+// would double the size of records this small.
+
+// RealtimeTicketRequest asks for a single-use ticket to a lane's stream.
+message RealtimeTicketRequest {
+  // The lane, e.g. "world".
+  string lane = 1;
+  // The highest realtime frame version the client reads.
+  uint32 frame_version = 2;
+}
+
+// RealtimeTicket opens the stream. The ticket authenticates the WebSocket
+// upgrade, because a browser cannot set headers on one.
+message RealtimeTicket {
+  // Single use; expires at expires_unix_ms.
+  string ticket = 1;
+  // The stream's path, under the API base. The client appends ?ticket=.
+  string stream_path = 2;
+  int64 expires_unix_ms = 3;
+  RealtimeLane lane = 4;
+}
+
+// RealtimeLane is what a client needs to run its half of the lane.
+message RealtimeLane {
+  string name = 1;
+  // Server ticks a second; frame `tick` counts these.
+  uint32 tick_hz = 2;
+  // The frame version the server writes.
+  uint32 frame_version = 3;
+  // Uplink budget. A client over it is disconnected, not throttled.
+  uint32 max_uplink_bytes = 4;
+  uint32 max_uplink_per_second = 5;
+  // How far behind the newest sample the client should present others
+  // (0: extrapolate to now). Chosen by the lane from the netcode evidence.
+  uint32 interpolation_ms = 6;
+  // How far a participant perceives others, in centimetres (0: unbounded).
+  uint32 interest_radius_cm = 7;
+  // The record kinds this lane carries, down and up.
+  repeated RealtimeRecordKind kinds = 8;
+}
+
+// RealtimeRecordKind declares one record kind of a lane.
+message RealtimeRecordKind {
+  uint32 kind = 1;
+  string name = 2;
+  // The payload's size when fixed; 0 when it varies.
+  uint32 fixed_bytes = 3;
+  // Which way it travels.
+  RealtimeDirection direction = 4;
+}
+
+enum RealtimeDirection {
+  REALTIME_DIRECTION_UNSPECIFIED = 0;
+  REALTIME_DIRECTION_DOWN = 1;
+  REALTIME_DIRECTION_UP = 2;
+  REALTIME_DIRECTION_BOTH = 3;
+}

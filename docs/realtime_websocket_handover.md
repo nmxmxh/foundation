@@ -1,6 +1,6 @@
 # Realtime WebSockets: Handover (coalesced writes, rate tiers, binary lane, uplink, datagrams)
 
-Status: opened 2026-11-15 from ovasabi's open-world beta work. **F1 built** (coalesced writes) and **F2 built as per-subscriber frames** (2026-11-15); F3–F10 open.
+Status: opened 2026-11-15 from ovasabi's open-world beta work. **Built:** F1 (coalesced writes), F2 (per-subscriber frames), F3 (the standard realtime lane and its contract), F4 (uplink on the stream). F5–F10 open.
 Goal: **projectiongw carries realtime traffic (inputs, actions, voice) for tens of thousands of sockets a node, at a socket write a tick, with latency set by the link and not by the stack.**
 
 Evidence lives in ovasabi:
@@ -27,8 +27,8 @@ Evidence lives in ovasabi:
 | --- | --- | --- | --- |
 | F1 | **Coalesced writes.** A socket gathers every frame due this tick across its scopes and writes once, as one message or `writev` | `projectiongw` multiplex pump (`SubscribeMultiplexHandler`) | Syscalls were 60%. With one write a tick, frames a second no longer grow with the scopes a socket holds |
 | F2 | **Built as per-subscriber frames (§2b), which replace rate tiers.** Originally: rate tiers a subscription. Each audience key is given a send rate (own cell full, neighbours 5–10 Hz). The hub skips ticks for lower tiers, and a skipped tier keeps only the newest frame | `projectiongw.Hub`, `SubscribeKeys` options | Neighbour interest is most of what a client receives; this cuts frames a second, which is the bound |
-| F3 | **A binary realtime lane as API.** `Gateway.Publish(key, bytes, seq)` for opaque payloads, encoded once a key, next to the record lane. Keep the slow-consumer drop and resync rule | `projectiongw` | The soak had to call `Hub().Broadcast` with a hand-built `Frame`. It works, but it is not a contract |
-| F4 | **Uplink on the same socket.** A typed inbound hook (`OnClientFrame(subject, scope, bytes)`) with a size and rate budget. Today the reader pump discards client frames | `projectiongw/http.go` reader pump | Inputs and voice go up on the socket they come down on: one connection a player |
+| F3 | **Built (§2d).** A binary realtime lane as API. `Gateway.Publish(key, bytes, seq)` for opaque payloads, encoded once a key, next to the record lane. Keep the slow-consumer drop and resync rule | `projectiongw` | The soak had to call `Hub().Broadcast` with a hand-built `Frame`. It works, but it is not a contract |
+| F4 | **Built (§2c).** Uplink on the same socket. A typed inbound hook (`OnClientFrame(subject, scope, bytes)`) with a size and rate budget. Today the reader pump discards client frames | `projectiongw/http.go` reader pump | Inputs and voice go up on the socket they come down on: one connection a player |
 | F5 | **Datagrams behind the same hub.** WebTransport datagrams for the realtime lane, with the WebSocket kept for snapshots, control and actions | new transport beside `http.go` | Measured HOL cost (row 5). The envelope is datagram-ready: no stream state, fits one packet |
 | F6 | **Hermes guards.** Log a warning, or count it in a metric, when a whole envelope is a duplicate by correlation ID. Document that a correlation ID names one batch | `hermes/contract.go`, `hermes_projection_practices.md` | A silent total drop looked like a dead stream |
 | F7 | **Document the Hermes rate.** Hermes is the authority read model and the join and resync snapshot. Per-tick movement goes over the realtime lane and is checkpointed to Hermes at 1–5 Hz | `hermes_hotplane.md`, `game_runtime_practices.md` | Materializing every tick as records costs ~95 B an actor on the wire for nothing a client needs |
@@ -88,6 +88,45 @@ At 20 Hz, 64 a cell, loopback:
 - **The lever for that tail:** the authority knows who is in contact, so it can correct those actors more often than once a second.
 - **A spawn must carry state *and* current input.** Without the input, an actor coming into view is predicted from rest; p95 was 177 cm until it did.
 - **What partial views give up:** a cell-wide hash no longer applies. Agreement is checked per actor at each correction instead.
+
+## 2c. F4: uplink on the stream, built
+
+`HandlerConfig.Inbound(r, payload)` receives a client's binary frames on its single-scope or multiplexed stream. Identity comes from the upgraded request's context, never from the frame.
+
+- **Budget:** `InboundLimits{MaxBytes, PerSecond}`, with defaults of 4 KiB and 120 frames a second. A client over budget is disconnected, not throttled.
+- **Errors:** an error from `Inbound` closes the connection.
+- **Text frames** on the multiplexed stream stay subscribe and unsubscribe commands.
+- **Tests:** `TestInboundUplinkAndBudget` and `TestInboundGateRate`, race-clean.
+
+The first user is ovasabi's realtime world (`internal/service/game/realtime.go`), which uses F1, F2 and F4 together:
+
+- one socket a player, opened by a ticket;
+- uplink: the player's body state, 23 bytes;
+- downlink: a per-player frame of shared state chunks for everyone within 60 m.
+
+## 2d. F3: the standard realtime lane and its contract, built
+
+A realtime feature now uses one contract and one facility, not its own.
+
+| Plane | Contract | Where |
+| --- | --- | --- |
+| **Control** (open and describe the lane) | Protobuf `foundation.v1.RealtimeTicketRequest`, `RealtimeTicket` and `RealtimeLane` (tick rate, frame version, uplink budget, presentation delay, interest radius, record kinds and their sizes and directions) | `runtime-transport/protos/foundation/v1/realtime.proto`; Go and TS generated by `generate_bindings.sh`; TS exported from `@ovasabi/runtime-transport` |
+| **Hot** (every tick, both ways) | **Realtime frame v1**: header `0x52 · version · count u16 · tick u32`, then records `kind u8 · length u16 · payload`. Kinds 1–127 belong to the app, 128–255 to Foundation. A reader skips kinds it does not know | Go `runtime-transport/go/realtime`; TS `realtimeFrame.ts` (`readRealtimeFrame`, `RealtimeFrameWriter`) |
+| **Facility** | `projectiongw.RealtimeLane`: `IssueTicket`, `ServeStream` (ticket → identity, own audience, budgeted `Inbound`), `Send(subject, tick, records)`, `Connected` | `server-kit/go/projectiongw/realtime_lane.go` |
+
+Measured:
+
+- **Shared golden vectors** (`schemas/foundation/v1/realtime_frame_vectors.json`, three frames and six malformed cases) are read and written by both the Go and the TS tests, so the two codecs cannot drift.
+- **The Go reader** walks a 64-record frame in 367 ns with 0 allocations.
+- `TestRealtimeLaneEndToEnd` covers ticket, stream, spent ticket, uplink identity, and a frame from shared records.
+
+**Why not Cap'n Proto or protobuf on the hot plane:**
+
+- A frame is assembled per subscriber from records encoded once and shared by reference, in one `writev`. Neither a protobuf repeated field nor a Cap'n Proto message can be assembled from shared, pre-encoded pieces.
+- Cap'n Proto's segment table and word alignment would double records of 20–30 B.
+- Cap'n Proto stays where Foundation already uses it: fixed shared-memory buffers.
+
+Protobuf carries the control plane, where typing and evolution matter and the rate is per session, not per tick.
 
 ## 3. Rules learnt (for `game_runtime_practices.md`)
 

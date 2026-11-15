@@ -156,6 +156,64 @@ type HandlerConfig struct {
 	Audience SubjectAudienceFunc
 	// Heartbeat sets ping, pong, and write deadlines for WebSocket handlers.
 	Heartbeat Heartbeat
+	// Inbound receives the binary frames a client sends on its stream: the
+	// uplink of the realtime lane (inputs, actions, voice), on the socket the
+	// client's frames come down. Nil keeps the stream read-only, as before.
+	// The request is the upgraded one, so identity is read from its context,
+	// never from the frame. An error closes the connection.
+	Inbound func(r *http.Request, payload []byte) error
+	// InboundLimits bound what a client may send. Zero values take the
+	// defaults. A client over budget is disconnected, not throttled: a
+	// realtime uplink that falls behind is already wrong.
+	InboundLimits InboundLimits
+}
+
+// InboundLimits bound one connection's uplink.
+type InboundLimits struct {
+	// MaxBytes is the largest frame accepted. Default 4 KiB.
+	MaxBytes int
+	// PerSecond is the frames accepted a second. Default 120: one a sim tick.
+	PerSecond int
+}
+
+func (l InboundLimits) resolved() InboundLimits {
+	if l.MaxBytes <= 0 {
+		l.MaxBytes = 4 << 10
+	}
+	if l.PerSecond <= 0 {
+		l.PerSecond = 120
+	}
+	return l
+}
+
+// inboundGate admits a client's binary frame within its budget.
+type inboundGate struct {
+	limits InboundLimits
+	window time.Time
+	count  int
+}
+
+func (g *inboundGate) admit(n int, now time.Time) bool {
+	if n > g.limits.MaxBytes {
+		return false
+	}
+	if now.Sub(g.window) >= time.Second {
+		g.window, g.count = now, 0
+	}
+	g.count++
+	return g.count <= g.limits.PerSecond
+}
+
+// receive hands one client frame to the configured uplink, or reports false
+// when the connection must close.
+func (c HandlerConfig) receive(r *http.Request, gate *inboundGate, messageType int, payload []byte) bool {
+	if c.Inbound == nil || messageType != websocket.BinaryMessage {
+		return true
+	}
+	if !gate.admit(len(payload), time.Now()) {
+		return false
+	}
+	return c.Inbound(r, payload) == nil
 }
 
 func (c HandlerConfig) tenant() TenantFunc {
@@ -383,8 +441,10 @@ func (g *Gateway) SubscribeHandler(config HandlerConfig) http.Handler {
 		// Reader pump: drain inbound frames (advisory resume token + control)
 		// and detect client close so the writer loop exits promptly.
 		go func() {
+			gate := &inboundGate{limits: config.InboundLimits.resolved()}
 			for {
-				if _, _, err := conn.ReadMessage(); err != nil {
+				messageType, payload, err := conn.ReadMessage()
+				if err != nil || !config.receive(r, gate, messageType, payload) {
 					cancel()
 					return
 				}
@@ -620,11 +680,13 @@ func (g *Gateway) SubscribeMultiplexHandler(config HandlerConfig) http.Handler {
 			subsMu.Unlock()
 		}
 
-		// Reader loop: control commands in, connection liveness out. Any read
-		// error (including client close) tears the whole stream down.
+		// Reader loop: control commands and uplink frames in, connection
+		// liveness out. Any read error (including client close) tears the whole
+		// stream down.
+		gate := &inboundGate{limits: config.InboundLimits.resolved()}
 		for {
 			messageType, payload, err := conn.ReadMessage()
-			if err != nil {
+			if err != nil || !config.receive(r, gate, messageType, payload) {
 				cancel()
 				return
 			}

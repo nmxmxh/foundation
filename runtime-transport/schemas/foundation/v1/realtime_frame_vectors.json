@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "about": "Golden vectors for the realtime frame, version 1 (foundation/v1/realtime.proto). Go and TS codecs both read and write these bytes exactly.",
+  "frames": [
+    {
+      "name": "empty",
+      "tick": 0,
+      "records": [],
+      "hex": "5201000000000000"
+    },
+    {
+      "name": "two records",
+      "tick": 4660,
+      "records": [
+        {
+          "kind": 2,
+          "payload": "0102"
+        },
+        {
+          "kind": 3,
+          "payload": ""
+        }
+      ],
+      "hex": "52010200341200000202000102030000"
+    },
+    {
+      "name": "foundation kind and a wide payload length",
+      "tick": 4294967295,
+      "records": [
+        {
+          "kind": 128,
+          "payload": "ff"
+        }
+      ],
+      "hex": "52010100ffffffff800100ff"
+    }
+  ],
+  "malformed": [
+    {
+      "name": "short header",
+      "hex": "520100"
+    },
+    {
+      "name": "wrong magic",
+      "hex": "5301000000000000"
+    },
+    {
+      "name": "wrong version",
+      "hex": "5202000000000000"
+    },
+    {
+      "name": "record past the end",
+      "hex": "520101000000000002050001"
+    },
+    {
+      "name": "kind zero",
+      "hex": "5201010000000000000000"
+    },
+    {
+      "name": "count disagrees",
+      "hex": "5201020000000000020000"
+    }
+  ]
+}

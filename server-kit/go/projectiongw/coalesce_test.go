@@ -12,6 +12,7 @@ import (
 	"github.com/gorilla/websocket"
 	foundationpb "github.com/nmxmxh/ovasabi_foundation/runtime-transport/go/generated/foundation/v1"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/hermes"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/security"
 )
 
 // TestCoalescedWriteIsOrdinaryFrames proves one coalesced write reaches a
@@ -164,5 +165,56 @@ func TestPublishReachesOneAudience(t *testing.T) {
 	case f := <-other.Frames:
 		t.Fatalf("p2 got %v", f)
 	default:
+	}
+}
+
+// TestInboundUplinkAndBudget proves a client's binary frames reach the
+// configured uplink with the request's identity, and that a client over its
+// budget is disconnected.
+func TestInboundUplinkAndBudget(t *testing.T) {
+	gw := newTestGateway(t)
+	defer gw.Close()
+	got := make(chan string, 8)
+	handler := orgContextHandler("org_1", gw.Handler(HandlerConfig{
+		Inbound: func(r *http.Request, payload []byte) error {
+			got <- security.GetOrganizationIDFromContext(r.Context()) + ":" + string(payload)
+			return nil
+		},
+		InboundLimits: InboundLimits{MaxBytes: 8, PerSecond: 3},
+	}))
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1/projections/signals/ticks", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if err := conn.WriteMessage(websocket.BinaryMessage, []byte("move")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case v := <-got:
+		if v != "org_1:move" {
+			t.Fatalf("uplink got %q", v)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("uplink got nothing")
+	}
+	// Over the byte budget: the server closes the stream.
+	_ = conn.WriteMessage(websocket.BinaryMessage, bytes.Repeat([]byte{1}, 9))
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := conn.ReadMessage(); err == nil {
+		t.Fatal("over-budget client stayed connected")
+	}
+}
+
+func TestInboundGateRate(t *testing.T) {
+	gate := &inboundGate{limits: InboundLimits{PerSecond: 2}.resolved()}
+	now := time.Unix(100, 0)
+	if !gate.admit(1, now) || !gate.admit(1, now) || gate.admit(1, now) {
+		t.Fatal("third frame in a second admitted")
+	}
+	if !gate.admit(1, now.Add(time.Second)) {
+		t.Fatal("next second refused")
 	}
 }

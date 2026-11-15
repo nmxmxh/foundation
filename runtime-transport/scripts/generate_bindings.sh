@@ -16,6 +16,7 @@ PROTO_FILES=(
   "$PROTO_DIR/foundation/v1/types.proto"
   "$PROTO_DIR/foundation/v1/envelope.proto"
   "$PROTO_DIR/foundation/v1/projection.proto"
+  "$PROTO_DIR/foundation/v1/realtime.proto"
 )
 
 find "$GO_OUT_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
