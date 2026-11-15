@@ -1,0 +1,81 @@
+# Realtime WebSockets: Handover (coalesced writes, rate tiers, binary lane, uplink, datagrams)
+
+Status: opened 2026-11-15 from ovasabi's open-world beta work. **F1 built** (2026-11-15, `projectiongw/coalesce.go`); F2–F10 open.
+Goal: **projectiongw carries realtime traffic (inputs, actions, voice) for tens of thousands of sockets a node, at a socket write a tick, with latency set by the link and not by the stack.**
+
+Evidence lives in ovasabi:
+
+- `docs/handover/2026-11-15-realtime-world-capacity.md`: the record-path soak and its profile;
+- `docs/handover/2026-11-15-realtime-envelope-design.md`: the binary envelope, the netcode sweep, and the envelope soak.
+
+## 1. What was learnt
+
+| Finding | Number | Source |
+| --- | --- | --- |
+| Hermes and projectiongw compute is not the bound. Apply, audience grouping and encode came to under 2% of CPU at 4,096 subscribers | ~60% of CPU in socket syscalls, 6% kqueue | record-path soak, CPU profile |
+| The bound is **frames a second**: one write a frame a subscriber | 8,192 subscribers, 10 Hz: 100% delivered, p99 99 ms, loopback | record-path soak |
+| Generic `RecordMutation` frames are heavy for movement: ~95 B an actor | 486 kbit/s a subscriber, 64 actors a cell, 10 Hz | record-path soak |
+| An opaque binary payload through the same hub is ~24x smaller | 89–126 B a frame, ~21 kbit/s a subscriber; 6,144 subscribers at 30 Hz, p99 29.5 ms | envelope soak |
+| TCP head-of-line blocking dominates the tail past ~100 ms RTT | +20–55 ms p95 at 100 ms; +~150 ms and 2x misprediction at 200 ms (1% loss) | netcode sweep |
+| `ApplyEnvelopes` silently drops a repeated correlation ID as `Duplicates` | every tick after the first was dropped until the ID varied | soak bring-up |
+| An envelope is capped at 4,096 mutations | a tick of 8,192 actors was refused until it was split | soak bring-up |
+| macOS: 8,192 sockets at 30 Hz exhausted the per-user thread limit (`ulimit -u` 2,666) | `pthread_create failed` | envelope soak |
+
+## 2. Foundation work
+
+| # | Change | Where | Why (evidence) |
+| --- | --- | --- | --- |
+| F1 | **Coalesced writes.** A socket gathers every frame due this tick across its scopes and writes once, as one message or `writev` | `projectiongw` multiplex pump (`SubscribeMultiplexHandler`) | Syscalls were 60%. With one write a tick, frames a second no longer grow with the scopes a socket holds |
+| F2 | **Rate tiers a subscription.** Each audience key is given a send rate (own cell full, neighbours 5–10 Hz). The hub skips ticks for lower tiers, and a skipped tier keeps only the newest frame | `projectiongw.Hub`, `SubscribeKeys` options | Neighbour interest is most of what a client receives; this cuts frames a second, which is the bound |
+| F3 | **A binary realtime lane as API.** `Gateway.Publish(key, bytes, seq)` for opaque payloads, encoded once a key, next to the record lane. Keep the slow-consumer drop and resync rule | `projectiongw` | The soak had to call `Hub().Broadcast` with a hand-built `Frame`. It works, but it is not a contract |
+| F4 | **Uplink on the same socket.** A typed inbound hook (`OnClientFrame(subject, scope, bytes)`) with a size and rate budget. Today the reader pump discards client frames | `projectiongw/http.go` reader pump | Inputs and voice go up on the socket they come down on: one connection a player |
+| F5 | **Datagrams behind the same hub.** WebTransport datagrams for the realtime lane, with the WebSocket kept for snapshots, control and actions | new transport beside `http.go` | Measured HOL cost (row 5). The envelope is datagram-ready: no stream state, fits one packet |
+| F6 | **Hermes guards.** Log a warning, or count it in a metric, when a whole envelope is a duplicate by correlation ID. Document that a correlation ID names one batch | `hermes/contract.go`, `hermes_projection_practices.md` | A silent total drop looked like a dead stream |
+| F7 | **Document the Hermes rate.** Hermes is the authority read model and the join and resync snapshot. Per-tick movement goes over the realtime lane and is checkpointed to Hermes at 1–5 Hz | `hermes_hotplane.md`, `game_runtime_practices.md` | Materializing every tick as records costs ~95 B an actor on the wire for nothing a client needs |
+| F8 | **Published-default budgets, sized by bench.** A per-node budget is a config struct with zero meaning the published default, and the bench that sizes it is named next to it | `game_runtime_practices.md` | ovasabi's `StateDeliveryLimits`: a 128 reads/s default held a node to ~12 players while the hardware served ~119k reads/s |
+| F9 | **A reusable fan-out soak and link model.** Subscribers × rate × payload over real sockets; a virtual-time link with RTT, jitter, loss, and TCP (HOL) or datagram delivery | `projectiongw` opt-in soak; a test helper package | ovasabi's soaks are game-shaped; the harness is generic |
+| F10 | **Linux evidence.** Run F9 on Linux with clients on other machines, over a real NIC; record it in `foundation_benchmarks.md` | benchmark ledger | Loopback numbers are lower bounds: clients took half the CPU, and macOS limits threads |
+
+Order: F1 and F2 first (the measured bound), then F3 and F4 (the contract the game needs), then F5. F6 and F7 are documentation-sized.
+
+## 2a. F1: built and measured
+
+`projectiongw/coalesce.go` covers both handlers.
+
+- **Single-scope:** every frame already queued for a subscription (one an audience the caller follows) goes out in the same write.
+- **Multiplexed:** one writer a connection gathers frames across all scopes.
+- **The write:** the server builds the unmasked frame headers and sends headers and payloads in one `writev` (`net.Buffers`) on TCP, or one copied buffer on other connections.
+- **The wire is unchanged:** clients still read one message a frame. Pings share the write mutex.
+
+Tests:
+
+- `TestCoalescedWriteIsOrdinaryFrames` covers the 7-, 16- and 64-bit lengths, both message types, and a gorilla write after a raw batch. The package is race-clean.
+- `BenchmarkWebSocketDelivery` (one frame in flight) is unchanged: about 20–21 µs, 520 B and 2 allocations, the same as before.
+
+The ovasabi envelope soak. Each player follows its own cell and eight neighbours at 20 Hz; loopback, clients on the same machine:
+
+| Players | Messages a second | Before F1 | After F1 |
+| ---: | ---: | --- | --- |
+| 1,024 | 184k | 100%, p99 24.5 ms | 100%, p99 21.5 ms |
+| 2,048 | 369k | **59% delivered**, 12 hash misses, slow-consumer drops | **100%**, p99 37 ms, 192/192 hashes |
+| 4,096 | 737k | not run | **100%**, p99 55.5 ms, 384/384 hashes |
+
+Record-mode frames (6 KB) still collapse at 2,048 × 9 cells, because they would need ~17 Gbit/s. That is bytes, not writes; the envelope payload is the answer there.
+
+## 3. Rules learnt (for `game_runtime_practices.md`)
+
+1. Send causes (inputs, actions), not state. Send state only on join, on resync, and as a checkpoint.
+2. An input goes the moment it changes, and each send repeats the last three changes. Never batch an input to a send interval.
+3. Client input lead is RTT/2 + jitter + one tick. More lead only delays what others see.
+4. Show others extrapolated from their inputs under ~75 ms RTT. From ~100 ms, interpolate one interval behind and judge actions by rewind.
+5. The rewind cap is at least RTT plus the interpolation interval (300 ms covers 200 ms RTT). A future-tick action is judged when the authority reaches that tick.
+6. A periodic state hash proves agreement. On a mismatch the client takes a complete snapshot; it is never patched.
+
+## 4. Not Foundation (stays in ovasabi)
+
+- The envelope's lanes and records (inputs, actions, slots, cell hash), and the game sim.
+- Remote actors driven from inputs into motion matching; the action lane and its lag compensation.
+- Voice: the packet header, VAD/DTX, K-nearest routing by cell interest, per-room locks, room caps.
+- The polled `ReadStateV1` lane and its `StateLimits`.
+
+If a second app needs the input and action lane, the lane framing graduates to Foundation (F3); the records stay with the game.

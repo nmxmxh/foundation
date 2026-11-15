@@ -378,6 +378,7 @@ func (g *Gateway) SubscribeHandler(config HandlerConfig) http.Handler {
 		}
 
 		configureWebSocketConn(ctx, conn, hb, &writeMu, cancel)
+		co := newCoalescer(conn, &writeMu, hb.WriteWait)
 
 		// Reader pump: drain inbound frames (advisory resume token + control)
 		// and detect client close so the writer loop exits promptly.
@@ -407,6 +408,19 @@ func (g *Gateway) SubscribeHandler(config HandlerConfig) http.Handler {
 			}
 			return nil
 		}
+		// drain takes a frame already queued for this subscription, without waiting.
+		drain := func() (outFrame, bool) {
+			select {
+			case next, ok := <-sub.Frames:
+				if !ok {
+					return outFrame{}, false
+				}
+				lastEpoch = next.Epoch
+				return outFrame{payload: next.Envelope}, true
+			default:
+				return outFrame{}, false
+			}
+		}
 		for {
 			select {
 			case <-ctx.Done():
@@ -426,7 +440,10 @@ func (g *Gateway) SubscribeHandler(config HandlerConfig) http.Handler {
 				if err := emitResyncIfDropped(); err != nil {
 					return
 				}
-				if err := writeFrame(websocket.BinaryMessage, frame.Envelope); err != nil {
+				// Every frame already queued for this subscription (one per
+				// audience the caller follows) goes out in the same write.
+				batch := co.gather(outFrame{payload: frame.Envelope}, drain)
+				if err := co.write(batch); err != nil {
 					return
 				}
 			}
@@ -488,24 +505,23 @@ func (g *Gateway) SubscribeMultiplexHandler(config HandlerConfig) http.Handler {
 		ctx, cancel := context.WithCancel(scratch.WithArena(r.Context(), nil))
 		defer cancel()
 
-		// gorilla connections allow one concurrent writer; every scope pump and
-		// the reader-driven error notices serialize through writeFrame.
+		// One writer a connection: scope pumps and control notices queue their
+		// frames, and the writer sends whatever is due across every scope in one
+		// write. Pings share writeMu with it.
 		var writeMu sync.Mutex
-		writeFrame := func(messageType int, payload []byte) error {
-			writeMu.Lock()
-			defer writeMu.Unlock()
-			_ = conn.SetWriteDeadline(time.Now().Add(hb.WriteWait))
-			return conn.WriteMessage(messageType, payload)
-		}
+		configureWebSocketConn(ctx, conn, hb, &writeMu, cancel)
+		co := newCoalescer(conn, &writeMu, hb.WriteWait)
+		co.out = make(chan outFrame, coalesceQueue)
 		writeControl := func(frame ControlFrame) error {
 			payload, err := json.Marshal(frame)
 			if err != nil {
 				return err
 			}
-			return writeFrame(websocket.TextMessage, payload)
+			if !co.queue(ctx.Done(), outFrame{text: true, payload: payload}) {
+				return context.Canceled
+			}
+			return nil
 		}
-
-		configureWebSocketConn(ctx, conn, hb, &writeMu, cancel)
 
 		var subsMu sync.Mutex
 		subs := map[string]*Subscription{}
@@ -520,6 +536,7 @@ func (g *Gateway) SubscribeMultiplexHandler(config HandlerConfig) http.Handler {
 			// Scope pumps write to conn. Wait for them before the deferred Close runs.
 			pumps.Wait()
 		}()
+		pumps.Go(func() { co.run(ctx.Done(), cancel) })
 
 		startScope := func(domain, collection string) {
 			// The allowlist gates subscribe frames exactly like path scopes: a
@@ -586,8 +603,7 @@ func (g *Gateway) SubscribeMultiplexHandler(config HandlerConfig) http.Handler {
 							cancel()
 							return
 						}
-						if err := writeFrame(websocket.BinaryMessage, frame.Envelope); err != nil {
-							cancel()
+						if !co.queue(ctx.Done(), outFrame{payload: frame.Envelope}) {
 							return
 						}
 					}
