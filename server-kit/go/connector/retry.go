@@ -2,7 +2,7 @@ package connector
 
 import (
 	"math"
-	"math/rand"
+	"math/rand/v2"
 	"time"
 )
 
@@ -55,7 +55,7 @@ func (c RetryConfig) backoff(attempt int, rng *rand.Rand) time.Duration {
 	}
 	// Full jitter: uniform in [0, exp].
 	if rng != nil {
-		return time.Duration(rng.Int63n(int64(exp) + 1))
+		return time.Duration(rng.Int64N(int64(exp) + 1))
 	}
 	return time.Duration(exp)
 }

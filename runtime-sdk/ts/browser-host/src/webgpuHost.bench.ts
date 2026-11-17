@@ -201,3 +201,27 @@ test("RuntimeWebGpuHost resident dispatch policies", async ({ bench }) => {
     }),
   );
 });
+
+const frameSlabDevice = createFakeGpuDevice() as any;
+const frameSlabHost = await RuntimeWebGpuHost.create({ device: frameSlabDevice });
+const benchSlab = frameSlabHost.createFrameSlab({ capacityBytes: 64 * 1024, alignment: 256 });
+const benchUniform = new Uint32Array(16);
+
+test("RuntimeWebGpuFrameSlab vs create/destroy buffer (16x 64B uniform slices)", async ({ bench }) => {
+  await bench.compare(
+    bench("frame slab 16x 64B uniform slices + reset", () => {
+      for (let i = 0; i < 16; i += 1) {
+        benchSlab.write(benchUniform);
+      }
+      benchSlab.reset();
+    }),
+
+    bench("createBuffer + writeBuffer + destroy x16", () => {
+      for (let i = 0; i < 16; i += 1) {
+        const buf = frameSlabDevice.createBuffer({ label: "tmp", size: 64, usage: 0x88 });
+        frameSlabDevice.queue.writeBuffer(buf, 0, benchUniform);
+        buf.destroy();
+      }
+    }),
+  );
+});

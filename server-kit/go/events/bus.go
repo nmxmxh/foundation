@@ -21,16 +21,13 @@ type Bus interface {
 
 // InMemoryBus is a development-safe event bus implementation with fanout support.
 type InMemoryBus struct {
-	mu                 sync.RWMutex
-	recentMu           sync.Mutex
-	exactSubscribers   map[string][]Subscriber
-	allSubscribers     []Subscriber
-	prefixSubscribers  map[string][]Subscriber
-	patternSubscribers map[string][]Subscriber
-	recent             []Envelope
-	recentStart        int
-	recentCount        int
-	maxRecent          int
+	mu          sync.RWMutex
+	recentMu    sync.Mutex
+	subs        subscriberTable
+	recent      []Envelope
+	recentStart int
+	recentCount int
+	maxRecent   int
 }
 
 func NewInMemoryBus(maxRecent int) *InMemoryBus {
@@ -38,14 +35,15 @@ func NewInMemoryBus(maxRecent int) *InMemoryBus {
 		maxRecent = 200
 	}
 	return &InMemoryBus{
-		exactSubscribers:   map[string][]Subscriber{},
-		prefixSubscribers:  map[string][]Subscriber{},
-		patternSubscribers: map[string][]Subscriber{},
-		recent:             make([]Envelope, maxRecent),
-		maxRecent:          maxRecent,
+		subs:      newSubscriberTable(),
+		recent:    make([]Envelope, maxRecent),
+		maxRecent: maxRecent,
 	}
 }
 
+// Publish validates the envelope and delivers it to matching subscribers on
+// the caller goroutine, in a stable order. A subscriber panic is contained:
+// the next subscribers still receive the event, and Publish returns nil.
 func (b *InMemoryBus) Publish(ctx context.Context, envelope Envelope) error {
 	envelope = envelopeWithContextMetadata(ctx, envelope)
 	if !envelopeDispatchReady(envelope) {
@@ -60,30 +58,17 @@ func (b *InMemoryBus) Publish(ctx context.Context, envelope Envelope) error {
 	b.recentMu.Unlock()
 
 	b.mu.RLock()
-	exact := b.exactSubscribers[envelope.EventType]
-	if len(b.allSubscribers) == 0 && len(b.prefixSubscribers) == 0 && len(b.patternSubscribers) == 0 {
+	if b.subs.exactOnly() {
+		exact := b.subs.exact[envelope.EventType]
 		b.mu.RUnlock()
 		recordEventTrace("event.publish", envelope)
-		for _, subscriber := range exact {
-			subscriber(ctx, envelope)
-		}
+		deliver(ctx, exact, envelope, nil)
 		return nil
 	}
-	matching := make([]Subscriber, 0, len(exact)+len(b.allSubscribers)+8)
-	matching = append(matching, exact...)
-	matching = append(matching, b.allSubscribers...)
-	matching = appendPrefixSubscribers(matching, b.prefixSubscribers, envelope.EventType)
-	for pattern, subs := range b.patternSubscribers {
-		if Matches(pattern, envelope.EventType) {
-			matching = append(matching, subs...)
-		}
-	}
+	matching := b.subs.collect(envelope.EventType)
 	b.mu.RUnlock()
 	recordEventTrace("event.publish", envelope)
-
-	for _, subscriber := range matching {
-		subscriber(ctx, envelope)
-	}
+	deliver(ctx, matching, envelope, nil)
 	return nil
 }
 
@@ -98,6 +83,10 @@ func envelopeWithContextMetadata(ctx context.Context, envelope Envelope) Envelop
 }
 
 func recordEventTrace(stage string, envelope Envelope) {
+	recordEventTraceDetail(stage, envelope, "")
+}
+
+func recordEventTraceDetail(stage string, envelope Envelope, detail string) {
 	if envelope.CorrelationID == "" {
 		return
 	}
@@ -106,7 +95,7 @@ func recordEventTrace(stage string, envelope Envelope) {
 		stage,
 		envelope.EventType,
 		TerminalState(envelope.EventType),
-		"",
+		detail,
 		nil,
 	)
 }
@@ -117,19 +106,7 @@ func (b *InMemoryBus) Subscribe(pattern string, subscriber Subscriber) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if exactEventPattern(pattern) {
-		b.exactSubscribers[pattern] = appendSubscriber(b.exactSubscribers[pattern], subscriber)
-		return
-	}
-	if prefix, ok := prefixWildcardPattern(pattern); ok {
-		if prefix == "" {
-			b.allSubscribers = appendSubscriber(b.allSubscribers, subscriber)
-			return
-		}
-		b.prefixSubscribers[prefix] = appendSubscriber(b.prefixSubscribers[prefix], subscriber)
-		return
-	}
-	b.patternSubscribers[pattern] = appendSubscriber(b.patternSubscribers[pattern], subscriber)
+	b.subs.add(pattern, subscriber)
 }
 
 func (b *InMemoryBus) Recent(limit int) []Envelope {

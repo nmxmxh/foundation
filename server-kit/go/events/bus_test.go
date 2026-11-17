@@ -629,3 +629,16 @@ func singleMessage(raw []byte) <-chan []byte {
 	close(ch)
 	return ch
 }
+
+func BenchmarkInMemoryBus_Publish_PatternSubscribers(b *testing.B) {
+	bus := NewInMemoryBus(100)
+	for _, pattern := range []string{"media:*:requested", "*:upload:*", "media:upload:*", "media:*", "*:*:requested"} {
+		bus.Subscribe(pattern, func(_ context.Context, _ Envelope) {})
+	}
+	env := makeTestEnvelope("media:upload:requested", "bench-corr")
+
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = bus.Publish(context.Background(), env)
+	}
+}

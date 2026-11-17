@@ -32,3 +32,21 @@ func (s Scope) BytesAllocated() int {
 	}
 	return s.arena.head - s.checkpoint
 }
+
+// WithScope executes fn inside a scope checkpoint and unwinds on return.
+func WithScope(a *Arena, fn func() error) error {
+	if fn == nil {
+		return nil
+	}
+	if a == nil {
+		return fn()
+	}
+	scope := a.Scope()
+	defer scope.End()
+	return fn()
+}
+
+// WithScope executes fn inside a scope checkpoint on a and unwinds on return.
+func (a *Arena) WithScope(fn func() error) error {
+	return WithScope(a, fn)
+}

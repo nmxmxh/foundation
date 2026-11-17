@@ -144,6 +144,7 @@ Read in order:
 | `game_runtime_practices.md` | Frame-budgeted runtime practices for visual and interactive loops |
 | `ui_render_performance_research.md` | Research handoff: DOM/WebView rendering on Chromium and WebKit, AAA translation, proposed DOM-lane primitives and budgets |
 | `edge_architecture_research.md` | Research: edge server, compute, storage, and mesh roles; Cloudflare as an optional adapter; compatibility class of each proposal |
+| `memory_management_survey_research.md` | Research: 40-project C memory survey mapped to `scratch`, `hermes`, native GPU, and WebGPU render-surface lanes with measured baselines |
 | `columnar_null_algebra.md` | Null representation, identity-substitution reductions, and the cross-lane bitmap contract |
 | `mathematical_practices.md` | Numerical analysis, floating-point, probability, statistics, CRDT convergence |
 | `tla_architecture_practices.md` | State-machine, invariant, liveness, real-time bound practices from Specifying Systems |

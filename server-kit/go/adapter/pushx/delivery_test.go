@@ -3,6 +3,7 @@ package pushx
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -198,5 +199,61 @@ func BenchmarkEmptyBatch(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		_, _ = r.Once(ctx)
+	}
+}
+
+func TestTTLFollowsTheDeadline(t *testing.T) {
+	now := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		deadline time.Time
+		want     time.Duration
+	}{
+		{time.Time{}, DefaultTTL},
+		{now.Add(19200 * time.Millisecond), 20 * time.Second},
+		{now.Add(20 * time.Second), 20 * time.Second},
+		{now.Add(-time.Second), 0},
+		{now.Add(60 * 24 * time.Hour), MaxTTL},
+	} {
+		if got := (Delivery{Deadline: tc.deadline}).TTL(now); got != tc.want {
+			t.Errorf("TTL for %v = %v, want %v", tc.deadline.Sub(now), got, tc.want)
+		}
+	}
+}
+
+func TestRunnerHonoursDeadlineUrgencyAndTopic(t *testing.T) {
+	sent := 0
+	result := Result{Outcome: Accepted}
+	r, _ := New(&storeStub{}, senderFunc(func(context.Context, Delivery) Result { sent++; return result }), DefaultOptions())
+	late := item()
+	late.Deadline = time.Now().Add(-time.Millisecond)
+	if got := r.deliver(context.Background(), late); got.Outcome != Lapsed || sent != 0 {
+		t.Fatalf("a message past its deadline = %v (sent %d); it must lapse unsent", got, sent)
+	}
+	for _, mutate := range []func(*Delivery){
+		func(d *Delivery) { d.Urgency = "urgent" },
+		func(d *Delivery) { d.Topic = strings.Repeat("a", 33) },
+		func(d *Delivery) { d.Topic = "has space" },
+		func(d *Delivery) { d.Deadline = time.Now().Add(MaxTTL + time.Hour) },
+	} {
+		d := item()
+		mutate(&d)
+		if r.deliver(context.Background(), d).Outcome != Rejected {
+			t.Fatalf("accepted %+v", d)
+		}
+	}
+	// A retry that would wake after the deadline is lapsed now, not later.
+	result = Result{Outcome: Retry, RetryAfter: 30 * time.Second, StatusCode: 503}
+	soon := item()
+	soon.Deadline = time.Now().Add(10 * time.Second)
+	if got := r.deliver(context.Background(), soon); got.Outcome != Lapsed || got.StatusCode != 503 {
+		t.Fatalf("retry past deadline = %+v", got)
+	}
+	soon.Deadline = time.Now().Add(time.Hour)
+	if got := r.deliver(context.Background(), soon); got.Outcome != Retry {
+		t.Fatalf("retry inside deadline = %+v", got)
+	}
+	result = Result{Outcome: Lapsed}
+	if got := r.deliver(context.Background(), item()); got.Outcome != Lapsed {
+		t.Fatalf("a sender's lapse was rewritten to %v", got)
 	}
 }

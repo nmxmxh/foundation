@@ -6,7 +6,7 @@ import { _resetFrameClockForTesting } from "./frameClock";
 import { serveRenderSurface, type RenderSurfaceScope } from "./renderSurfaceClient";
 import { attachRenderStateReader, createRenderStateChannel } from "./renderStateChannel";
 import { createRenderSurfaceWorker } from "./renderSurfaceWorker";
-import type { RenderSurfaceCommand, RenderSurfaceEvent } from "./renderSurface";
+import type { RenderSurfaceCommand } from "./renderSurface";
 
 /**
  * What the render surface lane actually costs, measured rather than reasoned.

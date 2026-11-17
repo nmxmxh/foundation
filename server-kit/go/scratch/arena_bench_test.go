@@ -164,3 +164,32 @@ func BenchmarkCallerAllocates_ArenaReturn(b *testing.B) {
 		sinkByteSlice = buf
 	}
 }
+
+func BenchmarkWithScope_128B(b *testing.B) {
+	arena := New(64 * 1024)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; b.Loop(); i++ {
+		_ = arena.WithScope(func() error {
+			buf, err := arena.Alloc(128)
+			sinkByteSlice = buf
+			return err
+		})
+	}
+}
+
+func BenchmarkTieredRegion_WarmSlab_256B(b *testing.B) {
+	region, err := NewTieredRegion("bench", 64*1024, 1024*1024)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; b.Loop(); i++ {
+		if region.Stats().AllocatedBytes+256 > 64*1024 {
+			region.Reset()
+		}
+		buf, _ := region.Alloc(256)
+		sinkByteSlice = buf
+	}
+}

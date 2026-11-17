@@ -83,6 +83,8 @@ type Config struct {
 	HalfOpenMaxCalls uint32
 
 	// OnStateChange is called when the circuit breaker state changes.
+	// Calls arrive in transition order, on the goroutine of a caller that
+	// changed state, outside the breaker lock. It must not block.
 	OnStateChange func(name string, from, to State)
 
 	// IsFailure determines if an error should be counted as a failure.
@@ -148,7 +150,21 @@ type CircuitBreaker struct {
 	lastStateChange time.Time
 	buckets         [rollingBucketCount]windowBucket
 	bucketSpan      time.Duration
+
+	// pending holds transitions that OnStateChange has not received yet.
+	// draining is true while one caller delivers them. Both use mu.
+	pending  []transition
+	draining bool
 }
+
+// transition is one state change for OnStateChange.
+type transition struct {
+	from, to State
+}
+
+// maxNotifyPerDrain bounds one drain loop. Transitions that remain go to the
+// next caller that changes state.
+const maxNotifyPerDrain = 1024
 
 // New creates a new circuit breaker with the given name and configuration.
 func New(name string, cfg Config) *CircuitBreaker {
@@ -248,8 +264,16 @@ func (cb *CircuitBreaker) beforeRequest() error {
 	}
 
 	cb.mu.Lock()
-	defer cb.mu.Unlock()
+	err := cb.beforeRequestLocked()
+	notify := cb.claimDrainLocked()
+	cb.mu.Unlock()
+	if notify {
+		cb.drainNotifications()
+	}
+	return err
+}
 
+func (cb *CircuitBreaker) beforeRequestLocked() error {
 	now := cb.config.Clock.Now()
 	state := State(atomic.LoadInt32(&cb.state))
 
@@ -287,8 +311,15 @@ func (cb *CircuitBreaker) afterRequest(err error) {
 	}
 
 	cb.mu.Lock()
-	defer cb.mu.Unlock()
+	cb.afterRequestLocked(isFailure)
+	notify := cb.claimDrainLocked()
+	cb.mu.Unlock()
+	if notify {
+		cb.drainNotifications()
+	}
+}
 
+func (cb *CircuitBreaker) afterRequestLocked(isFailure bool) {
 	state := State(atomic.LoadInt32(&cb.state))
 
 	switch state {
@@ -340,10 +371,50 @@ func (cb *CircuitBreaker) transitionTo(newState State) {
 	cb.halfOpenCalls = 0
 	cb.buckets = [rollingBucketCount]windowBucket{}
 
-	if cb.config.OnStateChange != nil {
-		// Call outside of lock to prevent deadlocks
-		go cb.config.OnStateChange(cb.name, oldState, newState)
+	cb.queueTransitionLocked(oldState, newState)
+}
+
+// queueTransitionLocked records a transition for OnStateChange.
+// Before, each transition started its own goroutine, so an observer could
+// receive open after closed and keep a stale state.
+func (cb *CircuitBreaker) queueTransitionLocked(from, to State) {
+	if cb.config.OnStateChange == nil {
+		return
 	}
+	cb.pending = append(cb.pending, transition{from: from, to: to})
+}
+
+// claimDrainLocked reports whether this caller must deliver pending
+// transitions. Only one caller drains at a time, which keeps the order.
+func (cb *CircuitBreaker) claimDrainLocked() bool {
+	if len(cb.pending) == 0 || cb.draining {
+		return false
+	}
+	cb.draining = true
+	return true
+}
+
+// drainNotifications calls OnStateChange in transition order, outside mu.
+// A callback can call the breaker again. A transition that it causes joins
+// the queue, and this loop delivers it next.
+func (cb *CircuitBreaker) drainNotifications() {
+	for range maxNotifyPerDrain {
+		cb.mu.Lock()
+		if len(cb.pending) == 0 {
+			cb.draining = false
+			cb.pending = cb.pending[:0]
+			cb.mu.Unlock()
+			return
+		}
+		next := cb.pending[0]
+		copy(cb.pending, cb.pending[1:])
+		cb.pending = cb.pending[:len(cb.pending)-1]
+		cb.mu.Unlock()
+		cb.config.OnStateChange(cb.name, next.from, next.to)
+	}
+	cb.mu.Lock()
+	cb.draining = false
+	cb.mu.Unlock()
 }
 
 // recordWindowAndShouldTrip records an outcome in the fixed-size rolling ring
@@ -403,8 +474,6 @@ func wilsonLowerBound95(failures, total float64) float64 {
 // Reset manually resets the circuit breaker to the closed state.
 func (cb *CircuitBreaker) Reset() {
 	cb.mu.Lock()
-	defer cb.mu.Unlock()
-
 	oldState := State(atomic.LoadInt32(&cb.state))
 	atomic.StoreInt32(&cb.state, int32(StateClosed))
 	// Counters are read lock-free by Counts and the success fast path, so writes stay atomic.
@@ -414,8 +483,13 @@ func (cb *CircuitBreaker) Reset() {
 	cb.buckets = [rollingBucketCount]windowBucket{}
 	cb.lastStateChange = cb.config.Clock.Now()
 
-	if cb.config.OnStateChange != nil && oldState != StateClosed {
-		go cb.config.OnStateChange(cb.name, oldState, StateClosed)
+	if oldState != StateClosed {
+		cb.queueTransitionLocked(oldState, StateClosed)
+	}
+	notify := cb.claimDrainLocked()
+	cb.mu.Unlock()
+	if notify {
+		cb.drainNotifications()
 	}
 }
 

@@ -20,7 +20,7 @@ func TestFillsEmptyEntriesAndKeepsAConfiguredPair(t *testing.T) {
 	}
 	first, _ := os.ReadFile(env)
 	values := map[string]string{}
-	for _, line := range strings.Split(strings.TrimSpace(string(first)), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(string(first)), "\n") {
 		k, v, _ := strings.Cut(line, "=")
 		if _, seen := values[k]; seen {
 			t.Fatalf("%s written twice:\n%s", k, first)
@@ -47,7 +47,7 @@ func TestRunCLIPrintsAPairWithoutAnEnvFile(t *testing.T) {
 		t.Fatalf("exit %d, stderr %q", code, stderr.String())
 	}
 	values := map[string]string{}
-	for _, line := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(stdout.String()), "\n") {
 		k, v, _ := strings.Cut(line, "=")
 		values[k] = v
 	}

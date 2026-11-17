@@ -503,4 +503,125 @@ describe("releasing what the host holds", () => {
       });
     }
   });
+
+  it("caps pooled VRAM with maxPooledBytes and tracks size-class hits and evictions", async () => {
+    const device = createFakeGpuDevice();
+    const host = await RuntimeWebGpuHost.create({
+      device: device as any,
+      maxPooledBuffers: 16,
+      maxPooledBytes: 1024,
+    });
+    const arena = RuntimeSharedArena.create({ arenaBytes: 64 * 1024 });
+
+    // Dispatch 300B (rounds to 512B size class). Input (512B) + output (512B).
+    const smallA = arena.allocate(300);
+    arena.writeSlabReady(smallA.id, new Uint8Array(300));
+    const dispatchA = await host.dispatchArenaBatch(arena, [smallA.id], { shader: PASSTHROUGH_U32_SHADER });
+    host.destroyResource(dispatchA.resources.output!.id);
+    // Input + output are 512B each -> 1024B fits exact maxPooledBytes=1024.
+    expect(host.getMemoryStats().pooledBytes).toBe(1024);
+
+    // A 480B request rounds to 512B and hits the exact same bucket without creating buffers.
+    const createdBeforeHit = device.stats.buffersCreated;
+    const smallB = arena.allocate(480);
+    arena.writeSlabReady(smallB.id, new Uint8Array(480));
+    const dispatchB = await host.dispatchArenaBatch(arena, [smallB.id], { shader: PASSTHROUGH_U32_SHADER });
+    expect(device.stats.buffersCreated).toBe(createdBeforeHit);
+    expect(host.getMemoryStats().poolHits).toBeGreaterThanOrEqual(2);
+    host.destroyResource(dispatchB.resources.output!.id);
+
+    // Oversized 2KB exceeds maxPooledBytes (1024) so it destroys rather than pooling.
+    const big = arena.allocate(2048);
+    arena.writeSlabReady(big.id, new Uint8Array(2048));
+    const dispatchBig = await host.dispatchArenaBatch(arena, [big.id], { shader: PASSTHROUGH_U32_SHADER });
+    host.destroyResource(dispatchBig.resources.output!.id);
+    expect(host.getMemoryStats().pooledBytes).toBeLessThanOrEqual(1024);
+
+    // Trigger byte-budget eviction by pooling a 1024B buffer when 512B buffers are in pool.
+    const med = arena.allocate(1024);
+    arena.writeSlabReady(med.id, new Uint8Array(1024));
+    const dispatchMed = await host.dispatchArenaBatch(arena, [med.id], { shader: PASSTHROUGH_U32_SHADER });
+    host.destroyResource(dispatchMed.resources.output!.id);
+    expect(host.getMemoryStats().pooledBytes).toBeLessThanOrEqual(1024);
+    expect(host.getMemoryStats().poolEvictions).toBeGreaterThan(0);
+
+    host.dispose();
+  });
+
+  it("defers pooled reuse across active GPU epochs until settleEpoch", async () => {
+    const device = createFakeGpuDevice();
+    const host = await RuntimeWebGpuHost.create({ device: device as any });
+    const arena = RuntimeSharedArena.create({ arenaBytes: 64 * 1024 });
+    const desc = arena.allocate(256);
+    arena.writeSlabReady(desc.id, new Uint8Array(256));
+
+    const epoch1 = host.beginFrameEpoch(1);
+    expect(epoch1).toBe(1);
+    const d1 = await host.dispatchArenaBatch(arena, [desc.id], { shader: PASSTHROUGH_U32_SHADER });
+    host.destroyResource(d1.resources.output!.id);
+
+    // Input + output buffers sit in pending retirement until epoch 1 settles.
+    const midStats = host.getMemoryStats();
+    expect(midStats.pendingRetiredCount).toBe(2);
+    expect(midStats.pooledBufferCount).toBe(0);
+
+    // Settling epoch 1 moves both into the reuse pool.
+    expect(host.settleEpoch(1)).toBe(2);
+    const settledStats = host.getMemoryStats();
+    expect(settledStats.pendingRetiredCount).toBe(0);
+    expect(settledStats.pooledBufferCount).toBe(2);
+
+    const createdBeforeReuse = device.stats.buffersCreated;
+    host.beginFrameEpoch(2);
+    const d2 = await host.dispatchArenaBatch(arena, [desc.id], { shader: PASSTHROUGH_U32_SHADER });
+    expect(device.stats.buffersCreated).toBe(createdBeforeReuse);
+    host.releaseResource(d2.resources.output!.id);
+    host.dispose();
+  });
+
+  it("refcounts retained resident resources before returning buffers to pool", async () => {
+    const device = createFakeGpuDevice();
+    const host = await RuntimeWebGpuHost.create({ device: device as any });
+    const arena = RuntimeSharedArena.create({ arenaBytes: 64 * 1024 });
+    const desc = arena.allocate(256);
+    arena.writeSlabReady(desc.id, new Uint8Array(256));
+
+    const d = await host.dispatchArenaBatch(arena, [desc.id], { shader: PASSTHROUGH_U32_SHADER });
+    const resourceId = d.resources.output!.id;
+    expect(host.retainResource(resourceId)).toBe(2);
+    expect(host.releaseResource(resourceId)).toBe(false);
+    expect(host.getResource(resourceId)).toBeDefined();
+    expect(host.releaseResource(resourceId)).toBe(true);
+    expect(host.getResource(resourceId)).toBeUndefined();
+    host.dispose();
+  });
+
+  it("manages transient aligned GPU sub-allocations with RuntimeWebGpuFrameSlab and Symbol.dispose", async () => {
+    const device = createFakeGpuDevice();
+    const host = await RuntimeWebGpuHost.create({ device: device as any });
+    const slab = host.createFrameSlab({ capacityBytes: 1024, alignment: 256 });
+
+    const s1 = slab.alloc(64);
+    const s2 = slab.write(new Uint32Array([1, 2, 3, 4]));
+    expect(s1.offset).toBe(0);
+    expect(s2.offset).toBe(256);
+    expect(slab.allocatedBytes).toBe(272);
+
+    slab.withScope((scope) => {
+      const s3 = slab.alloc(64);
+      expect(s3.offset).toBe(512);
+      expect(scope.bytesAllocated).toBe(304);
+    });
+    expect(slab.allocatedBytes).toBe(272);
+
+    expect(() => slab.alloc(1024)).toThrow(/exhausted/);
+    slab.reset();
+    expect(slab.allocatedBytes).toBe(0);
+
+    const disposeKey = (Symbol as { dispose?: symbol }).dispose ?? Symbol.for("Symbol.dispose");
+    (slab as unknown as Record<symbol, () => void>)[disposeKey]!();
+    expect(slab.isDisposed).toBe(true);
+    (host as unknown as Record<symbol, () => void>)[disposeKey]!();
+    expect(host.isDisposed).toBe(true);
+  });
 });

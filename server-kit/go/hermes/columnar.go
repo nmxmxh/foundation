@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/database"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/scratch"
 )
 
 type DataType int
@@ -36,6 +37,37 @@ type validityBitmap struct {
 
 func newValidityBitmap(n int) validityBitmap {
 	return validityBitmap{bitmap: newBitmap(n)}
+}
+
+type arenaScalar interface {
+	uint64 | int64 | float64 | int32
+}
+
+func newValidityBitmapWithArena(n int, arena *scratch.Arena) validityBitmap {
+	if n < 0 {
+		n = 0
+	}
+	words := allocArenaSlice[uint64](arena, (n+63)/64)
+	return validityBitmap{bitmap: newBitmapWithWords(words, n)}
+}
+
+func allocArenaSlice[T arenaScalar](arena *scratch.Arena, n int) []T {
+	if arena != nil && n > 0 {
+		if vals, err := scratch.AllocSlice[T](arena, n); err == nil {
+			clear(vals)
+			return vals
+		}
+	}
+	return make([]T, n)
+}
+
+func allocByteSlice(arena *scratch.Arena, n int) []byte {
+	if arena != nil && n > 0 {
+		if buf, err := arena.Alloc(n); err == nil {
+			return buf[:0]
+		}
+	}
+	return make([]byte, 0, n)
 }
 
 // isValid reports whether row i holds a value. Out-of-range rows read as null.
@@ -95,7 +127,14 @@ type Int64Vector struct {
 }
 
 func newInt64Vector(n int) *Int64Vector {
-	return &Int64Vector{values: make([]int64, n), validity: newValidityBitmap(n)}
+	return newInt64VectorWithArena(n, nil)
+}
+
+func newInt64VectorWithArena(n int, arena *scratch.Arena) *Int64Vector {
+	return &Int64Vector{
+		values:   allocArenaSlice[int64](arena, n),
+		validity: newValidityBitmapWithArena(n, arena),
+	}
 }
 
 func (v *Int64Vector) Type() DataType           { return TypeInt64 }
@@ -117,7 +156,14 @@ type Float64Vector struct {
 }
 
 func newFloat64Vector(n int) *Float64Vector {
-	return &Float64Vector{values: make([]float64, n), validity: newValidityBitmap(n)}
+	return newFloat64VectorWithArena(n, nil)
+}
+
+func newFloat64VectorWithArena(n int, arena *scratch.Arena) *Float64Vector {
+	return &Float64Vector{
+		values:   allocArenaSlice[float64](arena, n),
+		validity: newValidityBitmapWithArena(n, arena),
+	}
 }
 
 func (v *Float64Vector) Type() DataType           { return TypeFloat64 }
@@ -237,7 +283,14 @@ type TimestampVector struct {
 }
 
 func newTimestampVector(n int) *TimestampVector {
-	return &TimestampVector{values: make([]time.Time, n), validity: newValidityBitmap(n)}
+	return newTimestampVectorWithArena(n, nil)
+}
+
+func newTimestampVectorWithArena(n int, arena *scratch.Arena) *TimestampVector {
+	return &TimestampVector{
+		values:   make([]time.Time, n),
+		validity: newValidityBitmapWithArena(n, arena),
+	}
 }
 
 func (v *TimestampVector) Type() DataType     { return TypeTimestamp }
@@ -534,7 +587,7 @@ func (p *partition) getColumnarBatch(ctx context.Context, query Query, fields []
 		return nil, err
 	}
 	entries = sortAndLimitEntries(entries, query)
-	return buildRecordBatch(fields, entries)
+	return buildRecordBatchWithArena(fields, entries, scratch.FromContext(ctx))
 }
 
 // getColumnarBatchWhere is the predicate-pushdown twin of getColumnarBatch:
@@ -570,7 +623,7 @@ func (p *partition) getColumnarBatchWhere(ctx context.Context, query Query, fiel
 	}
 	entries = filterEntriesInPlace(entries, predicates)
 	entries = sortAndLimitEntries(entries, query)
-	return buildRecordBatch(fields, entries)
+	return buildRecordBatchWithArena(fields, entries, scratch.FromContext(ctx))
 }
 
 func (p *partition) collectRangeEntries(
@@ -611,12 +664,11 @@ func sortAndLimitEntries(entries []*recordEntry, query Query) []*recordEntry {
 	return entries
 }
 
-// buildRecordBatch materializes the requested field vectors for the entries.
-func buildRecordBatch(fields []string, entries []*recordEntry) (*RecordBatch, error) {
+func buildRecordBatchWithArena(fields []string, entries []*recordEntry, arena *scratch.Arena) (*RecordBatch, error) {
 	rows := len(entries)
 	columns := make([]Column, 0, len(fields))
 	for _, field := range fields {
-		vec, err := buildFieldVector(field, entries, rows)
+		vec, err := buildFieldVectorWithArena(field, entries, rows, arena)
 		if err != nil {
 			return nil, err
 		}
@@ -629,17 +681,90 @@ func buildRecordBatch(fields []string, entries []*recordEntry) (*RecordBatch, er
 	}, nil
 }
 
-// buildFieldVector builds the Vector for a single column. Reserved field names
-// map to fixed record attributes; any other field is resolved from the record's
-// data map, with the column type inferred from the first valid scalar value.
-// Zero-copy/borrowed-view semantics and allocation shape are preserved exactly.
-func buildFieldVector(field string, entries []*recordEntry, rows int) (Vector, error) {
+func allocStringVectorStorage(rows, total int, arena *scratch.Arena) (*StringVector, error) {
+	if total > math.MaxInt32 {
+		return nil, fmt.Errorf("hermes: string column bytes %d exceed int32 offset limit", total)
+	}
+	return &StringVector{
+		offsets:  allocArenaSlice[int32](arena, rows+1),
+		validity: newValidityBitmapWithArena(rows, arena),
+		buf:      allocByteSlice(arena, total),
+		n:        rows,
+	}, nil
+}
+
+func buildReservedStringVector(entries []*recordEntry, field string, arena *scratch.Arena) (*StringVector, error) {
+	rows := len(entries)
+	total := 0
+	for _, entry := range entries {
+		if field == "organization_id" {
+			total += len(entry.record.OrganizationID)
+		} else {
+			total += len(entry.record.RecordID)
+		}
+	}
+	v, err := allocStringVectorStorage(rows, total, arena)
+	if err != nil {
+		return nil, err
+	}
+	for i, entry := range entries {
+		// #nosec G115 -- len(v.buf) <= total <= MaxInt32, guarded in allocStringVectorStorage.
+		v.offsets[i] = int32(len(v.buf))
+		if field == "organization_id" {
+			v.buf = append(v.buf, entry.record.OrganizationID...)
+		} else {
+			v.buf = append(v.buf, entry.record.RecordID...)
+		}
+		v.validity.set(i)
+	}
+	// #nosec G115 -- len(v.buf) == total <= MaxInt32, guarded in allocStringVectorStorage.
+	v.offsets[rows] = int32(len(v.buf))
+	return v, nil
+}
+
+func dataStringValue(entry *recordEntry, want string) (string, bool) {
+	val, ok := lookupRecordField(entry.record.Data, want)
+	if !ok {
+		return "", false
+	}
+	if _, idxVal, ok := val.ScalarIndex(); ok {
+		return idxVal, true
+	}
+	return val.Text, val.Kind != database.RecordValueNull
+}
+
+func buildDataStringVector(entries []*recordEntry, want string, arena *scratch.Arena) (*StringVector, error) {
+	rows := len(entries)
+	total := 0
+	for _, entry := range entries {
+		if s, ok := dataStringValue(entry, want); ok {
+			total += len(s)
+		}
+	}
+	v, err := allocStringVectorStorage(rows, total, arena)
+	if err != nil {
+		return nil, err
+	}
+	for i, entry := range entries {
+		// #nosec G115 -- len(v.buf) <= total <= MaxInt32, guarded in allocStringVectorStorage.
+		v.offsets[i] = int32(len(v.buf))
+		if s, ok := dataStringValue(entry, want); ok {
+			v.buf = append(v.buf, s...)
+			v.validity.set(i)
+		}
+	}
+	// #nosec G115 -- len(v.buf) == total <= MaxInt32, guarded in allocStringVectorStorage.
+	v.offsets[rows] = int32(len(v.buf))
+	return v, nil
+}
+
+func buildFieldVectorWithArena(field string, entries []*recordEntry, rows int, arena *scratch.Arena) (Vector, error) {
 	switch field {
 	case "_record":
 		vals := make([]database.DomainRecord, rows)
 		dv := &DomainRecordVector{
 			values:   vals,
-			validity: newValidityBitmap(rows),
+			validity: newValidityBitmapWithArena(rows, arena),
 		}
 		for i, entry := range entries {
 			dv.values[i] = entry.record
@@ -647,26 +772,11 @@ func buildFieldVector(field string, entries []*recordEntry, rows int) (Vector, e
 		}
 		return dv, nil
 
-	case "record_id":
-		ss := make([]string, rows)
-		vv := make([]bool, rows)
-		for i, entry := range entries {
-			ss[i] = entry.record.RecordID
-			vv[i] = true
-		}
-		return newStringVectorFromSlice(ss, vv)
-
-	case "organization_id":
-		ss := make([]string, rows)
-		vv := make([]bool, rows)
-		for i, entry := range entries {
-			ss[i] = entry.record.OrganizationID
-			vv[i] = true
-		}
-		return newStringVectorFromSlice(ss, vv)
+	case "record_id", "organization_id":
+		return buildReservedStringVector(entries, field, arena)
 
 	case "created_at":
-		tv := newTimestampVector(rows)
+		tv := newTimestampVectorWithArena(rows, arena)
 		for i, entry := range entries {
 			tv.values[i] = entry.record.CreatedAt
 			tv.validity.set(i)
@@ -674,7 +784,7 @@ func buildFieldVector(field string, entries []*recordEntry, rows int) (Vector, e
 		return tv, nil
 
 	case "updated_at":
-		tv := newTimestampVector(rows)
+		tv := newTimestampVectorWithArena(rows, arena)
 		for i, entry := range entries {
 			tv.values[i] = entry.record.UpdatedAt
 			tv.validity.set(i)
@@ -682,7 +792,7 @@ func buildFieldVector(field string, entries []*recordEntry, rows int) (Vector, e
 		return tv, nil
 
 	case "version":
-		iv := newInt64Vector(rows)
+		iv := newInt64VectorWithArena(rows, arena)
 		for i, entry := range entries {
 			// #nosec G115
 			iv.values[i] = int64(entry.version)
@@ -692,18 +802,15 @@ func buildFieldVector(field string, entries []*recordEntry, rows int) (Vector, e
 		return iv, nil
 
 	default:
-		return buildDataFieldVector(field, entries, rows)
+		return buildDataFieldVectorWithArena(field, entries, rows, arena)
 	}
 }
 
-// buildDataFieldVector resolves a non-reserved field from the record data map.
-// The column type is determined from the first valid scalar entry; an empty
-// string column is produced when no entry carries the field.
 func buildDataFieldVector(field string, entries []*recordEntry, rows int) (Vector, error) {
-	// RecordData.Get trims the wanted name on every call, and this function calls
-	// it once per row per column. Resolve the trimmed name once and scan for it
-	// directly; hermes normalizes record field names on the write path, so the
-	// stored names carry no surrounding space.
+	return buildDataFieldVectorWithArena(field, entries, rows, nil)
+}
+
+func buildDataFieldVectorWithArena(field string, entries []*recordEntry, rows int, arena *scratch.Arena) (Vector, error) {
 	want := strings.TrimSpace(field)
 
 	// Determine column type from the first valid entry.
@@ -721,18 +828,20 @@ func buildDataFieldVector(field string, entries []*recordEntry, rows int) (Vecto
 	}
 
 	if !found {
-		ss := make([]string, rows)
-		vv := make([]bool, rows)
-		return newStringVectorFromSlice(ss, vv)
+		return &StringVector{
+			offsets:  allocArenaSlice[int32](arena, rows+1),
+			validity: newValidityBitmapWithArena(rows, arena),
+			n:        rows,
+		}, nil
 	}
 
 	switch kind {
 	case 'i', 'u':
-		return buildIntDataFieldVector(field, want, entries, rows)
+		return buildIntDataFieldVectorWithArena(field, want, entries, rows, arena)
 	case 'f':
-		return buildFloatDataFieldVector(field, want, entries, rows)
+		return buildFloatDataFieldVectorWithArena(field, want, entries, rows, arena)
 	case 'b':
-		iv := newInt64Vector(rows)
+		iv := newInt64VectorWithArena(rows, arena)
 		for i, entry := range entries {
 			if val, ok := lookupRecordField(entry.record.Data, want); ok {
 				if k, idxVal, ok := val.ScalarIndex(); ok && k == 'b' {
@@ -746,20 +855,7 @@ func buildDataFieldVector(field string, entries []*recordEntry, rows int) (Vecto
 		}
 		return iv, nil
 	default:
-		ss := make([]string, rows)
-		vv := make([]bool, rows)
-		for i, entry := range entries {
-			if val, ok := lookupRecordField(entry.record.Data, want); ok {
-				if _, idxVal, ok := val.ScalarIndex(); ok {
-					ss[i] = idxVal
-					vv[i] = true
-				} else {
-					ss[i] = val.Text
-					vv[i] = val.Kind != database.RecordValueNull
-				}
-			}
-		}
-		return newStringVectorFromSlice(ss, vv)
+		return buildDataStringVector(entries, want, arena)
 	}
 }
 

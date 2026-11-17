@@ -398,3 +398,41 @@ func TestRetryBudgetCapsAmplification(t *testing.T) {
 		t.Fatal("expected refill to allow retry")
 	}
 }
+
+// Regression guard: a seeded Rand makes the jittered delay replayable.
+func TestPolicyDelayUsesInjectedRand(t *testing.T) {
+	mk := func() *Policy {
+		n := 0
+		samples := []float64{0.25, 0.75, 0.5}
+		return NewPolicy(Config{
+			InitialDelay: 100 * time.Millisecond, MaxDelay: time.Second, Multiplier: 2, Jitter: 1,
+			JitterMode: JitterFull,
+			Rand:       func() float64 { v := samples[n%len(samples)]; n++; return v },
+		})
+	}
+	a, b := mk(), mk()
+	for attempt := 0; attempt <= 3; attempt++ {
+		if da, db := a.Delay(attempt), b.Delay(attempt); da != db {
+			t.Fatalf("attempt %d: delays differ %v vs %v", attempt, da, db)
+		}
+	}
+	if got := mk().Delay(1); got != 25*time.Millisecond {
+		t.Fatalf("Delay(1) = %v, want 25ms (0.25 * 100ms)", got)
+	}
+}
+
+// Regression guard: the budget refill follows the injected clock.
+func TestBudgetWithClockRefillsOnVirtualTime(t *testing.T) {
+	now := time.Unix(1_000, 0)
+	b := NewBudgetWithClock(0.1, 1, 1, func() time.Time { return now })
+	if !b.AllowRetry() {
+		t.Fatal("full budget must allow the first retry")
+	}
+	if b.AllowRetry() {
+		t.Fatal("empty budget must deny without elapsed time")
+	}
+	now = now.Add(time.Second)
+	if !b.AllowRetry() {
+		t.Fatal("one virtual second at 1/s must refill one token")
+	}
+}

@@ -22,15 +22,12 @@ type RedisBus struct {
 	nodeID  string
 	logger  logger.Logger
 
-	mu                 sync.RWMutex
-	exactSubscribers   map[string][]Subscriber
-	allSubscribers     []Subscriber
-	prefixSubscribers  map[string][]Subscriber
-	patternSubscribers map[string][]Subscriber
-	recent             []Envelope
-	recentStart        int
-	recentCount        int
-	maxRecent          int
+	mu          sync.RWMutex
+	subs        subscriberTable
+	recent      []Envelope
+	recentStart int
+	recentCount int
+	maxRecent   int
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -68,17 +65,15 @@ func NewRedisBus(client rediskit.Client, channel string, maxRecent int, l logger
 	l = l.With("component", "redis_event_bus")
 	ctx, cancel := context.WithCancel(context.Background())
 	bus := &RedisBus{
-		client:             client,
-		channel:            channel,
-		nodeID:             newBusNodeID(),
-		logger:             l,
-		exactSubscribers:   map[string][]Subscriber{},
-		prefixSubscribers:  map[string][]Subscriber{},
-		patternSubscribers: map[string][]Subscriber{},
-		recent:             make([]Envelope, maxRecent),
-		maxRecent:          maxRecent,
-		ctx:                ctx,
-		cancel:             cancel,
+		client:    client,
+		channel:   channel,
+		nodeID:    newBusNodeID(),
+		logger:    l,
+		subs:      newSubscriberTable(),
+		recent:    make([]Envelope, maxRecent),
+		maxRecent: maxRecent,
+		ctx:       ctx,
+		cancel:    cancel,
 	}
 	bus.startListener()
 	return bus
@@ -115,19 +110,7 @@ func (b *RedisBus) Subscribe(pattern string, subscriber Subscriber) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if exactEventPattern(pattern) {
-		b.exactSubscribers[pattern] = appendSubscriber(b.exactSubscribers[pattern], subscriber)
-		return
-	}
-	if prefix, ok := prefixWildcardPattern(pattern); ok {
-		if prefix == "" {
-			b.allSubscribers = appendSubscriber(b.allSubscribers, subscriber)
-			return
-		}
-		b.prefixSubscribers[prefix] = appendSubscriber(b.prefixSubscribers[prefix], subscriber)
-		return
-	}
-	b.patternSubscribers[pattern] = appendSubscriber(b.patternSubscribers[pattern], subscriber)
+	b.subs.add(pattern, subscriber)
 }
 
 func (b *RedisBus) Recent(limit int) []Envelope {
@@ -249,30 +232,22 @@ func (b *RedisBus) recordRecentLocked(envelope Envelope) {
 	b.recentStart = (b.recentStart + 1) % b.maxRecent
 }
 
+// dispatch delivers to local subscribers. A subscriber panic is contained
+// and logged. Before, a panic on the consume loop stopped the process.
 func (b *RedisBus) dispatch(ctx context.Context, envelope Envelope) {
 	b.mu.RLock()
-	exact := b.exactSubscribers[envelope.EventType]
-	if len(b.allSubscribers) == 0 && len(b.prefixSubscribers) == 0 && len(b.patternSubscribers) == 0 {
-		b.mu.RUnlock()
-		for _, subscriber := range exact {
-			subscriber(ctx, envelope)
-		}
-		return
-	}
-	matching := make([]Subscriber, 0, len(exact)+len(b.allSubscribers)+8)
-	matching = append(matching, exact...)
-	matching = append(matching, b.allSubscribers...)
-	matching = appendPrefixSubscribers(matching, b.prefixSubscribers, envelope.EventType)
-	for pattern, subs := range b.patternSubscribers {
-		if Matches(pattern, envelope.EventType) {
-			matching = append(matching, subs...)
-		}
+	var matching []Subscriber
+	if b.subs.exactOnly() {
+		matching = b.subs.exact[envelope.EventType]
+	} else {
+		matching = b.subs.collect(envelope.EventType)
 	}
 	b.mu.RUnlock()
+	deliver(ctx, matching, envelope, b.logSubscriberPanic)
+}
 
-	for _, subscriber := range matching {
-		subscriber(ctx, envelope)
-	}
+func (b *RedisBus) logSubscriberPanic(perr *SubscriberPanicError) {
+	b.logger.ErrorContext(b.ctx, "event subscriber panicked", "event_type", perr.EventType, "panic", fmt.Sprint(perr.Value))
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) bool {

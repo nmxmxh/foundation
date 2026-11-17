@@ -221,4 +221,15 @@ describe("GpuFramePacer", () => {
     }
     expect(pacer.begin(gpu.encoder).slot).toBe(-1);
   });
+
+  it("supports Symbol.dispose cleanup contract", () => {
+    const gpu = fakeDevice(true);
+    const pacer = new GpuFramePacer(gpu.device, { depth: 1 });
+    const disposeKey = (Symbol as { dispose?: symbol }).dispose ?? Symbol.for("Symbol.dispose");
+    const disposable = pacer as unknown as Record<symbol, () => void>;
+    expect(typeof disposable[disposeKey]).toBe("function");
+    disposable[disposeKey]();
+    // Subsequent begin returns untimed slot and no further work is tracked.
+    expect(pacer.begin(gpu.encoder).slot).toBe(-1);
+  });
 });

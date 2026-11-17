@@ -2,9 +2,11 @@ package pushx
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -151,5 +153,61 @@ func TestFCMSendWrapsPlainTextAndRetriesTransportErrors(t *testing.T) {
 	d.Payload = make([]byte, 3001)
 	if res := sender.Send(context.Background(), d); res.Outcome != Rejected {
 		t.Fatalf("oversize payload outcome = %s, want Rejected", res.Outcome)
+	}
+}
+
+func TestFCMAndAPNsCarryTTLUrgencyAndTopic(t *testing.T) {
+	fcm, err := NewFCMSender(FCMConfig{ProjectID: "p", TokenProvider: func(context.Context) (string, error) { return "t", nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Message struct {
+			Android struct {
+				TTL         string `json:"ttl"`
+				Priority    string `json:"priority"`
+				CollapseKey string `json:"collapse_key"`
+			} `json:"android"`
+			APNs    struct{ Headers map[string]string } `json:"apns"`
+			WebPush struct{ Headers map[string]string } `json:"webpush"`
+		} `json:"message"`
+	}
+	fcm.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		raw, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatal(err)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
+	})
+	d := item()
+	d.Destination.Endpoint = "device-token"
+	d.Payload = []byte(`{"title":"New ride request"}`)
+	d.Deadline, d.Urgency, d.Topic = time.Now().Add(20*time.Second), UrgencyHigh, "offer-123"
+	fcm.Send(context.Background(), d)
+	m := body.Message
+	if m.Android.Priority != "HIGH" || (m.Android.TTL != "20s" && m.Android.TTL != "19s") || m.Android.CollapseKey != "offer-123" {
+		t.Errorf("android = %+v", m.Android)
+	}
+	if m.APNs.Headers["apns-priority"] != "10" || m.APNs.Headers["apns-collapse-id"] != "offer-123" || m.APNs.Headers["apns-expiration"] == "" {
+		t.Errorf("apns = %+v", m.APNs.Headers)
+	}
+	if m.WebPush.Headers["Urgency"] != "high" || m.WebPush.Headers["Topic"] != "offer-123" {
+		t.Errorf("webpush = %+v", m.WebPush.Headers)
+	}
+
+	apns, err := NewAPNsSender(APNsConfig{KeyID: "K", TeamID: "T", BundleID: "com.example", PrivateKey: testAPNsKey(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var headers http.Header
+	apns.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		headers = r.Header.Clone()
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
+	})
+	d.Urgency = UrgencyLow
+	apns.Send(context.Background(), d)
+	expires, _ := strconv.ParseInt(headers.Get("apns-expiration"), 10, 64)
+	if headers.Get("apns-priority") != "5" || headers.Get("apns-collapse-id") != "offer-123" || expires < time.Now().Unix()+18 || expires > time.Now().Unix()+21 {
+		t.Errorf("apns headers = %v", headers)
 	}
 }

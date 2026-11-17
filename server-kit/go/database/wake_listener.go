@@ -57,9 +57,7 @@ func startWakeListener(ctx context.Context, dsn, channel string, connect wakeCon
 	signals := make(chan struct{}, 1)
 	listenCtx, cancel := context.WithCancel(ctx)
 	var done sync.WaitGroup
-	done.Add(1)
-	go func() {
-		defer done.Done()
+	done.Go(func() {
 		for listenCtx.Err() == nil {
 			listenSession(listenCtx, dsn, channel, connect, signals)
 			timer := time.NewTimer(retry)
@@ -69,7 +67,7 @@ func startWakeListener(ctx context.Context, dsn, channel string, connect wakeCon
 			}
 			timer.Stop()
 		}
-	}()
+	})
 	return signals, func() {
 		cancel()
 		done.Wait()

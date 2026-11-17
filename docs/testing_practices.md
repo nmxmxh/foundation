@@ -846,6 +846,35 @@ Enforcement:
 - Reviewer gate; the 2026-07-16 consolidation (13 fragment files folded across
   8 packages with test counts proven unchanged) is the reference precedent.
 
+
+### TE-43: Distributed logic gets a deterministic simulation
+
+Level: `Recommended`
+
+Deterministic simulation testing (DST) runs a whole workflow in one thread, on a virtual clock, with one seeded generator. One seed gives one execution. A failing seed replays exactly.
+
+Requirements:
+
+1. Use `server-kit/go/dst` for logic that crosses retries, timeouts, breakers, duplicates, drops, or reordering. Examples: idempotent consumers, sagas, and outbox relays.
+2. Connect each component through its seam. Use `Sim.BreakerClock()`, `Sim.Now`, `Sim.Float64` for `retry.Config.Rand`, `retry.NewBudgetWithClock`, `retry.Policy.Delay`, and `connector.Config.Seed`.
+3. Send events through `Sim.NewNetwork` in front of the real `events.InMemoryBus`. Do not use a fake bus.
+4. Check invariants after each event with `Sim.Run(check)`. Check liveness at the end, after the network heals.
+5. Run many seeds with `dst.Explore`. It replays seeds and fails when two runs of one seed give different traces.
+6. Add a negative control. Plant the bug that the invariant guards, and prove with `dst.FindFailure` that a seed finds it.
+7. Do not start goroutines or read the wall clock in a scenario. Code that blocks on a real timer belongs in a `testing/synctest` bubble.
+8. DST does not replace TE-38. DST finds logic and ordering bugs. Service-backed tests find wire, SQL, and pool bugs.
+
+Enforcement:
+
+- Review.
+- `server-kit/go/dst/explore_test.go` is the reference scenario and negative control.
+
+Commands:
+
+- Default run: `cd server-kit/go && go test ./dst`.
+- More seeds: `DST_SEEDS=20000 go test -run TestDSTLedgerUnderFaults ./dst`.
+- Replay one seed: `DST_SEED=<n> go test -run TestDSTLedgerUnderFaults -v ./dst`.
+
 ## Foundation test checks
 
 The conservative automated check set is:

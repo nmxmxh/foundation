@@ -80,6 +80,12 @@ const GPU_BUFFER_USAGE = {
 const GPU_MAP_MODE_READ = 1;
 const DIRECT_ARENA_UPLOAD_MAX_REGIONS = 8;
 const DEFAULT_MAX_POOLED_GPU_BUFFERS = 32;
+const DEFAULT_MAX_POOLED_GPU_BYTES = 64 * 1024 * 1024;
+const DEFAULT_FRAME_SLAB_BYTES = 256 * 1024;
+const DEFAULT_FRAME_SLAB_ALIGNMENT = 256;
+const DISPOSE_SYMBOL: unique symbol = (
+  (Symbol as { dispose?: symbol }).dispose ?? Symbol.for("Symbol.dispose")
+) as never;
 
 export type RuntimeWebGpuDataPolicy =
   | "gpu-resident"
@@ -108,6 +114,8 @@ export type RuntimeWebGpuResourceDescriptor = {
 type RuntimeWebGpuBufferRecord = RuntimeWebGpuResourceDescriptor & {
   kind: "gpu-buffer";
   buffer: RuntimeGpuBuffer;
+  capacityBytes: number;
+  refCount: number;
 };
 
 export type RuntimeWebGpuKernel = {
@@ -226,14 +234,176 @@ export type RuntimeWebGpuHostOptions = {
   powerPreference?: "low-power" | "high-performance";
   forceFallbackAdapter?: boolean;
   maxPooledBuffers?: number;
+  maxPooledBytes?: number;
 };
+
+export type RuntimeWebGpuMemoryStats = {
+  activeResourceCount: number;
+  activeResourceBytes: number;
+  pooledBufferCount: number;
+  pooledBytes: number;
+  maxPooledBuffers: number;
+  maxPooledBytes: number;
+  pendingRetiredCount: number;
+  pendingRetiredBytes: number;
+  poolHits: number;
+  poolMisses: number;
+  poolEvictions: number;
+  activeEpoch: number;
+  settledEpoch: number;
+};
+
+export type RuntimeWebGpuFrameSlabOptions = {
+  capacityBytes?: number;
+  usage?: number;
+  alignment?: number;
+  label?: string;
+};
+
+export type RuntimeWebGpuFrameSlabSlice = {
+  buffer: RuntimeGpuBuffer;
+  offset: number;
+  byteLength: number;
+  alignedLength: number;
+};
+
+export type RuntimeWebGpuFrameSlabScope = {
+  readonly checkpoint: number;
+  readonly bytesAllocated: number;
+  end(): void;
+};
+
+type PendingRetiredGpuBuffer = {
+  buffer: RuntimeGpuBuffer;
+  capacity: number;
+  usage: number;
+  epoch: number;
+};
+
+/**
+ * Bounded bump-allocated GPU buffer slab for transient per-frame allocations.
+ * Uses 256-byte default alignment for WebGPU uniform and storage binding offsets.
+ */
+export class RuntimeWebGpuFrameSlab {
+  readonly device: RuntimeGpuDevice;
+  readonly buffer: RuntimeGpuBuffer;
+  readonly capacityBytes: number;
+  readonly alignment: number;
+  readonly usage: number;
+  private head = 0;
+  private disposed = false;
+
+  constructor(device: RuntimeGpuDevice, options: RuntimeWebGpuFrameSlabOptions = {}) {
+    this.device = device;
+    this.capacityBytes = normalizeFrameSlabCapacity(options.capacityBytes);
+    this.alignment = normalizeSlabAlignment(options.alignment);
+    this.usage = options.usage ?? (GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.COPY_SRC);
+    this.buffer = this.device.createBuffer({
+      label: options.label ?? "ovasabi-runtime-webgpu-frame-slab",
+      size: this.capacityBytes,
+      usage: this.usage,
+    });
+  }
+
+  alloc(byteLength: number, alignment = this.alignment): RuntimeWebGpuFrameSlabSlice {
+    if (this.disposed) {
+      throw new Error("runtime WebGPU frame slab is disposed");
+    }
+    if (!Number.isFinite(byteLength) || byteLength < 0) {
+      throw new Error("runtime WebGPU frame slab allocation byteLength must be non-negative");
+    }
+    const strideAlign = normalizeSlabAlignment(alignment);
+    const offset = alignUpBytes(this.head, strideAlign);
+    const end = offset + byteLength;
+    if (end > this.capacityBytes) {
+      throw new Error(
+        `runtime WebGPU frame slab exhausted: need ${end} bytes, capacity ${this.capacityBytes}`,
+      );
+    }
+    const alignedLength = end - this.head;
+    this.head = end;
+    return {
+      buffer: this.buffer,
+      offset,
+      byteLength,
+      alignedLength,
+    };
+  }
+
+  write(data: ArrayBufferView | ArrayBuffer, alignment = this.alignment): RuntimeWebGpuFrameSlabSlice {
+    const view = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    const slice = this.alloc(view.byteLength, alignment);
+    this.device.queue.writeBuffer(this.buffer, slice.offset, view, 0, view.byteLength);
+    return slice;
+  }
+
+  scope(): RuntimeWebGpuFrameSlabScope {
+    const checkpoint = this.head;
+    const slab = this;
+    return {
+      checkpoint,
+      get bytesAllocated(): number {
+        return Math.max(0, slab.head - checkpoint);
+      },
+      end(): void {
+        if (!slab.disposed && checkpoint >= 0 && checkpoint <= slab.head) {
+          slab.head = checkpoint;
+        }
+      },
+    };
+  }
+
+  withScope<T>(fn: (scope: RuntimeWebGpuFrameSlabScope) => T): T {
+    const scope = this.scope();
+    try {
+      return fn(scope);
+    } finally {
+      scope.end();
+    }
+  }
+
+  reset(): void {
+    if (!this.disposed) {
+      this.head = 0;
+    }
+  }
+
+  get allocatedBytes(): number {
+    return this.head;
+  }
+
+  get remainingBytes(): number {
+    return Math.max(0, this.capacityBytes - this.head);
+  }
+
+  get isDisposed(): boolean {
+    return this.disposed;
+  }
+
+  dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    this.head = 0;
+    this.buffer.destroy?.();
+  }
+
+  [DISPOSE_SYMBOL](): void {
+    this.dispose();
+  }
+}
 
 export class RuntimeWebGpuHost {
   readonly device: RuntimeGpuDevice;
   private readonly pipelineCache = new Map<string, Promise<RuntimeGpuComputePipeline>>();
   private readonly bufferResources = new Map<number, RuntimeWebGpuBufferRecord>();
   private readonly bufferPool = new Map<string, RuntimeGpuBuffer[]>();
+  private readonly bufferCapacities = new WeakMap<RuntimeGpuBuffer, number>();
+  private readonly pendingRetiredBuffers: PendingRetiredGpuBuffer[] = [];
+  private readonly descriptorsScratch: RuntimeArenaDescriptor[] = [];
   private readonly maxPooledBuffers: number;
+  private readonly maxPooledBytes: number;
   private deviceLossStateValue: RuntimeWebGpuDeviceLossState = {
     lost: false,
     resourcesDropped: 0,
@@ -242,6 +412,13 @@ export class RuntimeWebGpuHost {
   };
   private nextResourceId = 1;
   private pooledBufferCount = 0;
+  private pooledBytesValue = 0;
+  private poolHitsValue = 0;
+  private poolMissesValue = 0;
+  private poolEvictionsValue = 0;
+  private frameEpochActive = false;
+  private activeEpochValue = 0;
+  private settledEpochValue = 0;
   private disposed = false;
   private stagingScratch: Uint8Array | null = null;
   /**
@@ -257,11 +434,12 @@ export class RuntimeWebGpuHost {
 
   private constructor(
     device: RuntimeGpuDevice,
-    options: Pick<RuntimeWebGpuHostOptions, "maxPooledBuffers"> = {},
+    options: Pick<RuntimeWebGpuHostOptions, "maxPooledBuffers" | "maxPooledBytes"> = {},
     ownsDevice = true,
   ) {
     this.device = device;
     this.maxPooledBuffers = normalizePooledBufferLimit(options.maxPooledBuffers);
+    this.maxPooledBytes = normalizePooledByteLimit(options.maxPooledBytes);
     this.ownsDevice = ownsDevice;
     this.observeDeviceLoss(device);
   }
@@ -309,6 +487,83 @@ export class RuntimeWebGpuHost {
       }
     }
     return { ...dropped, deviceDestroyed };
+  }
+
+  [DISPOSE_SYMBOL](): void {
+    this.dispose();
+  }
+
+  /** Allocate a bump-allocated transient GPU buffer slab on this host's device. */
+  createFrameSlab(options: RuntimeWebGpuFrameSlabOptions = {}): RuntimeWebGpuFrameSlab {
+    this.assertDeviceAvailable();
+    return new RuntimeWebGpuFrameSlab(this.device, options);
+  }
+
+  /**
+   * Begin or advance the host's active GPU submission epoch.
+   * Once enabled, released buffers wait in pending retirement until `settleEpoch`
+   * confirms the producing epoch has completed on the GPU.
+   */
+  beginFrameEpoch(epoch?: number): number {
+    this.frameEpochActive = true;
+    const next = epoch === undefined ? this.activeEpochValue + 1 : Math.floor(epoch);
+    if (!Number.isFinite(next) || next < this.activeEpochValue) {
+      throw new Error(`runtime WebGPU epoch must be monotonically non-decreasing: ${next} < ${this.activeEpochValue}`);
+    }
+    this.activeEpochValue = next;
+    return this.activeEpochValue;
+  }
+
+  /** Release pending retired buffers whose producing epoch has completed on the GPU. */
+  settleEpoch(epoch: number): number {
+    if (!Number.isFinite(epoch)) {
+      return 0;
+    }
+    const target = Math.floor(epoch);
+    if (target > this.settledEpochValue) {
+      this.settledEpochValue = target;
+    }
+    let settled = 0;
+    let writeIdx = 0;
+    for (let i = 0; i < this.pendingRetiredBuffers.length; i += 1) {
+      const entry = this.pendingRetiredBuffers[i]!;
+      if (entry.epoch <= this.settledEpochValue) {
+        this.returnToPool(entry.buffer, entry.capacity, entry.usage);
+        settled += 1;
+      } else {
+        this.pendingRetiredBuffers[writeIdx] = entry;
+        writeIdx += 1;
+      }
+    }
+    this.pendingRetiredBuffers.length = writeIdx;
+    return settled;
+  }
+
+  /** Return live resource, pooled VRAM budget, hit/miss, and epoch telemetry. */
+  getMemoryStats(): RuntimeWebGpuMemoryStats {
+    let activeResourceBytes = 0;
+    for (const record of this.bufferResources.values()) {
+      activeResourceBytes += record.capacityBytes;
+    }
+    let pendingRetiredBytes = 0;
+    for (const entry of this.pendingRetiredBuffers) {
+      pendingRetiredBytes += entry.capacity;
+    }
+    return {
+      activeResourceCount: this.bufferResources.size,
+      activeResourceBytes,
+      pooledBufferCount: this.pooledBufferCount,
+      pooledBytes: this.pooledBytesValue,
+      maxPooledBuffers: this.maxPooledBuffers,
+      maxPooledBytes: this.maxPooledBytes,
+      pendingRetiredCount: this.pendingRetiredBuffers.length,
+      pendingRetiredBytes,
+      poolHits: this.poolHitsValue,
+      poolMisses: this.poolMissesValue,
+      poolEvictions: this.poolEvictionsValue,
+      activeEpoch: this.activeEpochValue,
+      settledEpoch: this.settledEpochValue,
+    };
   }
 
   /** Whether `dispose` has run. A disposed host must not be used again. */
@@ -380,7 +635,7 @@ export class RuntimeWebGpuHost {
     }
 
     const policy = kernel.dataPolicy ?? "gpu-resident";
-    const descriptors = descriptorIds.map((id) => arena.readDescriptor(id));
+    const descriptors = this.readDescriptorsScratch(arena, descriptorIds);
     const layout = planRuntimeGpuBatchLayout(descriptors, {
       alignment: kernel.alignment,
       allowZeroByteRegions: kernel.allowZeroByteRegions,
@@ -405,16 +660,18 @@ export class RuntimeWebGpuHost {
 
     const inputUsage = GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST;
     const outputUsage = GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC | GPU_BUFFER_USAGE.COPY_DST;
-    const inputBuffer = this.acquireBuffer({
+    const inputAcquire = this.acquirePooledBuffer({
       label: "ovasabi-runtime-webgpu-input",
       size: bufferSize,
       usage: inputUsage,
     });
-    const outputBuffer = this.acquireBuffer({
+    const inputBuffer = inputAcquire.buffer;
+    const outputAcquire = this.acquirePooledBuffer({
       label: "ovasabi-runtime-webgpu-output",
       size: bufferSize,
       usage: outputUsage,
     });
+    const outputBuffer = outputAcquire.buffer;
 
     const uploadStarted = nowMs();
     if (input) {
@@ -444,12 +701,13 @@ export class RuntimeWebGpuHost {
     pass.dispatchWorkgroups(layout.workgroupCount);
     pass.end();
     this.device.queue.submit([encoder.finish()]);
-    this.releaseBuffer(inputBuffer, bufferSize, inputUsage);
+    this.releaseBuffer(inputBuffer, inputAcquire.capacity, inputUsage);
     const dispatchMs = nowMs() - dispatchStarted;
 
     const outputResource = this.registerBufferResource(outputBuffer, {
       label: "ovasabi-runtime-webgpu-output",
       byteLength: layout.totalBytes,
+      capacityBytes: outputAcquire.capacity,
       usage: outputUsage,
       layout,
       descriptorIds: [...descriptorIds],
@@ -512,11 +770,12 @@ export class RuntimeWebGpuHost {
     validateGpuBufferSize(this.device, Math.max(4, layout.totalBytes));
 
     const outputUsage = GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC | GPU_BUFFER_USAGE.COPY_DST;
-    const outputBuffer = this.acquireBuffer({
+    const outputAcquire = this.acquirePooledBuffer({
       label: "ovasabi-runtime-webgpu-output",
       size: Math.max(4, layout.totalBytes),
       usage: outputUsage,
     });
+    const outputBuffer = outputAcquire.buffer;
     const pipelineStarted = nowMs();
     const pipeline = await this.pipelineFor(kernel);
     const pipelineMs = nowMs() - pipelineStarted;
@@ -542,6 +801,7 @@ export class RuntimeWebGpuHost {
     const outputResource = this.registerBufferResource(outputBuffer, {
       label: "ovasabi-runtime-webgpu-output",
       byteLength: layout.totalBytes,
+      capacityBytes: outputAcquire.capacity,
       usage: outputUsage,
       layout,
       descriptorIds: [...inputRecord.descriptorIds],
@@ -585,11 +845,12 @@ export class RuntimeWebGpuHost {
     validateGpuLayoutForDescriptors(descriptors, record.layout);
     const bufferSize = Math.max(4, record.byteLength);
     const readbackUsage = GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST;
-    const readbackBuffer = this.acquireBuffer({
+    const readbackAcquire = this.acquirePooledBuffer({
       label: "ovasabi-runtime-webgpu-readback",
       size: bufferSize,
       usage: readbackUsage,
     });
+    const readbackBuffer = readbackAcquire.buffer;
 
     const readbackStarted = nowMs();
     const encoder = this.device.createCommandEncoder({ label: "ovasabi-runtime-webgpu-materialize" });
@@ -602,7 +863,7 @@ export class RuntimeWebGpuHost {
     const writebackStarted = nowMs();
     writeGpuOutputToArenaUnchecked(arena, descriptors, record.layout, output);
     readbackBuffer.unmap();
-    this.releaseBuffer(readbackBuffer, bufferSize, readbackUsage);
+    this.releaseBuffer(readbackBuffer, readbackAcquire.capacity, readbackUsage);
     const writebackMs = nowMs() - writebackStarted;
     const totalMs = nowMs() - started;
     return {
@@ -621,14 +882,28 @@ export class RuntimeWebGpuHost {
     return { ...this.deviceLossStateValue };
   }
 
-  destroyResource(resourceId: number): boolean {
+  retainResource(resourceId: number): number {
+    const record = this.getBufferRecord(resourceId);
+    record.refCount += 1;
+    return record.refCount;
+  }
+
+  releaseResource(resourceId: number): boolean {
     const record = this.bufferResources.get(resourceId);
     if (!record) {
       return false;
     }
+    record.refCount -= 1;
+    if (record.refCount > 0) {
+      return false;
+    }
     this.bufferResources.delete(resourceId);
-    this.releaseBuffer(record.buffer, Math.max(4, record.byteLength), record.usage);
+    this.releaseBuffer(record.buffer, record.capacityBytes, record.usage);
     return true;
+  }
+
+  destroyResource(resourceId: number): boolean {
+    return this.releaseResource(resourceId);
   }
 
   private observeDeviceLoss(device: RuntimeGpuDevice): void {
@@ -680,7 +955,14 @@ export class RuntimeWebGpuHost {
       }
     }
     this.bufferPool.clear();
+    for (const entry of this.pendingRetiredBuffers) {
+      entry.buffer.destroy?.();
+      pooledBuffersDropped += 1;
+    }
+    this.pendingRetiredBuffers.length = 0;
+    this.descriptorsScratch.length = 0;
     this.pooledBufferCount = 0;
+    this.pooledBytesValue = 0;
 
     const pipelinesDropped = this.pipelineCache.size;
     this.pipelineCache.clear();
@@ -709,7 +991,7 @@ export class RuntimeWebGpuHost {
 
   private registerBufferResource(
     buffer: RuntimeGpuBuffer,
-    options: Omit<RuntimeWebGpuBufferRecord, "id" | "kind" | "buffer" | "fallback" | "layout"> & {
+    options: Omit<RuntimeWebGpuBufferRecord, "id" | "kind" | "buffer" | "fallback" | "layout" | "refCount"> & {
       layout: RuntimeGpuBatchLayout;
     }
   ): RuntimeWebGpuResourceDescriptor {
@@ -719,8 +1001,9 @@ export class RuntimeWebGpuHost {
       buffer,
       fallback: "materialize-readback",
       ...options,
-      descriptorIds: [...options.descriptorIds],
-      layout: cloneGpuLayout(options.layout),
+      refCount: 1,
+      descriptorIds: options.descriptorIds,
+      layout: options.layout,
     };
     this.nextResourceId += 1;
     this.bufferResources.set(record.id, record);
@@ -735,31 +1018,124 @@ export class RuntimeWebGpuHost {
     return record;
   }
 
-  private acquireBuffer(descriptor: { label: string; size: number; usage: number }): RuntimeGpuBuffer {
-    const size = Math.max(4, descriptor.size);
-    const key = gpuBufferPoolKey(size, descriptor.usage);
+  private readDescriptorsScratch(
+    arena: RuntimeSharedArena,
+    descriptorIds: readonly number[],
+  ): RuntimeArenaDescriptor[] {
+    const count = descriptorIds.length;
+    for (let i = 0; i < count; i += 1) {
+      let target = this.descriptorsScratch[i];
+      if (!target) {
+        target = {
+          id: 0,
+          state: 0,
+          offset: 0,
+          length: 0,
+          capacity: 0,
+          type: 0,
+          flags: 0,
+          producerEpoch: 0,
+          consumerEpoch: 0,
+        };
+      }
+      this.descriptorsScratch[i] = arena.readDescriptorInto(descriptorIds[i]!, target);
+    }
+    this.descriptorsScratch.length = count;
+    return this.descriptorsScratch;
+  }
+
+  private acquirePooledBuffer(descriptor: {
+    label: string;
+    size: number;
+    usage: number;
+  }): { buffer: RuntimeGpuBuffer; capacity: number } {
+    const capacity = gpuPoolBucketSize(descriptor.size, maxGpuBufferBytes(this.device));
+    const key = gpuBufferPoolKey(capacity, descriptor.usage);
     const buffers = this.bufferPool.get(key);
     const pooled = buffers?.pop();
     if (pooled) {
+      if (buffers && buffers.length === 0) {
+        this.bufferPool.delete(key);
+      }
       this.pooledBufferCount -= 1;
-      return pooled;
+      const actualCapacity = this.bufferCapacities.get(pooled) ?? capacity;
+      this.pooledBytesValue = Math.max(0, this.pooledBytesValue - actualCapacity);
+      this.poolHitsValue += 1;
+      return { buffer: pooled, capacity: actualCapacity };
     }
-    return this.device.createBuffer({ ...descriptor, size });
+    this.poolMissesValue += 1;
+    const buffer = this.device.createBuffer({ ...descriptor, size: capacity });
+    this.bufferCapacities.set(buffer, capacity);
+    return { buffer, capacity };
   }
 
   private releaseBuffer(buffer: RuntimeGpuBuffer, size: number, usage: number): void {
-    if (this.maxPooledBuffers <= 0 || this.pooledBufferCount >= this.maxPooledBuffers) {
+    const capacity = this.bufferCapacities.get(buffer) ?? Math.max(4, size);
+    if (
+      this.disposed ||
+      this.deviceLossStateValue.lost ||
+      this.maxPooledBuffers <= 0 ||
+      this.maxPooledBytes <= 0 ||
+      capacity > this.maxPooledBytes
+    ) {
       buffer.destroy?.();
       return;
     }
-    const key = gpuBufferPoolKey(Math.max(4, size), usage);
+    if (this.frameEpochActive && this.activeEpochValue > this.settledEpochValue) {
+      this.pendingRetiredBuffers.push({
+        buffer,
+        capacity,
+        usage,
+        epoch: this.activeEpochValue,
+      });
+      return;
+    }
+    this.returnToPool(buffer, capacity, usage);
+  }
+
+  private returnToPool(buffer: RuntimeGpuBuffer, capacity: number, usage: number): void {
+    if (this.maxPooledBuffers <= 0 || this.maxPooledBytes <= 0 || capacity > this.maxPooledBytes) {
+      buffer.destroy?.();
+      return;
+    }
+    while (
+      this.pooledBufferCount > 0 &&
+      (this.pooledBufferCount >= this.maxPooledBuffers || this.pooledBytesValue + capacity > this.maxPooledBytes)
+    ) {
+      if (!this.evictOnePooledBuffer()) {
+        break;
+      }
+    }
+    const key = gpuBufferPoolKey(capacity, usage);
     const buffers = this.bufferPool.get(key);
     if (buffers) {
+      this.bufferPool.delete(key);
       buffers.push(buffer);
+      this.bufferPool.set(key, buffers);
     } else {
       this.bufferPool.set(key, [buffer]);
     }
     this.pooledBufferCount += 1;
+    this.pooledBytesValue += capacity;
+  }
+
+  private evictOnePooledBuffer(): boolean {
+    for (const [key, buffers] of this.bufferPool.entries()) {
+      const evicted = buffers.shift();
+      if (buffers.length === 0) {
+        this.bufferPool.delete(key);
+      }
+      if (!evicted) {
+        continue;
+      }
+      const capacity = this.bufferCapacities.get(evicted) ?? parsePoolKeyBytes(key);
+      this.pooledBufferCount = Math.max(0, this.pooledBufferCount - 1);
+      this.pooledBytesValue = Math.max(0, this.pooledBytesValue - capacity);
+      this.poolEvictionsValue += 1;
+      evicted.destroy?.();
+      return true;
+    }
+    return false;
   }
 }
 
@@ -1003,6 +1379,56 @@ const normalizePooledBufferLimit = (value: number | undefined): number => {
     throw new Error("runtime WebGPU max pooled buffers must be a non-negative finite number");
   }
   return Math.floor(value);
+};
+
+const normalizePooledByteLimit = (value: number | undefined): number => {
+  if (value === undefined) {
+    return DEFAULT_MAX_POOLED_GPU_BYTES;
+  }
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error("runtime WebGPU max pooled bytes must be a non-negative finite number");
+  }
+  return Math.floor(value);
+};
+
+const normalizeFrameSlabCapacity = (value: number | undefined): number => {
+  const target = value ?? DEFAULT_FRAME_SLAB_BYTES;
+  if (!Number.isFinite(target) || target <= 0) {
+    throw new Error("runtime WebGPU frame slab capacityBytes must be a positive finite number");
+  }
+  return Math.floor(target);
+};
+
+const normalizeSlabAlignment = (value: number | undefined): number => {
+  const alignment = value ?? DEFAULT_FRAME_SLAB_ALIGNMENT;
+  if (!Number.isFinite(alignment) || alignment <= 0 || (alignment & (alignment - 1)) !== 0) {
+    throw new Error("runtime WebGPU frame slab alignment must be a positive power of two");
+  }
+  return alignment;
+};
+
+const alignUpBytes = (value: number, alignment: number): number => {
+  const remainder = value % alignment;
+  return remainder === 0 ? value : value + (alignment - remainder);
+};
+
+const gpuPoolBucketSize = (requestedSize: number, maxDeviceBytes?: number): number => {
+  const clamped = Math.max(4, Math.floor(requestedSize));
+  const pow2 = 2 ** Math.ceil(Math.log2(clamped));
+  const candidate = Number.isFinite(pow2) && pow2 >= clamped ? pow2 : clamped;
+  if (maxDeviceBytes !== undefined && candidate > maxDeviceBytes) {
+    return clamped;
+  }
+  return candidate;
+};
+
+const parsePoolKeyBytes = (key: string): number => {
+  const sep = key.indexOf(":");
+  if (sep <= 0) {
+    return 0;
+  }
+  const parsed = Number(key.slice(0, sep));
+  return Number.isFinite(parsed) ? parsed : 0;
 };
 
 const gpuBufferPoolKey = (size: number, usage: number): string => `${size}:${usage}`;

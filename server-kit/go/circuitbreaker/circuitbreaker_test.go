@@ -548,3 +548,108 @@ func TestCircuitBreakerCountersRaceFree(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+var errFlap = errors.New("flap")
+
+// flapCycle drives closed -> open -> half-open -> closed once.
+func flapCycle(cb *CircuitBreaker, clock *mockClock) {
+	_, _ = cb.Execute(context.Background(), func() (any, error) { return nil, errFlap })
+	clock.Advance(time.Second)
+	_, _ = cb.Execute(context.Background(), func() (any, error) { return nil, nil })
+}
+
+func newFlapBreaker(clock *mockClock, onChange func(string, State, State)) *CircuitBreaker {
+	return New("flap", Config{
+		FailureThreshold: 1, SuccessThreshold: 1, Timeout: time.Second,
+		Clock: clock, OnStateChange: onChange,
+	})
+}
+
+func BenchmarkCircuitBreaker_FlapWithStateCallback(b *testing.B) {
+	clock := &mockClock{now: time.Unix(0, 0)}
+	cb := newFlapBreaker(clock, func(string, State, State) {})
+	b.ReportAllocs()
+	for b.Loop() {
+		flapCycle(cb, clock)
+	}
+}
+
+// Regression guard: observers receive transitions as a valid chain. Each
+// from equals the previous to. The old goroutine per transition broke this.
+func TestOnStateChangeArrivesInOrder(t *testing.T) {
+	clock := &mockClock{now: time.Unix(0, 0)}
+	var got []transition
+	cb := newFlapBreaker(clock, func(_ string, from, to State) { got = append(got, transition{from, to}) })
+	for range 200 {
+		flapCycle(cb, clock)
+	}
+	if len(got) != 600 {
+		t.Fatalf("transitions delivered = %d, want 600 synchronously", len(got))
+	}
+	prev := StateClosed
+	for i, tr := range got {
+		if tr.from != prev {
+			t.Fatalf("transition %d = %v->%v, previous ended at %v", i, tr.from, tr.to, prev)
+		}
+		prev = tr.to
+	}
+	if prev != cb.State() {
+		t.Fatalf("observer ends at %v, breaker is %v", prev, cb.State())
+	}
+}
+
+// Concurrent callers still deliver one valid chain.
+func TestOnStateChangeOrderUnderConcurrency(t *testing.T) {
+	clock := &mockClock{now: time.Unix(0, 0)}
+	var (
+		mu  sync.Mutex
+		got []transition
+	)
+	cb := newFlapBreaker(clock, func(_ string, from, to State) {
+		mu.Lock()
+		got = append(got, transition{from, to})
+		mu.Unlock()
+	})
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 200 {
+				flapCycle(cb, clock)
+			}
+		})
+	}
+	wg.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	prev := StateClosed
+	for i, tr := range got {
+		if tr.from != prev {
+			t.Fatalf("transition %d = %v->%v, previous ended at %v", i, tr.from, tr.to, prev)
+		}
+		prev = tr.to
+	}
+	if prev != cb.State() {
+		t.Fatalf("observer ends at %v, breaker is %v", prev, cb.State())
+	}
+}
+
+// A callback that calls the breaker again must not deadlock, and the
+// transition it causes must arrive after the current one.
+func TestOnStateChangeReentrantCallback(t *testing.T) {
+	clock := &mockClock{now: time.Unix(0, 0)}
+	var (
+		cb  *CircuitBreaker
+		got []transition
+	)
+	cb = newFlapBreaker(clock, func(_ string, from, to State) {
+		got = append(got, transition{from, to})
+		if to == StateOpen && len(got) == 1 {
+			cb.Reset()
+		}
+	})
+	_, _ = cb.Execute(context.Background(), func() (any, error) { return nil, errFlap })
+	want := []transition{{StateClosed, StateOpen}, {StateOpen, StateClosed}}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("transitions = %v, want %v", got, want)
+	}
+}

@@ -196,7 +196,7 @@ func paintStreets(canvas *image.RGBA, view viewport, theme Theme) {
 	}
 	gx0, gy0 := toGround(0, 0)
 	paintBlocks(canvas, view, step, gx0, gy0, theme)
-	for pass := 0; pass < 2; pass++ {
+	for pass := range 2 {
 		startX := math.Floor(gx0/step) * step
 		for i := 0; ; i++ {
 			gx := startX + float64(i)*step
@@ -342,7 +342,7 @@ func DecodePolyline(encoded string) []Point {
 	lat, lng := 0, 0
 	for i := 0; i < len(encoded) && len(points) < maxRoute; {
 		var deltas [2]int
-		for k := 0; k < 2; k++ {
+		for k := range 2 {
 			shift, result := 0, 0
 			for {
 				if i >= len(encoded) || shift > 30 {

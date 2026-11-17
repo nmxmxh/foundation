@@ -78,11 +78,11 @@ describe("createPulseManager", () => {
     const ints = new Int32Array(buffer);
     manager.start(buffer);
     const seen: number[] = [];
-    const first = (value: number, index: number) => {
+    const first = (_value: number, index: number) => {
       seen.push(index);
       manager.unwatchEpoch(index, first);
     };
-    const second = (value: number, index: number) => {
+    const second = (_value: number, index: number) => {
       seen.push(index);
     };
     manager.watchEpochs([1], first);

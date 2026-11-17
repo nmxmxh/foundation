@@ -193,6 +193,31 @@ func TestGetColumnarBatch_WithArena(t *testing.T) {
 	if batch.Columns[0].Data.StringValues()[0] != "tick_2" {
 		t.Fatalf("unexpected order: %+v", batch.Columns[0].Data.StringValues())
 	}
+	if arena.Allocated() == 0 {
+		t.Fatalf("expected arena to back pointer-free column vectors")
+	}
+
+	// Poison arena after reset and confirm zeroing prevents stale data on missing fields.
+	arena.Reset()
+	poison, err := arena.Alloc(2048)
+	if err != nil {
+		t.Fatalf("poison alloc failed: %v", err)
+	}
+	for i := range poison {
+		poison[i] = 0xAA
+	}
+	arena.Reset()
+
+	missingBatch, err := store.GetColumnarBatch(arenaCtx, "ticks", query, []string{"record_id", "absent", "bucket", "price"}, Fence{})
+	if err != nil {
+		t.Fatalf("GetColumnarBatch after reset failed: %v", err)
+	}
+	if missingBatch.Columns[1].Data.NullCount() != 2 {
+		t.Fatalf("expected 2 nulls on missing column after arena reset, got %d", missingBatch.Columns[1].Data.NullCount())
+	}
+	if got := missingBatch.Columns[2].Data.Int64Values()[0]; got != 10 {
+		t.Fatalf("expected bucket 10 after arena reset, got %d", got)
+	}
 }
 
 func BenchmarkHermesGetColumnarBatch(b *testing.B) {

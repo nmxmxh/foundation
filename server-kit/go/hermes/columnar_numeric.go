@@ -3,11 +3,13 @@ package hermes
 import (
 	"fmt"
 	"strconv"
+
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/scratch"
 )
 
 // Build each validity word locally. Store one word after processing its bounded row group.
-func buildIntDataFieldVector(field, want string, entries []*recordEntry, rows int) (Vector, error) {
-	vector := newInt64Vector(rows)
+func buildIntDataFieldVectorWithArena(field, want string, entries []*recordEntry, rows int, arena *scratch.Arena) (Vector, error) {
+	vector := newInt64VectorWithArena(rows, arena)
 	for base := 0; base < len(entries); base += 64 {
 		var valid uint64
 		for row := base; row < min(base+64, len(entries)); row++ {
@@ -37,8 +39,8 @@ func buildIntDataFieldVector(field, want string, entries []*recordEntry, rows in
 }
 
 // Preserve float parsing and null behavior while storing each validity word once.
-func buildFloatDataFieldVector(field, want string, entries []*recordEntry, rows int) (Vector, error) {
-	vector := newFloat64Vector(rows)
+func buildFloatDataFieldVectorWithArena(field, want string, entries []*recordEntry, rows int, arena *scratch.Arena) (Vector, error) {
+	vector := newFloat64VectorWithArena(rows, arena)
 	for base := 0; base < len(entries); base += 64 {
 		var valid uint64
 		for row := base; row < min(base+64, len(entries)); row++ {

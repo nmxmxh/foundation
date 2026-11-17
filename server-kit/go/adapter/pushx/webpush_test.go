@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -196,5 +197,27 @@ func TestRejectOversizedKeys(t *testing.T) {
 	d.PublicKey = strings.Repeat("A", 129)
 	if ValidateWebPushDestination(d) == nil {
 		t.Fatal("oversized public key accepted")
+	}
+}
+
+func TestWebPushCarriesTTLUrgencyAndTopic(t *testing.T) {
+	w, err := NewWebPush(keys(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var headers http.Header
+	w.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		headers = r.Header.Clone()
+		return &http.Response{StatusCode: 201, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
+	})
+	d := item()
+	d.Destination = destination(t)
+	if got := w.Send(context.Background(), d); got.Outcome != Accepted || headers.Get("TTL") != "3600" || headers.Get("Urgency") != "normal" || headers.Get("Topic") != "" {
+		t.Fatalf("defaults: %v TTL=%q Urgency=%q", got.Outcome, headers.Get("TTL"), headers.Get("Urgency"))
+	}
+	d.Deadline, d.Urgency, d.Topic = time.Now().Add(20*time.Second), UrgencyHigh, "offer-123"
+	w.Send(context.Background(), d)
+	if ttl, _ := strconv.Atoi(headers.Get("TTL")); ttl < 19 || ttl > 20 || headers.Get("Urgency") != "high" || headers.Get("Topic") != "offer-123" {
+		t.Fatalf("ride offer headers TTL=%q Urgency=%q Topic=%q", headers.Get("TTL"), headers.Get("Urgency"), headers.Get("Topic"))
 	}
 }

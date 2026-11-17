@@ -59,6 +59,15 @@ type Budget struct {
 // NewBudget constructs a retry budget with the given retry-to-request ratio
 // (for example, 0.1 for at most 10% retry overhead) and minimum retries per second floor.
 func NewBudget(ratio float64, minRetriesPerSec float64, capacity float64) *Budget {
+	return NewBudgetWithClock(ratio, minRetriesPerSec, capacity, nil)
+}
+
+// NewBudgetWithClock is NewBudget with an injected clock for the refill.
+// A nil now uses wall time. Use a virtual clock for replayable simulation.
+func NewBudgetWithClock(ratio, minRetriesPerSec, capacity float64, now func() time.Time) *Budget {
+	if now == nil {
+		now = time.Now
+	}
 	if ratio <= 0 {
 		ratio = 0.1
 	}
@@ -73,8 +82,8 @@ func NewBudget(ratio float64, minRetriesPerSec float64, capacity float64) *Budge
 		minPerS:  minRetriesPerSec,
 		capacity: capacity,
 		tokens:   capacity,
-		lastTime: time.Now(),
-		nowFn:    time.Now,
+		lastTime: now(),
+		nowFn:    now,
 	}
 }
 
@@ -160,6 +169,11 @@ type Config struct {
 
 	// Budget bounds aggregate retry amplification across requests sharing this policy.
 	Budget *Budget
+
+	// Rand, when set, supplies jitter samples in [0, 1). Use a seeded source for
+	// replayable simulation. It must be safe for concurrent use when the policy
+	// is shared. Nil uses the lock-free runtime source.
+	Rand func() float64
 }
 
 // DefaultConfig returns a configuration with sensible defaults.
@@ -220,6 +234,15 @@ func NewPolicy(cfg Config) *Policy {
 	}
 }
 
+// Delay returns the backoff before the given retry attempt (1-based).
+// A simulation uses it to schedule a retry without a real timer.
+func (p *Policy) Delay(attempt int) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	return p.calculateDelay(attempt)
+}
+
 // calculateDelay calculates the delay for a given attempt using lock-free math/rand/v2.
 func (p *Policy) calculateDelay(attempt int) time.Duration {
 	delay := float64(p.config.InitialDelay) * math.Pow(p.config.Multiplier, float64(attempt-1))
@@ -229,8 +252,13 @@ func (p *Policy) calculateDelay(attempt int) time.Duration {
 	}
 
 	if p.config.Jitter > 0 {
-		// #nosec G404 -- retry jitter spreads load and is not a cryptographic secret.
-		u := rand.Float64()
+		var u float64
+		if src := p.config.Rand; src != nil {
+			u = src()
+		} else {
+			// #nosec G404 -- retry jitter spreads load and is not a cryptographic secret.
+			u = rand.Float64()
+		}
 		switch p.config.JitterMode {
 		case JitterFull:
 			delay = u * delay

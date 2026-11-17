@@ -16,6 +16,7 @@ database	vendored
 degradation	vendored	
 discovergw	vendored	
 domainerr	vendored	
+dst	vendored	Deterministic simulation harness: virtual clock, seeded faults, replayable seeds
 errors	vendored	
 eventlog	vendored	
 events	vendored	

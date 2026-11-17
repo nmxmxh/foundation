@@ -902,6 +902,21 @@ export class RuntimeSharedArena {
     };
   }
 
+  readDescriptorInto(id: number, target: RuntimeArenaDescriptor): RuntimeArenaDescriptor {
+    this.assertDescriptorId(id);
+    const offset = descriptorOffset(id);
+    target.id = id;
+    target.state = this.view.getUint32(offset, true) as RuntimeDescriptorState;
+    target.offset = this.view.getUint32(offset + 4, true);
+    target.length = this.view.getUint32(offset + 8, true);
+    target.capacity = this.view.getUint32(offset + 12, true);
+    target.type = this.view.getUint32(offset + 16, true) as RuntimeDescriptorType;
+    target.flags = this.view.getUint32(offset + 20, true);
+    target.producerEpoch = this.view.getUint32(offset + 24, true);
+    target.consumerEpoch = this.view.getUint32(offset + 28, true);
+    return target;
+  }
+
   /**
    * Take exclusive ownership of one descriptor slot in the shared table.
    *

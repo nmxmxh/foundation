@@ -3,7 +3,7 @@ package connector
 import (
 	"context"
 	"errors"
-	"math/rand"
+	"math/rand/v2"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -45,6 +45,10 @@ type Config struct {
 	OnStatus func(Status)
 	// Clock, when nil, uses wall time. Present for deterministic tests.
 	Clock func() time.Time
+	// Seed, when non-zero, seeds the retry jitter generator. Use it for replayable
+	// simulation. Zero draws a random seed. The seed never comes from Clock,
+	// because connectors that share a frozen clock would then share jitter.
+	Seed uint64
 }
 
 // TransportConfig binds a registered transport to an endpoint and options.
@@ -129,8 +133,7 @@ func New(cfg Config) (*Connector, error) {
 		metrics: reg,
 		now:     now,
 		lanes:   lanes,
-		// #nosec G404 -- connector retry jitter is load spreading, not a security token or randomness boundary.
-		rng: rand.New(rand.NewSource(now().UnixNano())),
+		rng:     newJitterRand(cfg.Seed),
 	}
 	c.storeStatus(Status{
 		Name:          cfg.Name,
@@ -202,7 +205,7 @@ func (c *Connector) Call(ctx context.Context, req Request) (Response, error) {
 	)
 	for attempt := 0; attempt < c.retry.MaxAttempts; attempt++ {
 		if attempt > 0 {
-			d := c.retry.backoff(attempt, c.lockedRng())
+			d := c.nextBackoff(attempt)
 			select {
 			case <-ctx.Done():
 				return Response{}, ctx.Err()
@@ -327,7 +330,7 @@ func (ms *ManagedStream) Recv() (StreamMessage, error) {
 		}
 		ms.reconns++
 		_ = ms.inner.Close()
-		delay := ms.c.retry.backoff(ms.reconns, ms.c.lockedRng())
+		delay := ms.c.nextBackoff(ms.reconns)
 		select {
 		case <-ms.ctx.Done():
 			return StreamMessage{}, ms.ctx.Err()
@@ -364,15 +367,25 @@ func (c *Connector) setWatermark(wm string) {
 	c.mu.Unlock()
 }
 
-func (c *Connector) lockedRng() *rand.Rand {
-	// rand.Rand is not concurrency-safe; callers serialize via this accessor's
-	// returned generator only under rngMu in helpers. We snapshot a seed-based
-	// child to avoid holding the lock across sleeps.
+// nextBackoff returns the jittered delay before the given retry attempt.
+// The generator is shared, so the draw holds rngMu. The draw does not allocate.
+func (c *Connector) nextBackoff(attempt int) time.Duration {
 	c.rngMu.Lock()
-	// #nosec G404 -- connector retry jitter is load spreading, not a security token or randomness boundary.
-	child := rand.New(rand.NewSource(c.rng.Int63()))
+	d := c.retry.backoff(attempt, c.rng)
 	c.rngMu.Unlock()
-	return child
+	return d
+}
+
+// newJitterRand returns a PCG generator for retry jitter.
+// A zero seed draws from the runtime source, never from the clock.
+func newJitterRand(seed uint64) *rand.Rand {
+	hi := seed
+	if hi == 0 {
+		// #nosec G404 -- retry jitter spreads load. It is not a security token.
+		hi = rand.Uint64()
+	}
+	// #nosec G404 -- retry jitter spreads load. It is not a security token.
+	return rand.New(rand.NewPCG(hi, hi^0x9e3779b97f4a7c15))
 }
 
 func (c *Connector) recordCall(transport, op string, latency time.Duration, err error) {

@@ -33,6 +33,11 @@ var fakeRegistry sync.Map // endpoint -> *fakeDriver
 
 func registerFake(t *testing.T, transport, endpoint string, fd *fakeDriver) {
 	t.Helper()
+	registerFakeB(t, transport, endpoint, fd)
+}
+
+func registerFakeB(t testing.TB, transport, endpoint string, fd *fakeDriver) {
+	t.Helper()
 	fd.transport = transport
 	fd.endpoint = endpoint
 	fakeRegistry.Store(endpoint, fd)
