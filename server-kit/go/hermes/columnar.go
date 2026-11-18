@@ -331,7 +331,18 @@ func (v *DomainRecordVector) RecordValues() []database.DomainRecord { return v.v
 // GetColumnarBatch — public entry point
 // ---------------------------------------------------------------------------
 
+// GetColumnarBatch returns a batch on the heap. The caller can keep it and can
+// share it between goroutines. It never uses an arena from ctx.
 func (s *Store) GetColumnarBatch(ctx context.Context, projection string, query Query, fields []string, fence Fence) (*RecordBatch, error) {
+	return s.GetColumnarBatchInArena(ctx, nil, projection, query, fields, fence)
+}
+
+// GetColumnarBatchInArena builds pointer-free column storage in arena. A nil
+// arena uses the heap.
+//
+// WARNING: the batch is valid only until arena is reset. Only one goroutine can
+// use arena at a time. Do not keep the batch, cache it, or share it.
+func (s *Store) GetColumnarBatchInArena(ctx context.Context, arena *scratch.Arena, projection string, query Query, fields []string, fence Fence) (*RecordBatch, error) {
 	if err := ctxErr(ctx); err != nil {
 		return nil, err
 	}
@@ -339,7 +350,7 @@ func (s *Store) GetColumnarBatch(ctx context.Context, projection string, query Q
 	if err != nil {
 		return nil, err
 	}
-	return part.getColumnarBatch(ctx, query, fields, fence)
+	return part.getColumnarBatchInArena(ctx, arena, query, fields, fence)
 }
 
 // GetColumnarTable retrieves an indexed ColumnarTable from the sealed partition or materializes one.
@@ -571,6 +582,10 @@ func (p *partition) collectRecordEntries(ctx context.Context, registry *partitio
 // ---------------------------------------------------------------------------
 
 func (p *partition) getColumnarBatch(ctx context.Context, query Query, fields []string, fence Fence) (*RecordBatch, error) {
+	return p.getColumnarBatchInArena(ctx, nil, query, fields, fence)
+}
+
+func (p *partition) getColumnarBatchInArena(ctx context.Context, arena *scratch.Arena, query Query, fields []string, fence Fence) (*RecordBatch, error) {
 	if err := p.waitForStable(ctx); err != nil {
 		return nil, err
 	}
@@ -587,14 +602,14 @@ func (p *partition) getColumnarBatch(ctx context.Context, query Query, fields []
 		return nil, err
 	}
 	entries = sortAndLimitEntries(entries, query)
-	return buildRecordBatchWithArena(fields, entries, scratch.FromContext(ctx))
+	return buildRecordBatchWithArena(fields, entries, arena)
 }
 
 // getColumnarBatchWhere is the predicate-pushdown twin of getColumnarBatch:
 // candidates are collected without the query limit, filtered before sorting,
 // then sorted, limited, and materialized — so unselected rows never pay sort
 // comparisons or vector construction, and the limit applies to filtered rows.
-func (p *partition) getColumnarBatchWhere(ctx context.Context, query Query, fields []string, predicates []ColumnPredicate, fence Fence) (*RecordBatch, error) {
+func (p *partition) getColumnarBatchWhere(ctx context.Context, arena *scratch.Arena, query Query, fields []string, predicates []ColumnPredicate, fence Fence) (*RecordBatch, error) {
 	if err := p.waitForStable(ctx); err != nil {
 		return nil, err
 	}
@@ -623,7 +638,7 @@ func (p *partition) getColumnarBatchWhere(ctx context.Context, query Query, fiel
 	}
 	entries = filterEntriesInPlace(entries, predicates)
 	entries = sortAndLimitEntries(entries, query)
-	return buildRecordBatchWithArena(fields, entries, scratch.FromContext(ctx))
+	return buildRecordBatchWithArena(fields, entries, arena)
 }
 
 func (p *partition) collectRangeEntries(

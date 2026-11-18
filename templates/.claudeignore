@@ -1,0 +1,4 @@
+# Foundation read-only vendored internals are hidden from routine agent search.
+# Use docs/foundation/api_surface_index.md, docs/foundation/recipes/, and
+# api/protos/foundation/ instead.
+/foundation/

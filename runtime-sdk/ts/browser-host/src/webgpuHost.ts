@@ -688,8 +688,10 @@ export class RuntimeWebGpuHost {
       label: "ovasabi-runtime-webgpu-bind-group",
       layout: pipeline.getBindGroupLayout(0),
       entries: [
-        { binding: 0, resource: { buffer: inputBuffer } },
-        { binding: 1, resource: { buffer: outputBuffer } },
+        // WARNING: pooled buffers can be larger than this batch. Bind the exact
+        // size, so a shader cannot read data from an earlier dispatch.
+        { binding: 0, resource: { buffer: inputBuffer, offset: 0, size: bufferSize } },
+        { binding: 1, resource: { buffer: outputBuffer, offset: 0, size: bufferSize } },
       ],
     });
 
@@ -783,8 +785,9 @@ export class RuntimeWebGpuHost {
       label: "ovasabi-runtime-webgpu-resident-bind-group",
       layout: pipeline.getBindGroupLayout(0),
       entries: [
-        { binding: 0, resource: { buffer: inputRecord.buffer } },
-        { binding: 1, resource: { buffer: outputBuffer } },
+        // WARNING: pooled buffers can be larger than this batch. Bind the exact size.
+        { binding: 0, resource: { buffer: inputRecord.buffer, offset: 0, size: Math.max(4, inputRecord.byteLength) } },
+        { binding: 1, resource: { buffer: outputBuffer, offset: 0, size: Math.max(4, layout.totalBytes) } },
       ],
     });
 

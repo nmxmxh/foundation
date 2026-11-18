@@ -29,12 +29,14 @@ translate those into contracts and surface only consequential choices.
 
 ### Developer Path — What You Need to Know
 
-Read in order:
+For routine product work in a generated app, start with:
 
-1. [`foundation_quick_start.md`](foundation_quick_start.md) — 15-minute baseline
-2. [`foundation_tour.md`](foundation_tour.md) — one complete flow
-3. [`foundation_architecture_contract.md`](foundation_architecture_contract.md) — platform/project ownership
-4. [`foundation_nervous_system.md`](foundation_nervous_system.md) — canonical lifecycle and invariants
+1. [`recipes/README.md`](recipes/README.md) — production feature recipes and cross-app decision timelines
+2. [`api_surface_index.md`](api_surface_index.md) — compact Go, TypeScript, and protobuf import index
+3. [`foundation_quick_start.md`](foundation_quick_start.md) — 15-minute baseline
+4. [`foundation_tour.md`](foundation_tour.md) — one complete flow
+5. [`foundation_architecture_contract.md`](foundation_architecture_contract.md) — platform/project ownership
+6. [`foundation_nervous_system.md`](foundation_nervous_system.md) — canonical lifecycle and invariants
 
 For how state flows across the whole stack (commands, events, projections,
 stores), read [`state_event_model.md`](state_event_model.md) — it is the map
@@ -76,6 +78,20 @@ Read in order:
 6. [`practice_controls.md`](practice_controls.md) — control matrix, enforcement gates
 7. [`ai_threat_model.md`](ai_threat_model.md) — threat classes, validation requirements
 8. `../agent_memory/CONDUCTOR.md` — autonomous build loop, memory patterns (in-house; not yet shipped)
+
+---
+
+## Product Recipes And Public API Index
+
+| Document | Audience | Purpose |
+| --- | --- | --- |
+| [`api_surface_index.md`](api_surface_index.md) | Product developers and agents | Compact Go, TypeScript, and protobuf import index without searching `foundation/` |
+| [`recipes/README.md`](recipes/README.md) | Product developers and agents | Recipe selector and cross-app decision timelines (ChooseChow, Trotters, Ovasabi, Pronto) |
+| [`recipes/domain_feature.md`](recipes/domain_feature.md) | Product developers and agents | Standard Tier 2 CRUD/command feature from proto to React view |
+| [`recipes/hermes_projection.md`](recipes/hermes_projection.md) | Product developers and architects | Live Hermes projections, per-record audience policies, and field allowlists |
+| [`recipes/workers_and_money.md`](recipes/workers_and_money.md) | Product developers and architects | River workers, in-memory scheduling clocks, and Tier 1 money/payout boundaries |
+| [`recipes/shared_module_and_cache.md`](recipes/shared_module_and_cache.md) | Product developers and architects | Shared cross-app domain packs and budgeted Redis read buffers |
+| [`recipes/compute_and_realtime_escalation.md`](recipes/compute_and_realtime_escalation.md) | Architects and performance engineers | Opt-in Tier 1 escalation to Rust/FFI/SIMD, GPU, and Plane 2 binary realtime streams |
 
 ---
 

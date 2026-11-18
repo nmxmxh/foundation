@@ -2,6 +2,7 @@ package scratch
 
 import (
 	"errors"
+	"math"
 	"testing"
 )
 
@@ -176,5 +177,32 @@ func TestTieredRegionHierarchyAndWithChild(t *testing.T) {
 	nilReg.Reset()
 	if stats := nilReg.Stats(); stats.SlabCount != 0 {
 		t.Fatalf("expected zero stats on nil region, got %+v", stats)
+	}
+}
+
+func TestTieredRegionRejectsOverflowingAlloc(t *testing.T) {
+	region, err := NewTieredRegion("overflow", 1024, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := region.Alloc(math.MaxInt); !errors.Is(err, ErrArenaFull) {
+		t.Fatalf("err = %v, want ErrArenaFull", err)
+	}
+}
+
+func TestTieredRegionResetOnEmptyChildAndNilRelease(t *testing.T) {
+	region, err := NewTieredRegion("root", 1024, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := region.Child("empty")
+	child.Reset() // a child has no slab until its first allocation
+	if got := child.Stats().SlabCount; got != 0 {
+		t.Fatalf("slabs = %d", got)
+	}
+	var missing *TieredRegion
+	missing.releaseAllSlabs()
+	if got := region.Stats().TreeBytes; got != 1024 {
+		t.Fatalf("tree bytes = %d", got)
 	}
 }

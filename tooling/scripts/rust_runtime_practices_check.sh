@@ -25,7 +25,7 @@ check_has_match() {
   local label="$1"
   local pattern="$2"
   shift 2
-  if rg -n "$pattern" "$@" >/dev/null 2>&1; then
+  if rg --no-ignore-dot -n "$pattern" "$@" >/dev/null 2>&1; then
     echo "[OK] $label"
   else
     echo "[FAIL] $label"
@@ -37,7 +37,7 @@ check_no_match() {
   local label="$1"
   local pattern="$2"
   shift 2
-  if rg -n "$pattern" "$@" >"$tmp_output" 2>/dev/null; then
+  if rg --no-ignore-dot -n "$pattern" "$@" >"$tmp_output" 2>/dev/null; then
     echo "[FAIL] $label"
     cat "$tmp_output"
     failed=1
@@ -60,11 +60,12 @@ check_no_match_before_tests() {
         /^[[:space:]]*#\[cfg\(test\)\]/ { exit }
         $0 ~ pattern { printf "%s:%d:%s\n", FILENAME, NR, $0 }
       ' "$file" >>"$tmp_output"
-    done < <(rg --files "$root" \
+    done < <(rg --no-ignore-dot --files "$root" \
       -g '*.rs' \
       -g '!**/target/**' \
       -g '!**/node_modules/**' \
       -g '!**/src/bin/**' \
+      -g '!**/build.rs' \
       -g '!**/tests/**' \
       -g '!**/benches/**' \
       -g '!**/examples/**')

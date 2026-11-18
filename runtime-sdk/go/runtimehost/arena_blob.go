@@ -18,8 +18,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"sync"
-	"sync/atomic"
 )
 
 const (
@@ -46,12 +44,13 @@ func packArenaBlobRequest(inputID, outputID uint32) []byte {
 // An arena is a bump allocator reset at the start of every exchange, so two
 // callers staging into the same one would interleave allocations; and it is
 // per worker, so the exchange must run on the worker whose arena was staged. A
-// lease locks exactly one worker and leaves the others free.
+// lease holds exactly one worker and leaves the others free.
 type ArenaLease struct {
-	pool  *ProcessPool
-	index int
-	arena *Arena
-	mu    *sync.Mutex
+	owner     *ArenaPool
+	index     int
+	arena     *Arena
+	abandoned bool
+	released  bool
 }
 
 // Arena is the leased worker's arena. Stage into it before calling Execute.
@@ -59,23 +58,38 @@ func (l *ArenaLease) Arena() *Arena { return l.arena }
 
 // Execute runs the request on the leased worker, never on any other.
 func (l *ArenaLease) Execute(ctx context.Context, req ProcessRequest) (ProcessResponse, error) {
-	return l.pool.ExecuteOnWorker(ctx, l.index, req)
+	resp, err := l.owner.pool.ExecuteOnWorker(ctx, l.index, req)
+	if errors.Is(err, ErrExchangeAbandoned) {
+		l.abandoned = true
+	}
+	return resp, err
 }
 
 // Release returns the worker to the pool. Safe to call more than once.
+//
+// WARNING: an abandoned exchange can still write the arena. The worker returns
+// to the pool only after that exchange ends, so the next lease cannot reuse
+// memory the kernel still owns. The exchange deadline bounds the wait.
 func (l *ArenaLease) Release() {
-	if l == nil || l.mu == nil {
+	if l == nil || l.released {
 		return
 	}
-	l.mu.Unlock()
-	l.mu = nil
+	l.released = true
+	if l.abandoned {
+		if settled := l.owner.pool.allWorkers[l.index].settling.Load(); settled != nil {
+			go l.owner.releaseAfter(*settled, l.index)
+			return
+		}
+	}
+	l.owner.free <- l.index
 }
 
-// ArenaPool leases arena-backed workers round-robin.
+// ArenaPool leases arena-backed workers. Free workers wait in a queue, so a
+// caller never waits on a busy worker while another is idle, and the rotation
+// keeps every worker's arena pages warm.
 type ArenaPool struct {
 	pool *ProcessPool
-	mus  []sync.Mutex
-	next atomic.Uint64
+	free chan int
 }
 
 // NewArenaPool wraps a started pool whose workers have arenas
@@ -85,23 +99,46 @@ func NewArenaPool(pool *ProcessPool, workers int) *ArenaPool {
 	if pool == nil || workers <= 0 {
 		return nil
 	}
-	return &ArenaPool{pool: pool, mus: make([]sync.Mutex, workers)}
+	free := make(chan int, workers)
+	for index := range workers {
+		free <- index
+	}
+	return &ArenaPool{pool: pool, free: free}
 }
 
-// Acquire leases a worker, blocking until it is free. Round-robin keeps every
-// worker's arena pages warm instead of concentrating on whichever finished first.
+func (p *ArenaPool) releaseAfter(settled <-chan struct{}, index int) {
+	<-settled
+	p.free <- index
+}
+
+// Acquire leases a worker, blocking until one is free.
 func (p *ArenaPool) Acquire() (*ArenaLease, error) {
+	return p.AcquireContext(context.Background())
+}
+
+// AcquireContext leases a worker, or returns the context's error when the
+// context ends first.
+func (p *ArenaPool) AcquireContext(ctx context.Context) (*ArenaLease, error) {
 	if p == nil {
 		return nil, ErrArenaPoolAbsent
 	}
-	index := int(p.next.Add(1)-1) % len(p.mus)
-	p.mus[index].Lock()
-	arena := p.pool.WorkerArena(index)
-	if arena == nil {
-		p.mus[index].Unlock()
-		return nil, fmt.Errorf("runtimehost: worker %d has no arena", index)
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	return &ArenaLease{pool: p.pool, index: index, arena: arena, mu: &p.mus[index]}, nil
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	select {
+	case index := <-p.free:
+		arena := p.pool.WorkerArena(index)
+		if arena == nil {
+			p.free <- index
+			return nil, fmt.Errorf("runtimehost: worker %d has no arena", index)
+		}
+		return &ArenaLease{owner: p, index: index, arena: arena}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // ExecuteBlob runs a unit wrapped in ArenaBlobUnit over input, through the arena.
@@ -121,7 +158,7 @@ func (p *ArenaPool) ExecuteBlob(ctx context.Context, unitID string, input []byte
 	if outputBytes == 0 {
 		return nil, errors.New("runtimehost: arena blob output size must be positive")
 	}
-	lease, err := p.Acquire()
+	lease, err := p.AcquireContext(ctx)
 	if err != nil {
 		return nil, err
 	}

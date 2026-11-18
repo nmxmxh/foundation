@@ -624,4 +624,31 @@ describe("releasing what the host holds", () => {
     (host as unknown as Record<symbol, () => void>)[disposeKey]!();
     expect(host.isDisposed).toBe(true);
   });
+
+  it("binds the exact batch size on a larger pooled buffer", async () => {
+    const device = createFakeGpuDevice() as any;
+    const bindGroups: any[] = [];
+    device.createBindGroup = (descriptor: any) => (bindGroups.push(descriptor), descriptor);
+    const host = await RuntimeWebGpuHost.create({ device });
+    const arena = RuntimeSharedArena.create({ arenaBytes: 1024 * 1024 });
+    const kernel = { shader: PASSTHROUGH_U32_SHADER, dataPolicy: "gpu-resident" as const };
+    const dispatch = (bytes: number, fill: number) => {
+      const descriptor = arena.allocate(bytes);
+      arena.writeSlabReady(descriptor.id, new Uint8Array(bytes).fill(fill));
+      return host.dispatchArenaBatch(arena, [descriptor.id], kernel);
+    };
+
+    await dispatch(1000, 0xaa);
+    const second = await dispatch(600, 0x11);
+    const resident = await host.dispatchResidentBatch(second.resources.output!.id, kernel);
+
+    expect(second.layout.totalBytes).toBe(768);
+    for (const group of bindGroups.slice(1)) {
+      for (const entry of group.entries) {
+        expect(entry.resource.buffer.data.byteLength).toBe(1024);
+        expect(entry.resource.offset).toBe(0);
+        expect(entry.resource.size).toBe(resident.layout.totalBytes);
+      }
+    }
+  });
 });

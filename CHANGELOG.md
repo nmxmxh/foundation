@@ -6,6 +6,7 @@ All notable changes to Foundation will be documented in this file.
 
 ### Added
 
+- **hermes**: `WithColumnarBatch` and `WithColumnarBatchWhere` lend a callback a batch in a pooled arena. A 10,000-row scan fell from 481 KB to 84 KB of heap. Each call owns its arena, so parallel scans are safe. The batch is valid only until the callback returns.
 - **dst**: a deterministic simulation testing harness. A `Sim` is a single-threaded event loop with a virtual clock and one seeded PCG generator. `Sim.NewNetwork` puts a lossy, duplicating, and reordering link in front of the real `events.InMemoryBus`. `dst.Explore` runs many seeds, prints a `DST_SEED=<n>` replay command on failure, and fails when one seed gives two different traces. `explore_test.go` runs a transfer ledger through the real bus, circuit breaker, retry policy, and retry budget. It checks conservation, no overdraft, exactly-once effect, ack truth, correlation, and breaker order after each event, and liveness after the heal. A negative control plants a missing dedupe check and proves that a seed finds the double apply. See TE-43.
 - **retry**: `Config.Rand` injects the jitter source, `Policy.Delay` returns the backoff for an attempt without a timer, and `NewBudgetWithClock` injects the refill clock. Nil keeps the old behavior.
 - **connector**: `Config.Seed` seeds retry jitter for replay.
@@ -30,6 +31,11 @@ All notable changes to Foundation will be documented in this file.
 - **scaffold**: the managed patch `service_worker_push` adds the `PUSH_ONLY` guard and the `sw-push.js` import to existing `sw.js` files. It reports a worker that already handles `push` instead of editing it. `tests/service_worker_push_patch_test.sh` (in `check-scaffold-idempotency`) proves convergence, idempotence, and the guard.
 
 ### Fixed
+
+- **runtimehost**: a cancelled `ExecuteBlob` keeps its worker until the kernel ends. **WARNING:** before, the next caller reused an arena that the abandoned kernel could still write, so results could be corrupted. `ArenaPool` now leases any free worker. The new `AcquireContext` and `ExecuteBlob` stop waiting when the context ends.
+- **runtime-sdk**: WebGPU dispatches bind the exact batch size. **WARNING:** before, a pooled buffer larger than the batch was bound whole, so `arrayLength` was too large and a shader could read data from an earlier dispatch.
+- **hermes**: `GetColumnarBatch`, `GetColumnarBatchWhere`, and sealed tables no longer use an arena from the context. **WARNING:** before, a kept batch or a cached sealed table could point at reused request memory, and parallel reads in one request raced. Use the new `GetColumnarBatchInArena` or `GetColumnarBatchWhereInArena` to pass an arena explicitly.
+- **projectiongw**: a socket uses less memory. Write buffers are pooled, pings use a timer, and hijacked HTTP buffers are released. A subscription now holds 64 frame slots. Frames past 64 use spill memory that exists only during a burst or a stall, and the queue bound stays at 256 frames. A multiplexed socket with 9 scopes fell from 322 KiB to 123 KiB, a single-scope socket from 51.1 KiB to 19.7 KiB, and a realtime lane socket from 42.5 KiB to 30.8 KiB. `RealtimeLane.Send` fell from 4 allocations and 216 B to under 1 allocation and 114 B.
 
 - **events**: a subscriber panic no longer reaches the publisher or skips later subscribers. **WARNING:** before, a panic on the `RedisBus` consume loop stopped the process, so one event from any node could stop every node that subscribed to it. Both buses now contain the panic, count it in `SubscriberPanics()`, and record an `event.subscriber_panic` trace. `RedisBus` also logs it. The cost is one deferred recover for each publish.
 - **events**: wildcard pattern subscribers now receive events in registration order. Before, a map gave a random order on each publish. Both buses share one routing table.

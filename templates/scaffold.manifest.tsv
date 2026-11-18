@@ -1,6 +1,9 @@
 # source	destination	profiles	feature	mode
 # mode: overwrite = foundation-owned, force = overwrite only with --force, create = create once then project-owned
 templates/AGENTS.md	AGENTS.md	all	always	create
+templates/.ignore	.ignore	all	always	force
+templates/.cursorignore	.cursorignore	all	always	force
+templates/.claudeignore	.claudeignore	all	always	force
 templates/.cursorrules	.cursorrules	all	always	create
 templates/.clauderules	.clauderules	all	always	create
 templates/CLAUDE.md	CLAUDE.md	all	always	create

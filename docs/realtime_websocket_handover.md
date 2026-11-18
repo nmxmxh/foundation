@@ -62,6 +62,28 @@ The ovasabi envelope soak. Each player follows its own cell and eight neighbours
 
 Record-mode frames (6 KB) still collapse at 2,048 × 9 cells, because they would need ~17 Gbit/s. That is bytes, not writes; the envelope payload is the answer there.
 
+### Socket memory
+
+Server memory a socket, after three ticks. The test used 2,000 loopback sockets on macOS, with clients in another process. Kernel socket buffers are not included.
+
+| Stream | Before | After |
+| --- | ---: | ---: |
+| Realtime lane, queue of 16 | 42.5 KiB | 30.8 KiB |
+| Single scope | 51.1 KiB | 19.7 KiB |
+| Multiplexed, 9 scopes | 322 KiB | 123 KiB |
+
+### Queue sizing
+
+A subscription holds 64 frame slots. Frames past 64 use a spill ring, up to the queue bound of 256 frames. The ring exists only during a burst or a stall.
+
+Measured with server writes blocked and with back-to-back bursts on real sockets:
+
+- A subscriber survives a stall when tick rate multiplied by stall time is at most the queue bound.
+- A healthy subscriber survives a burst up to the queue bound.
+- A flat queue of 64 forced a resync at 20 Hz for 5 seconds, at 30 Hz for 3 seconds, and at 60 Hz for 2 seconds. The tiered queue survives all three.
+
+NOTE: 64 slots is one coalesced write, 1 second at 60 Hz, and 3.2 seconds at 20 Hz.
+
 ## 2b. F2: per-subscriber frames from shared chunks, built and measured
 
 Rate tiers slow whole cells down. Per-subscriber frames do better: each client gets exactly what it can perceive, and the server pays the encoding cost once.

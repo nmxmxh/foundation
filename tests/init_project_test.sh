@@ -32,6 +32,10 @@ assert_contains ".foundation" "^WITH_DOCKER=true$"
 assert_contains ".foundation" "^WITH_WASM=true$"
 assert_contains ".foundation" "^WITH_NATIVE=true$"
 assert_contains ".foundation" "^BASELINE_GENERATION=manifest-v4$"
+assert_file ".ignore"
+assert_file ".cursorignore"
+assert_file ".claudeignore"
+assert_contains ".ignore" "^/foundation/$"
 assert_file ".cursorrules"
 assert_file ".clauderules"
 assert_file "AGENTS.md"
@@ -105,7 +109,16 @@ assert_file "docs/foundation/specs/tla/WorkerRetryQueue.tla"
 assert_file "docs/foundation/specs/tla/CacheProjectionFreshness.tla"
 assert_file "docs/foundation/specs/tla/WebSocketBackpressure.tla"
 assert_file "docs/foundation/scaffold_manifest.md"
+assert_file "docs/foundation/api_surface_index.md"
+assert_file "docs/foundation/recipes/README.md"
+assert_file "docs/foundation/recipes/domain_feature.md"
+assert_file "docs/foundation/recipes/hermes_projection.md"
+assert_file "docs/foundation/recipes/workers_and_money.md"
+assert_file "docs/foundation/recipes/shared_module_and_cache.md"
+assert_file "docs/foundation/recipes/compute_and_realtime_escalation.md"
 assert_contains "AGENTS.md" "agent_operating_contract.md"
+assert_contains "AGENTS.md" "recipes/README.md"
+assert_contains "AGENTS.md" "api_surface_index.md"
 assert_contains ".cursorrules" "scaffold.manifest.tsv"
 assert_contains ".clauderules" "Ovasabi Foundation workspace"
 assert_contains "README.md" "Agent-Native Workflow"
@@ -119,6 +132,20 @@ assert_file "config/pg_hba.conf"
 [[ ! -e "$PROJECT_DIR/wasm/main.go" ]] || { echo "legacy Go WASM shim must be absent" >&2; exit 1; }
 assert_absent "pkg"
 
+test_step "verify routine search hides foundation internals while checks still scan them"
+if (cd "$PROJECT_DIR" && rg --files) | grep -q '^foundation/'; then
+    echo "expected default rg inside generated project to hide foundation/" >&2
+    exit 1
+fi
+if ! (cd "$PROJECT_DIR" && rg --files) | grep -q '^api/protos/foundation/v1/metadata.proto$'; then
+    echo "expected default rg inside generated project to keep api/protos/foundation/ searchable" >&2
+    exit 1
+fi
+if ! (cd "$PROJECT_DIR" && rg --files) | grep -q '^docs/foundation/api_surface_index.md$'; then
+    echo "expected default rg inside generated project to keep docs/foundation/ searchable" >&2
+    exit 1
+fi
+
 test_step "run generated project scaffold checks"
 "$PROJECT_DIR/scripts/checks/project_scaffold_check.sh" "$PROJECT_DIR"
 "$PROJECT_DIR/scripts/checks/agent_contract_check.sh" "$PROJECT_DIR"
@@ -126,8 +153,22 @@ test_step "run generated project scaffold checks"
 "$PROJECT_DIR/scripts/checks/runtime_performance_contract_check.sh" "$PROJECT_DIR"
 "$PROJECT_DIR/scripts/checks/formal_methods_check.sh" "$PROJECT_DIR"
 "$PROJECT_DIR/scripts/checks/operational_excellence_check.sh" "$PROJECT_DIR"
+"$PROJECT_DIR/scripts/checks/coding_practices_check.sh" "$PROJECT_DIR"
+"$PROJECT_DIR/scripts/checks/database_practices_check.sh" "$PROJECT_DIR"
+"$PROJECT_DIR/scripts/checks/redis_practices_check.sh" "$PROJECT_DIR"
+"$PROJECT_DIR/scripts/checks/rust_runtime_practices_check.sh" "$PROJECT_DIR"
+"$PROJECT_DIR/scripts/checks/testing_practices_check.sh" "$PROJECT_DIR"
 "$PROJECT_DIR/scripts/checks/logging_practices_check.sh" "$PROJECT_DIR"
 "$PROJECT_DIR/scripts/checks/river_practices_check.sh" "$PROJECT_DIR"
+
+test_step "verify .ignore does not blind coding_practices_check on vendored foundation"
+printf 'package hermes\nfunc badProbe() { goto bad_label\nbad_label:\n}\n' \
+    > "$PROJECT_DIR/foundation/server-kit/go/hermes/probe_ignore.go"
+if "$PROJECT_DIR/scripts/checks/coding_practices_check.sh" "$PROJECT_DIR" > "$TMP_DIR/ignore-probe.log" 2>&1; then
+    echo "coding_practices_check must still inspect foundation/ despite .ignore" >&2
+    exit 1
+fi
+rm -f "$PROJECT_DIR/foundation/server-kit/go/hermes/probe_ignore.go"
 test_step "generate lifecycle contracts in fixture"
 (
     cd "$PROJECT_DIR"

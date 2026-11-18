@@ -43,36 +43,36 @@ done
 
 if [[ "${#scan_roots[@]}" -eq 0 ]]; then
   echo "[OK] no redis usage detected"
-elif rg -n "redis" "${scan_roots[@]}" "${rg_file_args[@]}" >/dev/null 2>&1; then
-  if ! rg -n "(key_prefix|KeyPrefix|REDIS_PREFIX|RedisPrefix|keyPrefix)" "${scan_roots[@]}" "${rg_file_args[@]}" >/dev/null 2>&1; then
+elif rg --no-ignore-dot -n "redis" "${scan_roots[@]}" "${rg_file_args[@]}" >/dev/null 2>&1; then
+  if ! rg --no-ignore-dot -n "(key_prefix|KeyPrefix|REDIS_PREFIX|RedisPrefix|keyPrefix)" "${scan_roots[@]}" "${rg_file_args[@]}" >/dev/null 2>&1; then
     echo "[FAIL] redis usage detected without key prefix configuration"
     failed=1
   else
     echo "[OK] redis key prefix configuration present"
   fi
 
-  if ! rg -n "(ttl|TTL|expire|Expire)" "${scan_roots[@]}" "${rg_file_args[@]}" >/dev/null 2>&1; then
+  if ! rg --no-ignore-dot -n "(ttl|TTL|expire|Expire)" "${scan_roots[@]}" "${rg_file_args[@]}" >/dev/null 2>&1; then
     echo "[FAIL] redis usage detected without TTL policy"
     failed=1
   else
     echo "[OK] redis TTL policy present"
   fi
 
-  if ! rg -n "(REDIS_POOL_SIZE|RedisPoolSize|pool_size|PoolSize|ConnectWithOptions)" "${scan_roots[@]}" "${rg_file_args[@]}" >/dev/null 2>&1; then
+  if ! rg --no-ignore-dot -n "(REDIS_POOL_SIZE|RedisPoolSize|pool_size|PoolSize|ConnectWithOptions)" "${scan_roots[@]}" "${rg_file_args[@]}" >/dev/null 2>&1; then
     echo "[FAIL] redis usage detected without pool sizing baseline"
     failed=1
   else
     echo "[OK] redis pool sizing baseline present"
   fi
 
-  if ! rg -n "(REDIS_SHARD_URLS|RedisShardURLs|shard_urls|ShardURLs)" "${scan_roots[@]}" "${rg_file_args[@]}" >/dev/null 2>&1; then
+  if ! rg --no-ignore-dot -n "(REDIS_SHARD_URLS|RedisShardURLs|shard_urls|ShardURLs)" "${scan_roots[@]}" "${rg_file_args[@]}" >/dev/null 2>&1; then
     echo "[FAIL] redis usage detected without shard-url extension point"
     failed=1
   else
     echo "[OK] redis shard-url extension point present"
   fi
 
-  if ! rg -n "(allkeys-lfu|pipeline|Pipelined|Pipeline|io-threads)" "${scan_roots[@]}" "${rg_file_args[@]}" >/dev/null 2>&1; then
+  if ! rg --no-ignore-dot -n "(allkeys-lfu|pipeline|Pipelined|Pipeline|io-threads)" "${scan_roots[@]}" "${rg_file_args[@]}" >/dev/null 2>&1; then
     echo "[FAIL] redis usage detected without adaptive eviction/pipeline baseline"
     failed=1
   else

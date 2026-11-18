@@ -69,9 +69,13 @@ check_exists "agent operating contract doc" "$docs_dir/agent_operating_contract.
 check_exists "foundation quick start doc" "$docs_dir/foundation_quick_start.md"
 check_exists "future practices research doc" "$docs_dir/future_practices_research.md"
 check_exists "foundation docs index" "$docs_dir/README.md"
+check_exists "product feature recipes index" "$docs_dir/recipes/README.md"
+check_exists "public API surface index" "$docs_dir/api_surface_index.md"
 check_file_contains "docs index links quick start" "$docs_dir/README.md" "foundation_quick_start.md"
 check_file_contains "docs index links agent contract" "$docs_dir/README.md" "agent_operating_contract.md"
 check_file_contains "docs index links future practices research" "$docs_dir/README.md" "future_practices_research.md"
+check_file_contains "docs index links product recipes" "$docs_dir/README.md" "recipes/README.md"
+check_file_contains "docs index links public API surface index" "$docs_dir/README.md" "api_surface_index.md"
 check_file_contains "quick start names common mistakes" "$docs_dir/foundation_quick_start.md" "Common High-Impact Mistakes"
 check_file_contains "quick start names typed payload regression" "$docs_dir/foundation_quick_start.md" "regresses JSON compatibility"
 check_file_contains "agent contract defines definition of done" "$docs_dir/agent_operating_contract.md" "Definition of Done"
@@ -87,6 +91,9 @@ check_file_contains "coding practices require JSON compatibility regression guar
 check_exists "agents guide" "$target/AGENTS.md"
 check_file_contains "agents guide links agent contract" "$target/AGENTS.md" "agent_operating_contract.md"
 check_file_contains "agents guide carries definition of done" "$target/AGENTS.md" "Definition of Done"
+check_optional_file_contains "product agents template links recipes" "$target/templates/AGENTS.md" "recipes/README.md"
+check_optional_file_contains "product agents template links API surface index" "$target/templates/AGENTS.md" "api_surface_index.md"
+check_optional_file_contains "product agents template links agent contract" "$target/templates/AGENTS.md" "agent_operating_contract.md"
 
 if [[ -f "$target/CLAUDE.md" ]]; then
   check_file_contains "Claude guide links agent contract" "$target/CLAUDE.md" "agent_operating_contract.md"

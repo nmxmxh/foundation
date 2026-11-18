@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -64,8 +65,13 @@ var ErrTooManyScopes = errors.New("projection connection scope limit reached")
 // projectionUpgrader upgrades projection subscription requests. Origin is
 // enforced by the server's CORS middleware upstream of this handler. gorilla is
 // the foundation's standard inbound-WebSocket library (matching the /ws server).
+//
+// The write pool and the small read buffer release the 8 KiB of hijacked HTTP
+// buffers. Coalesced frames never use the gorilla write buffer.
 var projectionUpgrader = websocket.Upgrader{
-	CheckOrigin: func(*http.Request) bool { return true },
+	ReadBufferSize:  512,
+	WriteBufferPool: &sync.Pool{},
+	CheckOrigin:     func(*http.Request) bool { return true },
 }
 
 // ErrUnauthenticated is returned when a projection request carries no
@@ -367,25 +373,26 @@ func configureWebSocketConn(ctx context.Context, conn *websocket.Conn, hb Heartb
 		_ = conn.SetReadDeadline(time.Now().Add(hb.PongWait))
 		return nil
 	})
-	ticker := time.NewTicker(hb.PingPeriod)
-	go func() {
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ticker.C:
-				writeMu.Lock()
-				_ = conn.SetWriteDeadline(time.Now().Add(hb.WriteWait))
-				err := conn.WriteMessage(websocket.PingMessage, nil)
-				writeMu.Unlock()
-				if err != nil {
-					cancel()
-					return
-				}
-			case <-ctx.Done():
-				return
-			}
+	// A timer, not a parked goroutine: an idle socket keeps no ping stack.
+	var timer atomic.Pointer[time.Timer]
+	ping := func() {
+		if ctx.Err() != nil {
+			return
 		}
-	}()
+		writeMu.Lock()
+		_ = conn.SetWriteDeadline(time.Now().Add(hb.WriteWait))
+		err := conn.WriteMessage(websocket.PingMessage, nil)
+		writeMu.Unlock()
+		if err != nil {
+			cancel()
+			return
+		}
+		if t := timer.Load(); t != nil {
+			t.Reset(hb.PingPeriod)
+		}
+	}
+	timer.Store(time.AfterFunc(hb.PingPeriod, ping))
+	context.AfterFunc(ctx, func() { timer.Load().Stop() })
 }
 
 func (g *Gateway) SubscribeHandler(config HandlerConfig) http.Handler {

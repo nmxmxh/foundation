@@ -48,20 +48,20 @@ else
   fi
 fi
 
-if rg -n "database|postgres|pgx|DATABASE_URL|DB_MAX_CONNS" "$target" --glob '!**/node_modules/**' >/dev/null 2>&1; then
-  if ! rg -n "(DB_MAX_CONNS|DB_QUERY_TIMEOUT|query_timeout_ms|QueryTimeout|DefaultPoolOptionsFor)" "$target" --glob '!**/node_modules/**' >/dev/null 2>&1; then
+if rg --no-ignore-dot -n "database|postgres|pgx|DATABASE_URL|DB_MAX_CONNS" "$target" --glob '!**/node_modules/**' >/dev/null 2>&1; then
+  if ! rg --no-ignore-dot -n "(DB_MAX_CONNS|DB_QUERY_TIMEOUT|query_timeout_ms|QueryTimeout|DefaultPoolOptionsFor)" "$target" --glob '!**/node_modules/**' >/dev/null 2>&1; then
     echo "[FAIL] database usage detected without explicit pool/query budgets"
     failed=1
   else
     echo "[OK] database pool/query budgets present"
   fi
-  if ! rg -n "(statement_timeout|autovacuum_vacuum_scale_factor|idle_in_transaction_session_timeout)" "$target" --glob '!**/node_modules/**' >/dev/null 2>&1; then
+  if ! rg --no-ignore-dot -n "(statement_timeout|autovacuum_vacuum_scale_factor|idle_in_transaction_session_timeout)" "$target" --glob '!**/node_modules/**' >/dev/null 2>&1; then
     echo "[FAIL] database config should include timeout/autovacuum guardrails"
     failed=1
   else
     echo "[OK] database timeout/autovacuum guardrails present"
   fi
-  if ! rg -n "(POSTGRES_VERSION=18|postgres:\\$\\{POSTGRES_VERSION:-18\\}|PostgreSQL 18|io_method|pg_aios|pg_stat_io)" "$target" --glob '!**/node_modules/**' >/dev/null 2>&1; then
+  if ! rg --no-ignore-dot -n "(POSTGRES_VERSION=18|postgres:\\$\\{POSTGRES_VERSION:-18\\}|PostgreSQL 18|io_method|pg_aios|pg_stat_io)" "$target" --glob '!**/node_modules/**' >/dev/null 2>&1; then
     echo "[FAIL] database baseline should expose PostgreSQL 18 async I/O/observability guidance"
     failed=1
   else
@@ -69,28 +69,28 @@ if rg -n "database|postgres|pgx|DATABASE_URL|DB_MAX_CONNS" "$target" --glob '!**
   fi
 fi
 
-if rg -n "(SELECT|RETURNING) \\*" "$target" --glob '*.go' --glob '*.sql' --glob '!**/node_modules/**' --glob '!**/docs/**' --glob '!**/scripts/**' >/dev/null 2>&1; then
+if rg --no-ignore-dot -n "(SELECT|RETURNING) \\*" "$target" --glob '*.go' --glob '*.sql' --glob '!**/node_modules/**' --glob '!**/docs/**' --glob '!**/scripts/**' >/dev/null 2>&1; then
   echo "[FAIL] wildcard SELECT */RETURNING * found in Go/SQL hot-path sources; project explicit columns"
   failed=1
 else
   echo "[OK] no wildcard SELECT */RETURNING * in Go/SQL hot-path sources"
 fi
 
-if rg -nP '\b(created_at|updated_at|scheduled_at|attempted_at|finalized_at|expires_at|elected_at)::text\b' "$target" --glob '*.go' --glob '!*_test.go' --glob '!**/node_modules/**' >/dev/null 2>&1; then
+if rg --no-ignore-dot -nP '\b(created_at|updated_at|scheduled_at|attempted_at|finalized_at|expires_at|elected_at)::text\b' "$target" --glob '*.go' --glob '!*_test.go' --glob '!**/node_modules/**' >/dev/null 2>&1; then
   echo "[FAIL] temporal column cast to ::text found in Go SQL sources; format via RFC3339 UTC helpers or scan as time.Time"
   failed=1
 else
   echo "[OK] no temporal column ::text casts in Go SQL sources"
 fi
 
-if rg -n "\b(crypt|gen_salt|pgp_sym_encrypt|pgp_pub_encrypt)\s*\(" "$target" --glob '*.go' --glob '*.sql' --glob '!**/node_modules/**' >/dev/null 2>&1; then
+if rg --no-ignore-dot -n "\b(crypt|gen_salt|pgp_sym_encrypt|pgp_pub_encrypt)\s*\(" "$target" --glob '*.go' --glob '*.sql' --glob '!**/node_modules/**' >/dev/null 2>&1; then
   echo "[FAIL] Database-side cryptographic operations (crypt/gen_salt/pgp_sym_encrypt/pgp_pub_encrypt) found in SQL or Go sources. Perform credential hashing, encryption, and verification in the application layer (Go/Rust/TS) instead of SQL queries."
   failed=1
 else
   echo "[OK] no database-side cryptographic operations (crypt/gen_salt/pgp_sym_encrypt/pgp_pub_encrypt) in Go/SQL sources"
 fi
 
-if [[ -d "$target/internal/service/persistence" ]] || rg -n "internal/service/persistence" "$target" --glob '*.go' --glob '!**/node_modules/**' >/dev/null 2>&1; then
+if [[ -d "$target/internal/service/persistence" ]] || rg --no-ignore-dot -n "internal/service/persistence" "$target" --glob '*.go' --glob '!**/node_modules/**' >/dev/null 2>&1; then
   echo "[FAIL] persistence helper package found under internal/service; shared database helpers must come from server-kit/go/database"
   failed=1
 else

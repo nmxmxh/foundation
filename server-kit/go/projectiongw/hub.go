@@ -26,6 +26,11 @@ import (
 // allowed to grow unbounded, honoring the BoundedWork invariant.
 const DefaultSubscriberQueue = 256
 
+// subscriberInlineQueue is the part of a queue that a subscription always holds.
+// Frames past it use spill memory that exists only during a burst or a stall.
+// 64 frames is one coalesced write, one second at 60 Hz, and 3.2 seconds at 20 Hz.
+const subscriberInlineQueue = coalesceMaxFrames
+
 // Frame is a fan-out-ready encoded delta plus the resume cursor it advances to.
 // Encoding happens once per broadcast; every subscriber writes the same bytes.
 type Frame struct {
@@ -90,6 +95,101 @@ type subscriber struct {
 	dropped *atomic.Uint64
 	drops   chan struct{}
 	vectors bool
+
+	// spilling is true while frames wait in ring. New frames then join the
+	// ring, so a subscriber always receives one broadcaster's frames in order.
+	spilling atomic.Bool
+	spillMax int
+	stop     chan struct{}
+	drainer  sync.WaitGroup
+
+	mu    sync.Mutex
+	ring  []Frame
+	head  int
+	count int
+}
+
+// offer queues a frame without blocking, or counts a drop at the queue bound.
+func (s *subscriber) offer(frame Frame) {
+	if !s.spilling.Load() {
+		select {
+		case s.frames <- frame:
+			return
+		default:
+			// concurrency: the inline queue is full, so the frame goes to the ring.
+		}
+	}
+	if s.spill(frame) {
+		return
+	}
+	s.dropped.Add(1)
+	// Wake the writer so it can emit a resync even if no further frame
+	// is ever delivered. Coalesced: a pending signal already covers it.
+	select {
+	case s.drops <- struct{}{}:
+	default:
+		// concurrency: coalesced signal; a pending wake already covers
+		// this drop, so discarding it loses nothing.
+	}
+}
+
+// spill adds a frame to the ring and reports false when the ring is full.
+func (s *subscriber) spill(frame Frame) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.count >= s.spillMax {
+		return false
+	}
+	if s.count == len(s.ring) {
+		s.growRing()
+	}
+	s.ring[(s.head+s.count)%len(s.ring)] = frame
+	s.count++
+	if !s.spilling.Swap(true) {
+		s.drainer.Go(s.drain)
+	}
+	return true
+}
+
+// growRing doubles the ring up to spillMax. The caller holds mu.
+func (s *subscriber) growRing() {
+	next := make([]Frame, min(max(2*len(s.ring), 16), s.spillMax))
+	for i := range s.count {
+		next[i] = s.ring[(s.head+i)%len(s.ring)]
+	}
+	s.ring, s.head = next, 0
+}
+
+// next takes the oldest spilled frame. When none is left, it frees the ring
+// and ends the spill.
+func (s *subscriber) next() (Frame, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.count == 0 {
+		s.ring, s.head = nil, 0
+		s.spilling.Store(false)
+		return Frame{}, false
+	}
+	frame := s.ring[s.head]
+	s.ring[s.head] = Frame{}
+	s.head = (s.head + 1) % len(s.ring)
+	s.count--
+	return frame, true
+}
+
+// drain moves spilled frames to the inline queue, then exits.
+func (s *subscriber) drain() {
+	for {
+		frame, ok := s.next()
+		if !ok {
+			return
+		}
+		select {
+		case s.frames <- frame:
+		case <-s.stop:
+			return
+		}
+	}
 }
 
 // Hub fans encoded delta frames out to subscribers keyed by exact scope. It uses
@@ -137,11 +237,14 @@ func (h *Hub) SubscribeWithVectors(scope *foundationpb.ProjectionScope, vectors 
 // the request instead; see Gateway.SubscribeAudience.
 func (h *Hub) SubscribeKeys(keys []string, vectors bool) *Subscription {
 	keys = dedupeKeys(keys)
+	inline := min(h.queueSize, subscriberInlineQueue)
 	sub := &subscriber{
-		frames:  make(chan Frame, h.queueSize),
-		dropped: &atomic.Uint64{},
-		drops:   make(chan struct{}, 1),
-		vectors: vectors,
+		frames:   make(chan Frame, inline),
+		dropped:  &atomic.Uint64{},
+		drops:    make(chan struct{}, 1),
+		vectors:  vectors,
+		spillMax: h.queueSize - inline,
+		stop:     make(chan struct{}),
 	}
 
 	h.mu.Lock()
@@ -170,6 +273,10 @@ func (h *Hub) SubscribeKeys(keys []string, vectors bool) *Subscription {
 				}
 			}
 			h.mu.Unlock()
+			// No broadcast can reach sub now. Stop the drainer before the close,
+			// because a send on a closed channel panics.
+			close(sub.stop)
+			sub.drainer.Wait()
 			close(sub.frames)
 		})
 	}
@@ -218,22 +325,9 @@ func (h *Hub) Broadcast(key string, frame Frame) {
 		if !sub.vectors && len(frame.EnvelopeWithoutVectors) > 0 {
 			deliver.Envelope = frame.EnvelopeWithoutVectors
 		}
-		select {
-		case sub.frames <- deliver:
-		default:
-			// concurrency: drop when the subscriber's buffer is full; the drop is
-			// counted and signalled below so the writer emits a resync. Blocking
-			// here would stall every other subscriber on one slow consumer.
-			sub.dropped.Add(1)
-			// Wake the writer so it can emit a resync even if no further frame
-			// is ever delivered. Coalesced: a pending signal already covers it.
-			select {
-			case sub.drops <- struct{}{}:
-			default:
-				// concurrency: coalesced signal; a pending wake already covers
-				// this drop, so discarding it loses nothing.
-			}
-		}
+		// offer never blocks. Blocking here would stall every other subscriber
+		// on one slow consumer.
+		sub.offer(deliver)
 	}
 }
 

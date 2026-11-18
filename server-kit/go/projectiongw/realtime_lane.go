@@ -62,6 +62,53 @@ type RealtimeLane struct {
 
 	mu      sync.Mutex
 	tickets map[[32]byte]realtimeTicket
+
+	routesMu sync.RWMutex
+	routes   map[string]laneRoute
+}
+
+// laneRoute is the hub key of a connected participant, built once a stream.
+type laneRoute struct {
+	key  string
+	refs int
+}
+
+const (
+	// carveChunkSlots and carveHeaderBytes size the blocks frames are cut from.
+	carveChunkSlots  = 512
+	carveHeaderBytes = 4096
+)
+
+// frameCarver cuts frame chunk lists and headers from shared blocks, so a Send
+// costs a small fraction of an allocation. The collector frees a block when
+// the last frame cut from it is written. Nothing is reused, so no release hook
+// is needed. Chunk lists hold pointers, so a scratch arena cannot hold them.
+type frameCarver struct {
+	chunks  [][]byte
+	headers []byte
+}
+
+var frameCarvers = sync.Pool{New: func() any { return &frameCarver{} }}
+
+func (c *frameCarver) frame(tick uint32, records [][]byte) [][]byte {
+	n := len(records) + 1
+	var chunks [][]byte
+	if n > carveChunkSlots/8 {
+		chunks = make([][]byte, n)
+	} else {
+		if len(c.chunks) < n {
+			c.chunks = make([][]byte, carveChunkSlots)
+		}
+		chunks, c.chunks = c.chunks[:n:n], c.chunks[n:]
+	}
+	if cap(c.headers)-len(c.headers) < realtime.HeaderBytes {
+		c.headers = make([]byte, 0, carveHeaderBytes)
+	}
+	start := len(c.headers)
+	c.headers = realtime.AppendHeader(c.headers, tick, len(records))
+	chunks[0] = c.headers[start:len(c.headers):len(c.headers)]
+	copy(chunks[1:], records)
+	return chunks
 }
 
 type realtimeTicket struct {
@@ -104,7 +151,7 @@ func NewRealtimeLane(config RealtimeLaneConfig) (*RealtimeLane, error) {
 	if err != nil {
 		return nil, err
 	}
-	lane := &RealtimeLane{config: config, gateway: gateway, now: time.Now, tickets: make(map[[32]byte]realtimeTicket),
+	lane := &RealtimeLane{config: config, gateway: gateway, now: time.Now, tickets: make(map[[32]byte]realtimeTicket), routes: make(map[string]laneRoute),
 		scope: &foundationpb.ProjectionScope{TenantId: "realtime", Domain: "realtime", Collection: name}}
 	lane.stream = gateway.SubscribeHandler(HandlerConfig{
 		Tenant: PublicTenantFunc("realtime"),
@@ -177,7 +224,38 @@ func (l *RealtimeLane) ServeStream(w http.ResponseWriter, r *http.Request) {
 	ctx := security.ContextWithOrganizationID(security.ContextWithUserID(r.Context(), subject), "realtime")
 	inner := r.Clone(ctx)
 	inner.URL.Path = "/v1/projections/realtime/" + l.config.Lane.GetName()
+	l.addRoute(subject)
+	defer l.dropRoute(subject)
 	l.stream.ServeHTTP(w, inner)
+}
+
+func (l *RealtimeLane) addRoute(subject string) {
+	l.routesMu.Lock()
+	defer l.routesMu.Unlock()
+	route, ok := l.routes[subject]
+	if !ok {
+		route.key = AudienceScopeKey(l.scope, participant(subject))
+	}
+	route.refs++
+	l.routes[subject] = route
+}
+
+func (l *RealtimeLane) dropRoute(subject string) {
+	l.routesMu.Lock()
+	defer l.routesMu.Unlock()
+	route := l.routes[subject]
+	if route.refs--; route.refs <= 0 {
+		delete(l.routes, subject)
+		return
+	}
+	l.routes[subject] = route
+}
+
+func (l *RealtimeLane) route(subject string) (string, bool) {
+	l.routesMu.RLock()
+	route, ok := l.routes[subject]
+	l.routesMu.RUnlock()
+	return route.key, ok
 }
 
 // Send queues one frame for a participant: a header for tick and the given
@@ -185,15 +263,20 @@ func (l *RealtimeLane) ServeStream(w http.ResponseWriter, r *http.Request) {
 // slice itself is kept, so build a new one a frame. A participant with no
 // stream drops it.
 func (l *RealtimeLane) Send(subject string, tick uint32, records [][]byte) {
-	chunks := make([][]byte, 0, len(records)+1)
-	chunks = append(chunks, realtime.AppendHeader(make([]byte, 0, realtime.HeaderBytes), tick, len(records)))
-	chunks = append(chunks, records...)
-	l.gateway.Publish(l.scope, participant(subject), Frame{Chunks: chunks, Epoch: uint64(tick)})
+	key, ok := l.route(subject)
+	if !ok {
+		return
+	}
+	carver, _ := frameCarvers.Get().(*frameCarver)
+	chunks := carver.frame(tick, records)
+	frameCarvers.Put(carver)
+	l.gateway.Hub().Broadcast(key, Frame{Chunks: chunks, Epoch: uint64(tick)})
 }
 
 // Connected reports whether a participant has a live stream.
 func (l *RealtimeLane) Connected(subject string) bool {
-	return l.gateway.Hub().SubscriberCount(AudienceScopeKey(l.scope, participant(subject))) > 0
+	key, ok := l.route(subject)
+	return ok && l.gateway.Hub().SubscriberCount(key) > 0
 }
 
 // Close ends every stream.

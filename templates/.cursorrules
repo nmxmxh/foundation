@@ -1,13 +1,13 @@
-# {{PROJECT_NAME}} — Foundation Project
-# You are operating in an Ovasabi Foundation workspace.
-# Read AGENTS.md before making architecture changes.
-# Start with docs/foundation/foundation_glossary.md and retrieve lane docs
-# only when needed.
+# {{PROJECT_NAME}} — Foundation Product Workspace
+# Read AGENTS.md first. For routine product features, follow
+# docs/foundation/recipes/README.md and look up imports in
+# docs/foundation/api_surface_index.md.
 #
 # Core constraints:
-# - Foundation owns structure, contracts, checks, and shared platform modules.
-# - The project owns domain behavior, handlers, route registration, and business workers.
-# - Before editing scaffolded files, inspect templates/scaffold.manifest.tsv.
-# - Do not create root pkg/ for shared code. Graduate shared behavior into foundation modules.
-# - Preserve correlation IDs, tenant boundaries, bounded operations, and River-backed workers.
-# - You are bound by the CP/TE practices verified by make lint-foundation.
+# - foundation/ internals are read-only and excluded from routine search.
+# - Consume public boundaries only: server-kit/go/* and @ovasabi/* packages.
+# - Inspect foundation/templates/scaffold.manifest.tsv before editing scaffolded files.
+# - Do not create root pkg/ for shared code; graduate shared primitives upstream.
+# - Keep SQL in repository.go, typed proto handlers in service.go, and routes in internal/bootstrap/.
+# - Preserve tenant isolation, correlation IDs, bounded work, and River worker discipline.
+# - Verify routine edits with make check-fast; run make lint-foundation for contract/scaffold changes.

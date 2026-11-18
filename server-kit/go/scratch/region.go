@@ -60,15 +60,13 @@ func NewTieredRegion(name string, slabBytes, maxTotalBytes int) (*TieredRegion, 
 		name = "root"
 	}
 
-	root := &TieredRegion{
+	// slabBytes is at most maxTotalBytes here, so the first slab always fits.
+	return &TieredRegion{
 		name:      name,
 		slabBytes: slabBytes,
-		budget:    &regionBudget{maxBytes: maxTotalBytes},
-	}
-	if _, err := root.growSlab(slabBytes); err != nil {
-		return nil, err
-	}
-	return root, nil
+		budget:    &regionBudget{committedBytes: slabBytes, maxBytes: maxTotalBytes},
+		slabs:     []*Arena{New(slabBytes)},
+	}, nil
 }
 
 // Child creates a bounded child region sharing the parent byte ceiling.

@@ -199,6 +199,10 @@ type processWorker struct {
 	busy   atomic.Bool
 	health sync.RWMutex
 
+	// settling closes when the latest abandoned exchange has ended. Until
+	// then the kernel can still write the worker's arena.
+	settling atomic.Pointer[chan struct{}]
+
 	restartCount uint32
 	lastError    string
 	lastStarted  time.Time
@@ -888,9 +892,11 @@ func (w *processWorker) executeWithContext(ctx context.Context, unitID string, b
 		attemptCancel()
 		return err
 	case <-attemptCtx.Done():
+		settled := make(chan struct{})
+		w.settling.Store(&settled)
 		go w.superviseAbandoned(abandonedExchange{
 			results: result, timer: timer, cancel: attemptCancel,
-			process: process, loopDone: loopDone,
+			process: process, loopDone: loopDone, settled: settled,
 		})
 		return &abandonedError{cause: context.Cause(attemptCtx)}
 	case <-deadlineC:
@@ -919,6 +925,7 @@ type abandonedExchange struct {
 	cancel   context.CancelFunc
 	process  *os.Process
 	loopDone <-chan struct{}
+	settled  chan struct{}
 }
 
 // superviseAbandoned settles an exchange whose caller ended its context.
@@ -934,6 +941,11 @@ type abandonedExchange struct {
 // the next exchange's failed pipe and takes the normal restart path, so a
 // hung kernel costs one respawn exactly when someone needs the worker again.
 func (w *processWorker) superviseAbandoned(s abandonedExchange) {
+	defer func() {
+		if s.settled != nil {
+			close(s.settled)
+		}
+	}()
 	defer s.cancel()
 	var err error
 	killed := false

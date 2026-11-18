@@ -43,8 +43,9 @@
 # Logs
 *.log
 **/logs/
-# benchmark evidence logs referenced by the ledger stay tracked despite *.log;
-# `git add -f` new artifacts when the ledger gains rows (check-benchmark-evidence)
+# Benchmark captures stay local by default; force-add ledger-cited evidence with
+# `git add -f` when docs/foundation_benchmarks.md gains rows (check-benchmark-evidence).
+benchmark-results/
 
 # Temporary files
 **/tmp/

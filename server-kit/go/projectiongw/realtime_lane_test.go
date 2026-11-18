@@ -1,6 +1,7 @@
 package projectiongw
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -76,5 +77,89 @@ func TestRealtimeLaneEndToEnd(t *testing.T) {
 	kind, payload, _ := reader.Next()
 	if kind != 2 || string(payload) != "\x07\x07" {
 		t.Fatalf("record %d %x", kind, payload)
+	}
+}
+
+func TestFrameCarverCutsIndependentFrames(t *testing.T) {
+	carver := &frameCarver{}
+	records := [][]byte{[]byte("alpha"), []byte("beta")}
+	first := carver.frame(7, records)
+	second := carver.frame(8, records[:1])
+	if len(first) != 3 || len(second) != 2 || cap(first) != 3 || cap(first[0]) != realtime.HeaderBytes {
+		t.Fatalf("first=%d cap=%d second=%d header cap=%d", len(first), cap(first), len(second), cap(first[0]))
+	}
+	want := realtime.AppendHeader(nil, 7, 2)
+	if string(first[0]) != string(want) || string(first[1]) != "alpha" || string(first[2]) != "beta" {
+		t.Fatalf("first frame changed: %q", first)
+	}
+	large := make([][]byte, carveChunkSlots)
+	if got := carver.frame(9, large); len(got) != carveChunkSlots+1 {
+		t.Fatalf("large frame has %d chunks", len(got))
+	}
+	// The block allocation is amortized over many frames.
+	allocs := testing.AllocsPerRun(4096, func() { carver.frame(1, records) })
+	if allocs >= 1 {
+		t.Fatalf("frame costs %.2f allocations", allocs)
+	}
+}
+
+func TestRealtimeRoutesFollowStreams(t *testing.T) {
+	lane, err := NewRealtimeLane(RealtimeLaneConfig{Lane: &foundationpb.RealtimeLane{Name: "world", TickHz: 20}, StreamPath: "/rt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lane.Close()
+	lane.Send("nobody", 1, nil) // no stream: the frame is dropped
+	lane.addRoute("p1")
+	lane.addRoute("p1") // a second socket of the same participant
+	lane.dropRoute("p1")
+	key, ok := lane.route("p1")
+	if !ok || key != AudienceScopeKey(lane.scope, participant("p1")) {
+		t.Fatalf("route after one drop: %q %v", key, ok)
+	}
+	lane.dropRoute("p1")
+	if _, ok := lane.route("p1"); ok || lane.Connected("p1") {
+		t.Fatal("the route outlived its streams")
+	}
+}
+
+func TestRealtimeLaneConfigAndTickets(t *testing.T) {
+	if _, err := NewRealtimeLane(RealtimeLaneConfig{}); err == nil {
+		t.Fatal("an empty lane was accepted")
+	}
+	descriptor := &foundationpb.RealtimeLane{Name: "world", TickHz: 20}
+	lane, err := NewRealtimeLane(RealtimeLaneConfig{Lane: descriptor, StreamPath: "/rt", MaxTickets: 1, TicketTTL: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lane.Close()
+	if lane.Descriptor() != descriptor || descriptor.GetFrameVersion() != uint32(realtime.Version) {
+		t.Fatalf("descriptor = %+v", lane.Descriptor())
+	}
+	if _, err := lane.IssueTicket(""); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("empty subject err = %v", err)
+	}
+	now := time.Unix(100, 0)
+	lane.now = func() time.Time { return now }
+	first, err := lane.IssueTicket("p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lane.IssueTicket("p2"); !errors.Is(err, ErrRealtimeTickets) {
+		t.Fatalf("full lane err = %v", err)
+	}
+	now = now.Add(2 * time.Minute) // the first ticket expires and frees its slot
+	if _, ok := lane.consume(first.GetTicket()); ok {
+		t.Fatal("an expired ticket was accepted")
+	}
+	if _, err := lane.IssueTicket("p2"); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Minute)
+	if _, err := lane.IssueTicket("p3"); err != nil {
+		t.Fatalf("expired tickets were not purged: %v", err)
+	}
+	if _, ok := lane.consume("short"); ok {
+		t.Fatal("a malformed ticket was accepted")
 	}
 }

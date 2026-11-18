@@ -10,7 +10,7 @@ check_no_match() {
   local pattern="$2"
   shift 2
   local rc=0
-  rg -n \
+  rg --no-ignore-dot -n \
     --glob '!**/node_modules/**' \
     --glob '!**/dist/**' \
     --glob '!**/target/**' \
@@ -39,7 +39,7 @@ check_has_match() {
   local label="$1"
   local pattern="$2"
   shift 2
-  if rg -n \
+  if rg --no-ignore-dot -n \
     --glob '!**/node_modules/**' \
     --glob '!**/dist/**' \
     --glob '!**/target/**' \
@@ -52,7 +52,7 @@ check_has_match() {
   fi
 }
 
-if rg --files "$target" | rg -q '(\.test|\.spec)\.(ts|tsx|js|jsx)$'; then
+if rg --no-ignore-dot --files "$target" | rg -q '(\.test|\.spec)\.(ts|tsx|js|jsx)$'; then
   check_no_match "TE no focused TypeScript tests" "(\b(describe|it|test)\.only\s*\(|\.only\s*\()" "$target" \
     --glob '*.test.ts' --glob '*.test.tsx' --glob '*.spec.ts' --glob '*.spec.tsx' \
     --glob '*.test.js' --glob '*.test.jsx' --glob '*.spec.js' --glob '*.spec.jsx'
@@ -73,11 +73,11 @@ else
   echo "[OK] no TypeScript test files present"
 fi
 
-if rg --files "$target" | rg -q '_test\.go$'; then
+if rg --no-ignore-dot --files "$target" | rg -q '_test\.go$'; then
   # A name like edge_test.go is a generic overflow file ("edge cases") unless
   # it is the test of a production file with the same name (edge.go), which is
   # exactly the owner naming this rule asks for.
-  rg --files "$target" | rg '/([^/]+_)?(extra|extras|edge|edges|coverage|residual|smoke)_test\.go$' |
+  rg --no-ignore-dot --files "$target" | rg '/([^/]+_)?(extra|extras|edge|edges|coverage|residual|smoke)_test\.go$' |
     while IFS= read -r test_file; do
       [[ -f "${test_file%_test.go}.go" ]] || print -r -- "$test_file"
     done >"$tmp_output"
@@ -103,7 +103,7 @@ else
   echo "[OK] no Go test files present"
 fi
 
-if rg --files "$target" | rg -q '\.go$'; then
+if rg --no-ignore-dot --files "$target" | rg -q '\.go$'; then
   check_no_match "TE percentile helpers use conservative nearest-rank math" "float64\(len\([^)]+\)-1\)\s*\*|\(n\s*\*\s*percentile\)\s*/\s*100" "$target" \
     --glob '*.go' --glob '!**/node_modules/**' --glob '!**/vendor/**'
 fi
@@ -128,7 +128,7 @@ if [[ -f "$target/templates/Makefile" ]]; then
   check_has_match "TE scaffold lint runs testing practices check" "check-testing-practices|testing_practices_check\.sh" "$target/templates/Makefile"
 fi
 
-if rg --files "$target" | rg -q '(^|/)features/.*\.feature$'; then
+if rg --no-ignore-dot --files "$target" | rg -q '(^|/)features/.*\.feature$'; then
   check_has_match "TE acceptance feature files have normal acceptance entry point" "(acceptance|test-acceptance|acceptance-generator|gherkin-parser)" "$target" \
     --glob 'Makefile' --glob '*.mk' --glob '*.sh' --glob 'package.json' --glob '!**/node_modules/**'
   check_has_match "TE acceptance feature files have mutation entry point" "(acceptance-mutation|mutation-acceptance|gherkin-mutator)" "$target" \

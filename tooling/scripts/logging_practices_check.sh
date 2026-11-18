@@ -66,7 +66,7 @@ check_any_file_contains() {
   local matched=1
   if [[ "${#roots[@]}" -gt 0 ]]; then
     if command -v rg >/dev/null 2>&1; then
-      if rg -q "$pattern" "${roots[@]}" --glob '*.go' 2>/dev/null; then
+      if rg --no-ignore-dot -q "$pattern" "${roots[@]}" --glob '*.go' 2>/dev/null; then
         matched=0
       fi
     else
@@ -96,7 +96,7 @@ check_no_match() {
 
   local matched=1
   if command -v rg >/dev/null 2>&1; then
-    if rg -q "$pattern" "${roots[@]}" \
+    if rg --no-ignore-dot -q "$pattern" "${roots[@]}" \
       --glob '*.go' \
       --glob '!**/foundation/**' \
       --glob '!**/server-kit/go/logger/**' \
@@ -118,7 +118,7 @@ check_no_match() {
   if [[ "$matched" -eq 0 ]]; then
     echo "[FAIL] $label"
     if command -v rg >/dev/null 2>&1; then
-      rg -n -m 60 "$pattern" "${roots[@]}" \
+      rg --no-ignore-dot -n -m 60 "$pattern" "${roots[@]}" \
         --glob '*.go' \
         --glob '!**/foundation/**' \
         --glob '!**/server-kit/go/logger/**' \

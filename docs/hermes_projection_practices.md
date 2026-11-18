@@ -38,7 +38,16 @@ Choose the cheapest path that answers the question.
 | `GetRecord` | One record by identifier | One map lookup |
 | `Count` | Number of matches | Index walk, no copies |
 | `ForEachView` | Stream borrowed records | No record copies |
-| `GetColumnarBatch` | Many records for analysis | Materializes column vectors |
+| `GetColumnarBatch` | Many records for analysis | Materializes column vectors on the heap |
+| `WithColumnarBatch` | A scan that finishes inside a callback | Column storage in a pooled arena |
+| `GetColumnarBatchInArena` | One synchronous scan in one goroutine | Column storage in a caller-owned arena |
+
+WARNING: a batch from `GetColumnarBatchInArena` is valid only until the arena is reset.
+A batch from `WithColumnarBatch` is valid only until the callback returns.
+Do not keep, cache, or share these batches.
+
+NOTE: `ForEachView` and `ListRecords` do not use a scan arena.
+Their record column holds Go pointers, so an arena saved only 4.7% of the heap in a 10,000-row scan.
 
 NOTE: `ListRecords` deep-copies every record.
 Prefer `ForEachView` when the caller does not retain the records.

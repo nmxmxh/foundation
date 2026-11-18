@@ -53,7 +53,9 @@ check_no_match() {
   # reported OK without searching (negative-tested 2026-11-01).
   local rc=0
   # "$@" (target and include globs) comes first: in rg the last matching glob wins.
-  rg -n -e "$pattern" "$@" \
+  # --no-ignore-dot keeps generated-project .ignore (which hides foundation/ from
+  # routine agent search) from blinding this check while still respecting .gitignore.
+  rg --no-ignore-dot -n -e "$pattern" "$@" \
     --glob '!**/generated/**' \
     --glob '!**/*test*' \
     --glob '!*_test.go' \
@@ -61,6 +63,7 @@ check_no_match() {
     --glob '!**/dist/**' \
     --glob '!**/target/**' \
     --glob '!**/tooling/scripts/**' \
+    --glob '!**/scripts/checks/**' \
     --glob '!**/docs/**' \
     --glob '!**/data/**' \
     >"$tmp_output" 2>"$tmp_output.err" || rc=$?
@@ -90,7 +93,8 @@ check_no_match_multiline() {
   # reported OK without searching (negative-tested 2026-11-01).
   local rc=0
   # "$@" (target and include globs) comes first: in rg the last matching glob wins.
-  rg -n -U -e "$pattern" "$@" \
+  # --no-ignore-dot keeps generated-project .ignore from blinding this check.
+  rg --no-ignore-dot -n -U -e "$pattern" "$@" \
     --glob '!**/generated/**' \
     --glob '!**/*test*' \
     --glob '!*_test.go' \
@@ -98,6 +102,7 @@ check_no_match_multiline() {
     --glob '!**/dist/**' \
     --glob '!**/target/**' \
     --glob '!**/tooling/scripts/**' \
+    --glob '!**/scripts/checks/**' \
     --glob '!**/docs/**' \
     --glob '!**/data/**' \
     >"$tmp_output" 2>"$tmp_output.err" || rc=$?

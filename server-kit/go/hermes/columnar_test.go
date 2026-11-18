@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -179,11 +180,10 @@ func TestGetColumnarBatch_WithArena(t *testing.T) {
 	}
 
 	arena := scratch.New(65536)
-	arenaCtx := scratch.WithArena(ctx, arena)
 	query := Query{OrganizationID: "org_1"}
 	fields := []string{"record_id", "symbol", "bucket", "price"}
 
-	batch, err := store.GetColumnarBatch(arenaCtx, "ticks", query, fields, Fence{})
+	batch, err := store.GetColumnarBatchInArena(ctx, arena, "ticks", query, fields, Fence{})
 	if err != nil {
 		t.Fatalf("GetColumnarBatch with arena failed: %v", err)
 	}
@@ -208,7 +208,7 @@ func TestGetColumnarBatch_WithArena(t *testing.T) {
 	}
 	arena.Reset()
 
-	missingBatch, err := store.GetColumnarBatch(arenaCtx, "ticks", query, []string{"record_id", "absent", "bucket", "price"}, Fence{})
+	missingBatch, err := store.GetColumnarBatchInArena(ctx, arena, "ticks", query, []string{"record_id", "absent", "bucket", "price"}, Fence{})
 	if err != nil {
 		t.Fatalf("GetColumnarBatch after reset failed: %v", err)
 	}
@@ -310,8 +310,7 @@ func BenchmarkHermesGetColumnarBatch_WithArena(b *testing.B) {
 
 	for b.Loop() {
 		arena.Reset()
-		arenaCtx := scratch.WithArena(ctx, arena)
-		batch, err := store.GetColumnarBatch(arenaCtx, "ticks", query, fields, Fence{})
+		batch, err := store.GetColumnarBatchInArena(ctx, arena, "ticks", query, fields, Fence{})
 		if err != nil || batch.Rows != 10000 {
 			b.Fatalf("GetColumnarBatch failed: %v", err)
 		}
@@ -1222,4 +1221,105 @@ func TestHermesColumnarRecordBatchFootprint1M(t *testing.T) {
 	if bytesPerRecord > 70.0 {
 		t.Fatalf("bytesPerRecord = %.2f, expected <= 70.0 B/record", bytesPerRecord)
 	}
+}
+
+func arenaGuardStore(t *testing.T, rows int) *Store {
+	t.Helper()
+	store, err := NewStore(ProjectionSpec{Name: "ticks", Domain: "signals", Collection: "ticks",
+		IndexedFields: []string{"bucket"}, MaxRecords: rows + 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := make([]database.DomainRecord, rows)
+	for i := range records {
+		records[i] = database.DomainRecord{Domain: "signals", Collection: "ticks", OrganizationID: "org_1",
+			RecordID: fmt.Sprintf("tick_%04d", i),
+			Data:     database.RecordDataFromPairs(database.RecordField{Name: "bucket", Value: database.IntValue(int64(i))})}
+	}
+	if _, err := store.BulkLoad(context.Background(), "ticks", records); err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+func poisonArena(t *testing.T, arena *scratch.Arena) {
+	t.Helper()
+	arena.Reset()
+	buf, err := arena.Alloc(arena.Capacity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range buf {
+		buf[i] = 0xAB
+	}
+}
+
+// A request arena in ctx must not back a batch that the caller can keep.
+func TestGetColumnarBatchIgnoresContextArena(t *testing.T) {
+	store := arenaGuardStore(t, 200)
+	arena := scratch.New(1 << 20)
+	ctx := scratch.WithArena(context.Background(), arena)
+	query := Query{OrganizationID: "org_1"}
+
+	batch, err := store.GetColumnarBatch(ctx, "ticks", query, []string{"bucket"}, Fence{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	where, err := store.GetColumnarBatchWhere(ctx, "ticks", query, []string{"bucket"}, nil, Fence{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if arena.Allocated() != 0 {
+		t.Fatalf("heap batches took %d arena bytes", arena.Allocated())
+	}
+	want := slices.Clone(batch.Columns[0].Data.Int64Values())
+	poisonArena(t, arena)
+	if !slices.Equal(want, batch.Columns[0].Data.Int64Values()) || !slices.Equal(want, where.Columns[0].Data.Int64Values()) {
+		t.Fatal("a kept batch changed after the arena was reused")
+	}
+}
+
+// The sealed table cache outlives every request.
+func TestSealedColumnarTableOutlivesRequestArena(t *testing.T) {
+	store := arenaGuardStore(t, 200)
+	arena := scratch.New(1 << 20)
+	ctx := scratch.WithArena(context.Background(), arena)
+	query := Query{OrganizationID: "org_1"}
+	fields := []string{"record_id", "bucket"}
+
+	if _, err := store.SealColumnar(ctx, "ticks", query, fields, "record_id"); err != nil {
+		t.Fatal(err)
+	}
+	poisonArena(t, arena)
+	table, err := store.GetColumnarTable(context.Background(), "ticks", query, fields, "record_id", Fence{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := table.GetView("tick_0042"); !ok {
+		t.Fatal("primary key lookup failed")
+	}
+	for i, id := range table.batch.Columns[0].Data.StringValues() {
+		if !strings.HasPrefix(id, "tick_") {
+			t.Fatalf("row %d holds arena garbage: %q", i, id)
+		}
+	}
+}
+
+// Parallel reads in one request share ctx. The race detector guards this test.
+func TestConcurrentColumnarReadsShareRequestContext(t *testing.T) {
+	store := arenaGuardStore(t, 500)
+	ctx := scratch.WithArena(context.Background(), scratch.New(1<<20))
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 20 {
+				batch, err := store.GetColumnarBatch(ctx, "ticks", Query{OrganizationID: "org_1"}, []string{"bucket", "record_id"}, Fence{})
+				if err != nil || batch.Rows != 500 {
+					t.Errorf("rows=%v err=%v", batch, err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
 }

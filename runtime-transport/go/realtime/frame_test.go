@@ -108,3 +108,17 @@ func BenchmarkReadFrame(b *testing.B) {
 		}
 	}
 }
+
+func TestReaderRejectsTruncatedRecordHeader(t *testing.T) {
+	frame := append(AppendHeader(nil, 1, 1), 1, 0)
+	reader, err := NewReader(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := reader.Next(); ok {
+		t.Fatal("a truncated record header was accepted")
+	}
+	if reader.Err() != ErrRecord {
+		t.Fatalf("err = %v", reader.Err())
+	}
+}

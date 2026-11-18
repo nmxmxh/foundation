@@ -17,6 +17,7 @@ import (
 	"strconv"
 
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/database"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/scratch"
 )
 
 type predicateKind int
@@ -143,6 +144,23 @@ func (s *Store) GetColumnarBatchWhere(
 	predicates []ColumnPredicate,
 	fence Fence,
 ) (*RecordBatch, error) {
+	return s.GetColumnarBatchWhereInArena(ctx, nil, projection, query, fields, predicates, fence)
+}
+
+// GetColumnarBatchWhereInArena is GetColumnarBatchWhere with column storage in
+// arena. A nil arena uses the heap.
+//
+// WARNING: the batch is valid only until arena is reset. Only one goroutine can
+// use arena at a time. Do not keep the batch, cache it, or share it.
+func (s *Store) GetColumnarBatchWhereInArena(
+	ctx context.Context,
+	arena *scratch.Arena,
+	projection string,
+	query Query,
+	fields []string,
+	predicates []ColumnPredicate,
+	fence Fence,
+) (*RecordBatch, error) {
 	if err := ctxErr(ctx); err != nil {
 		return nil, err
 	}
@@ -150,5 +168,5 @@ func (s *Store) GetColumnarBatchWhere(
 	if err != nil {
 		return nil, err
 	}
-	return part.getColumnarBatchWhere(ctx, query, fields, predicates, fence)
+	return part.getColumnarBatchWhere(ctx, arena, query, fields, predicates, fence)
 }
