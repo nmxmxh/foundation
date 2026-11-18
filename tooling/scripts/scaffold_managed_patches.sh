@@ -2005,6 +2005,138 @@ SPACE/DevEx, OpenTelemetry, SBOM, and provenance hooks.'
 }
 
 # @since 0.0.1
+patch_product_agent_guide() {
+  local agents="$target/AGENTS.md"
+  local template_agents="$foundation_root/templates/AGENTS.md"
+  if [[ -f "$agents" && -f "$template_agents" ]] \
+    && head -n 1 "$agents" | grep -Fq "# Foundation Intelligence" \
+    && ! grep -Fq "docs/foundation/recipes/README.md" "$agents" \
+    && (grep -Fq "## Server-Kit Modules" "$agents" || grep -Fq "## Go SIMD Posture" "$agents"); then
+    local before
+    before="$(mktemp)"
+    cp "$agents" "$before"
+    python3 - "$agents" "$template_agents" <<'PY'
+import re, sys
+
+agents_path, template_path = sys.argv[1], sys.argv[2]
+src = open(agents_path, encoding="utf-8", errors="replace").read().replace("\r\n", "\n")
+tpl = open(template_path, encoding="utf-8").read().replace("\r\n", "\n").rstrip("\n")
+
+legacy_headings = {
+    "terminology",
+    "project context",
+    "agent operating baseline",
+    "tech stack",
+    "tech stack (2026 standards)",
+    "architecture overview",
+    "critical rules",
+    "critical rules (mandatory)",
+    "commands",
+    "server-kit modules",
+    "server-kit modules (key primitives)",
+    "go simd posture",
+    "frontend & high-performance",
+    "communicative connections",
+    "development context",
+    "gotchas and anti-patterns",
+    "testing requirements",
+    "coding practice rules",
+    "coding practice rules (cp-*)",
+    "file references",
+    "security checklist",
+}
+
+lines = src.splitlines()
+sections = []
+cur_heading = None
+cur_lines = []
+in_fence = False
+for line in lines:
+    stripped = line.strip()
+    if stripped.startswith("```"):
+        in_fence = not in_fence
+    if not in_fence and line.startswith("## "):
+        if cur_heading is not None:
+            sections.append((cur_heading, cur_lines))
+        cur_heading = line[3:].strip()
+        cur_lines = [line]
+    elif cur_heading is not None:
+        cur_lines.append(line)
+if cur_heading is not None:
+    sections.append((cur_heading, cur_lines))
+
+custom_blocks = []
+for heading, body_lines in sections:
+    if heading.lower() in legacy_headings:
+        continue
+    # Drop trailing legacy footer if it sat at the end of a custom section.
+    cleaned = list(body_lines)
+    while cleaned and cleaned[-1].strip() == "":
+        cleaned.pop()
+    if cleaned and re.match(r"^Version:\s+\S+\s*\|\s*Last updated:", cleaned[-1].strip()):
+        cleaned.pop()
+        while cleaned and cleaned[-1].strip() == "":
+            cleaned.pop()
+        if cleaned and cleaned[-1].strip() == "---":
+            cleaned.pop()
+    while cleaned and cleaned[-1].strip() == "":
+        cleaned.pop()
+    if cleaned:
+        custom_blocks.append("\n".join(cleaned))
+
+out = tpl + "\n"
+if custom_blocks:
+    out = tpl + "\n\n" + "\n\n".join(custom_blocks) + "\n"
+
+with open(agents_path, "w", encoding="utf-8") as f:
+    f.write(out)
+PY
+    if ! cmp -s "$before" "$agents"; then
+      log_patch "product agent guide: AGENTS.md"
+    fi
+    rm -f "$before"
+  fi
+
+  local claude="$target/CLAUDE.md"
+  if [[ -f "$claude" ]] && ! grep -Fq "docs/foundation/recipes/README.md" "$claude"; then
+    local claude_product='## Routine Product Workflow
+
+1. Read `AGENTS.md` and select a recipe from `docs/foundation/recipes/README.md`.
+2. Look up public imports in `docs/foundation/api_surface_index.md` (`foundation/` internals are hidden from routine search).
+3. Verify edits with `make check-fast` (and `make communication-contracts` after proto edits).'
+
+    insert_before_marker_or_append "$claude" "## Commands" "$claude_product" "product workflow pointers"
+  fi
+
+  local clauderules="$target/.clauderules"
+  if [[ -f "$clauderules" ]] && ! grep -Fq "docs/foundation/recipes/README.md" "$clauderules"; then
+    local cr_product='Routine product workflow:
+
+- Select a recipe from `docs/foundation/recipes/README.md` and look up public imports in `docs/foundation/api_surface_index.md`.
+- `/foundation/` is hidden from routine search; verify routine changes with `make check-fast`.'
+
+    insert_before_marker_or_append "$clauderules" "Mandatory rules:" "$cr_product" "product workflow pointers"
+  fi
+
+  local cursorrules="$target/.cursorrules"
+  if [[ -f "$cursorrules" ]] && ! grep -Fq "docs/foundation/recipes/README.md" "$cursorrules"; then
+    local cur_before
+    cur_before="$(mktemp)"
+    cp "$cursorrules" "$cur_before"
+    cat >>"$cursorrules" <<'EOF'
+
+# Routine product workflow:
+# - Follow docs/foundation/recipes/README.md and look up imports in docs/foundation/api_surface_index.md.
+# - /foundation/ internals are excluded from routine search; verify edits with make check-fast.
+EOF
+    if ! cmp -s "$cur_before" "$cursorrules"; then
+      log_patch "product workflow pointers: .cursorrules"
+    fi
+    rm -f "$cur_before"
+  fi
+}
+
+# @since 0.0.1
 sync_go_work() {
   [[ -f "$target/go.mod" ]] || return 0
 
@@ -4004,7 +4136,7 @@ if [[ "${2:-}" == "--only" ]]; then
   [[ ${#selected_patches[@]} -gt 0 && ${#selected_patches[@]} -le 32 ]] || exit 2
   for name in "${selected_patches[@]}"; do
     case "$name" in
-      frontend_linaria|browser_wasm_build|retire_go_wasm|rust_unit_output|runtime_native_dockerfile|tsconfig_base_dockerfile|nginx_edge_transport|wasm_speed_profile|go_security|rust_security|compose_tcp_idle_restart|static_precompression|service_worker_push|worker_eventlog_maintenance) ;;
+      frontend_linaria|browser_wasm_build|retire_go_wasm|rust_unit_output|runtime_native_dockerfile|tsconfig_base_dockerfile|nginx_edge_transport|wasm_speed_profile|go_security|rust_security|compose_tcp_idle_restart|static_precompression|service_worker_push|worker_eventlog_maintenance|product_agent_guide) ;;
       *) printf 'unsupported selected patch: %s\n' "$name" >&2; exit 2 ;;
     esac
   done
@@ -4018,6 +4150,7 @@ if [[ -n "${2:-}" ]]; then
 fi
 
 patch_agent_native_guides
+patch_product_agent_guide
 replace_go_version_defaults "$target/.env.example"
 replace_go_version_defaults "$target/Dockerfile"
 replace_go_version_defaults "$target/docker-compose.yml"

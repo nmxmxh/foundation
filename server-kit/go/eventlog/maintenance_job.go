@@ -12,7 +12,6 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/database"
-	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/logger"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/worker"
 )
 
@@ -102,24 +101,28 @@ func envDuration(getenv func(string) string, key string, fallback, floor time.Du
 	return value, nil
 }
 
+// MaintenanceLogger receives optional operational summaries after a pass.
+// Defined locally so eventlog never imports operational logging packages;
+// Foundation's logger.Logger satisfies it structurally without coupling.
+type MaintenanceLogger interface {
+	InfoContext(ctx context.Context, msg string, args ...any)
+}
+
 // MaintenanceProcessor runs Maintain as a worker job.
 type MaintenanceProcessor struct {
 	db   database.DBTX
 	opts MaintenanceOptions
-	log  logger.Logger
+	log  MaintenanceLogger
 }
 
 // NewMaintenanceProcessor builds the processor. opts must name an archive
-// sink or set DiscardWithoutArchive.
-func NewMaintenanceProcessor(db database.DBTX, opts MaintenanceOptions, log logger.Logger) (*MaintenanceProcessor, error) {
+// sink or set DiscardWithoutArchive. log is optional; nil omits summaries.
+func NewMaintenanceProcessor(db database.DBTX, opts MaintenanceOptions, log MaintenanceLogger) (*MaintenanceProcessor, error) {
 	if db == nil {
 		return nil, ErrStoreRequired
 	}
 	if opts.Archive == nil && !opts.DiscardWithoutArchive {
 		return nil, ErrArchiveSinkRequired
-	}
-	if log == nil {
-		log = logger.Default()
 	}
 	return &MaintenanceProcessor{db: db, opts: opts, log: log}, nil
 }
@@ -136,7 +139,7 @@ func (p *MaintenanceProcessor) Handle(ctx context.Context, _ worker.Job) error {
 	if err != nil {
 		return err
 	}
-	if result.Archived > 0 || result.Deleted > 0 || result.Remaining {
+	if p.log != nil && (result.Archived > 0 || result.Deleted > 0 || result.Remaining) {
 		p.log.InfoContext(ctx, "event log maintenance",
 			"archived", result.Archived, "deleted", result.Deleted,
 			"files", len(result.Files), "remaining", result.Remaining)

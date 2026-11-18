@@ -48,6 +48,16 @@ func TestMaintenanceConfigFromEnv(t *testing.T) {
 	}
 }
 
+type recordingMaintenanceLogger struct {
+	calls int
+	msg   string
+}
+
+func (r *recordingMaintenanceLogger) InfoContext(_ context.Context, msg string, _ ...any) {
+	r.calls++
+	r.msg = msg
+}
+
 func TestMaintenanceProcessor(t *testing.T) {
 	if _, err := NewMaintenanceProcessor(nil, MaintenanceOptions{DiscardWithoutArchive: true}, nil); !errors.Is(err, ErrStoreRequired) {
 		t.Fatalf("nil db error = %v", err)
@@ -66,6 +76,15 @@ func TestMaintenanceProcessor(t *testing.T) {
 	}
 	if err := p.Handle(context.Background(), worker.Job{}); err != nil || len(db.deleted) != 1 {
 		t.Fatalf("Handle() = %v, deleted = %v", err, db.deleted)
+	}
+	recLog := &recordingMaintenanceLogger{}
+	loggedDB := &scriptDB{chunks: [][]ArchivedEvent{archivedOn(day, 3, 4)}}
+	loggedProc, err := NewMaintenanceProcessor(loggedDB, MaintenanceOptions{DiscardWithoutArchive: true}, recLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := loggedProc.Handle(context.Background(), worker.Job{}); err != nil || recLog.calls != 1 || recLog.msg != "event log maintenance" {
+		t.Fatalf("Handle() with logger = %v, calls=%d msg=%q", err, recLog.calls, recLog.msg)
 	}
 	boom := errors.New("boom")
 	failing, _ := NewMaintenanceProcessor(&scriptDB{tableErr: boom}, MaintenanceOptions{DiscardWithoutArchive: true}, nil)

@@ -316,6 +316,7 @@ check-scaffold-idempotency:
 	@tests/static_precompress_patch_test.sh
 	@tests/service_worker_push_patch_test.sh
 	@tests/worker_eventlog_maintenance_patch_test.sh
+	@tests/product_agent_guide_patch_test.sh
 
 check-scaffold-seed-drift:
 	@tests/scaffold_seed_drift_test.sh

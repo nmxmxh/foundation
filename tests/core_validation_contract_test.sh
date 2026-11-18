@@ -36,6 +36,8 @@ if CI=0 FOUNDATION_REQUIRE_TS_DEPS=1 "$ROOT/tooling/scripts/ts_static_analysis_c
 fi
 
 mkdir -p "$TMP/vitest"
+bash -n "$ROOT/tooling/scripts/run_vitest.sh" || fail "run_vitest.sh must parse cleanly under bash"
+CI=0 FOUNDATION_REQUIRE_TS_DEPS=0 bash "$ROOT/tooling/scripts/run_vitest.sh" "$TMP/vitest" run >/dev/null
 CI=0 FOUNDATION_REQUIRE_TS_DEPS=0 "$ROOT/tooling/scripts/run_vitest.sh" "$TMP/vitest" run >/dev/null
 if CI=true FOUNDATION_REQUIRE_TS_DEPS=0 "$ROOT/tooling/scripts/run_vitest.sh" "$TMP/vitest" run >/dev/null 2>&1; then
   fail "CI TypeScript tests accepted missing dependencies"

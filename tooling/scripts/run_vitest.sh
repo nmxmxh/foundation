@@ -116,7 +116,7 @@ fi
       esac
     done
     worker_count="${FOUNDATION_VITEST_WORKERS:-0}"
-    if [[ "$has_workers" -eq 0 && "$worker_count" == <-> && "$worker_count" -gt 0 ]]; then
+    if [[ "$has_workers" -eq 0 && "$worker_count" =~ ^[0-9]+$ && "$worker_count" -gt 0 ]]; then
       args+=("--maxWorkers=${worker_count}")
     fi
     if [[ "$has_file_parallelism" -eq 0 ]]; then
@@ -139,6 +139,6 @@ fi
     node_args+=("--expose-gc")
     export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--expose-gc"
   fi
-  "$node_bin" "${node_args[@]}" "$vitest_cli" "${args[@]}"
+  "$node_bin" ${node_args[@]+"${node_args[@]}"} "$vitest_cli" "${args[@]}"
   printf '[OK] vitest %s\n' "$package_dir"
 )
