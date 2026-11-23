@@ -273,6 +273,7 @@ Ovasabi uses a transport ladder. Pick the lowest layer that preserves the requir
 5. Benchmark the raw lane and the adapter lane separately. Raw frame dispatch tracks router and binary codec cost; typed frame adapter benchmarks include protobuf decode/encode plus bounded handler execution.
 6. Browser runtime lanes use `sab -> wasm -> transferable -> ws -> http -> postMessage` according to availability and observed failure.
 7. Long-lived sockets must enforce read limits, deadlines, ping/pong health, write queue bounds, topic authorization, auth expiry handling, and cleanup on close.
+   They must also drain on shutdown, because `http.Server.Shutdown` does not close hijacked sockets. `httpserver.DrainWebSockets` sends close code 1001 at a paced rate and waits for cleanup.
 8. Backpressure is part of the contract. Use queue depth limits, acquire timeouts, load shedding, circuit breakers, and graceful rejection before overload becomes memory growth.
 9. Connection lifecycle observability should cover DNS, dial, TLS handshake, protocol negotiation, read/write latency, disconnect cause, and retry path for external dependencies.
 10. Use buffered readers/writers for high-volume stream I/O where it reduces syscalls without delaying latency-sensitive flushes.
@@ -289,6 +290,12 @@ Ovasabi uses a transport ladder. Pick the lowest layer that preserves the requir
 16. In TypeScript byte lanes, prefer `subarray` views for same-owner, same-lifetime reads and `slice` copies for retained chunks, worker transfer boundaries, or any path where later mutation would violate the contract.
 17. Kernel accelerators follow one shape, and `server-kit/go/kernellane` is their home: a real fast path behind a build tag, a cached capability probe that tests behaviour rather than a flag, a behaviour-preserving portable fallback, and a public API that exposes no OS-specific type. A failed accelerator degrades, never errors. Current rungs: `CloneFile` (reflink, then `copy_file_range`, then userspace — reporting which lane actually ran), `CopyFile` (`copy_file_range`), `MultipathDialer`/`MultipathListenConfig` (MPTCP), and `ReusePortListenConfig` (`SO_REUSEPORT`, moving accept fan-out into the kernel). Every accelerator needs a parity test proving the fast path and the fallback produce identical results, and cross-platform claims need a probe rather than an assumption: `SO_REUSEPORT` load-balances on Linux 3.9+ but hands all connections to the most recent binder on Darwin, so distribution fairness is not portable.
 18. Do not add an accelerator that the standard library already provides. Go's `io.Copy` already selects `sendfile` and `splice` for the file-to-socket and socket-to-socket cases; wrapping them again adds a maintenance surface and no speed. Add a rung only where the stdlib genuinely leaves the capability unreachable, as with `SO_REUSEPORT` and reflink.
+19. Give each long-lived connection a measured idle-memory budget. At scale, the idle cost decides capacity, not the active cost.
+    - Measure live heap plus goroutine stacks after GC, per connection, over a sample. `httpserver/ws_idle_memory_test.go` is the reference guard.
+    - Do not park the net/http goroutine for the life of a hijacked socket. It holds the request, the middleware stack, and the net/http buffers.
+    - Lend frame buffers from a pool for the length of one frame. Do not hold them per connection.
+    - Do not use a buffered channel as a per-connection queue. It allocates every slot at creation. Use a queue that grows on demand with the same bound (`httpserver/ws_send_queue.go`).
+    - Kernel memory per socket (about 3.4 KB on Linux) is outside the Go budget. Kernel bypass (AF_XDP, DPDK) is the only way to remove it. Keep that in the optional packet-ring lane (`docs/runtime_foundation.md`).
 
 ## PostgreSQL performance
 

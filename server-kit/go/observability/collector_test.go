@@ -1,6 +1,8 @@
 package observability
 
 import (
+	"bufio"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -202,5 +204,33 @@ func TestRecordOpStateDoesNotAllocate(t *testing.T) {
 	}
 	if snapshot.Redis.Count["xadd|ok"] == 0 {
 		t.Fatal("redis snapshot lost the op|state string key contract")
+	}
+}
+
+// hijackableWriter is a ResponseWriter that supports Hijack, like a real HTTP/1.1 connection.
+type hijackableWriter struct {
+	http.ResponseWriter
+}
+
+func (hijackableWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	server, client := net.Pipe()
+	_ = client.Close()
+	return server, nil, nil
+}
+
+// A WebSocket upgrade writes 101 to the hijacked socket, so the recorder must record 101, not 200.
+func TestHTTPMiddlewareRecordsSwitchingProtocolsOnHijack(t *testing.T) {
+	Default().Reset()
+	handler := HTTPMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Fatalf("hijack: %v", err)
+		}
+		_ = conn.Close()
+	}))
+	handler.ServeHTTP(hijackableWriter{httptest.NewRecorder()}, httptest.NewRequest(http.MethodGet, "/ws", nil))
+	count := Default().Snapshot().HTTP.RequestCount
+	if count["GET /ws 101"] != 1 {
+		t.Fatalf("hijacked upgrade recorded as %+v, want GET /ws 101", count)
 	}
 }

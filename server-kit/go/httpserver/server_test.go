@@ -246,7 +246,7 @@ func TestEnqueueWSRecordsBackpressureFailure(t *testing.T) {
 	srv := newTestWSRuntimeServer(1)
 	conn := &wsConnection{
 		id:   "blocked",
-		send: make(chan wsOutbound),
+		send: newWSSendQueue(0),
 	}
 
 	err := srv.enqueueWS(conn, websocket.TextMessage, []byte("payload"))

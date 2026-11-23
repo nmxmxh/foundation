@@ -32,6 +32,19 @@ All notable changes to Foundation will be documented in this file.
 
 ### Fixed
 
+- **httpserver**: an idle WebSocket connection holds about 14.7 KB of Go memory, down from about 45.5 KB (mid-range tier, 2 KB buffers).
+  - The read loop now runs on its own goroutine, and the upgrade handler returns. Before, the net/http goroutine stayed parked for the life of the socket. It held a deep middleware stack and the 4 KB net/http read and write buffers.
+  - The upgrader lends write buffers from a `sync.Pool`, so an idle socket holds no write buffer.
+  - The outbound queue grows on demand. The 128-slot channel allocated about 4 KB on each socket at creation. The depth limit and the drop-on-full error do not change.
+  - **NOTE:** the connection context keeps request values but not request cancellation. Middleware that runs after `ServeHTTP` now sees the upgrade, not the socket close. Connection lifetime metrics are in `wsmetrics`.
+  - **CAUTION:** net/http no longer recovers a panic from a WebSocket handler. `serveWSConnection` recovers it, closes that socket, and releases its slot.
+  - `ws_idle_memory_test.go` holds a per-connection byte budget, a write-pool check, and a panic isolation test. Each guard was proved by a planted regression.
+- **httpserver**: `Run` and `Serve` drain WebSockets on shutdown. Before, `http.Server.Shutdown` left hijacked sockets open, so a process exit dropped them with no close frame and lost the `OnConnectionClosed` cleanup.
+  - The new public `DrainWebSockets(ctx)` rejects new upgrades with 503, sends close code 1001 to each socket, and waits for each socket and cleanup callback to end.
+  - Closes are paced at 1 ms per socket, up to `WSDrainSpread` (5 seconds) or half the time to the deadline. This spreads client reconnects.
+  - A client that does not answer the close frame is closed after 2 seconds or at the deadline.
+  - **Contract change:** `Run` and `Serve` return an error when the drain does not finish in the 30-second shutdown budget. An application with its own `http.Server` must call `DrainWebSockets`.
+- **observability**: `HTTPMiddleware` records a hijacked upgrade as 101. Before, every WebSocket upgrade was counted as 200.
 - **runtimehost**: a cancelled `ExecuteBlob` keeps its worker until the kernel ends. **WARNING:** before, the next caller reused an arena that the abandoned kernel could still write, so results could be corrupted. `ArenaPool` now leases any free worker. The new `AcquireContext` and `ExecuteBlob` stop waiting when the context ends.
 - **runtime-sdk**: WebGPU dispatches bind the exact batch size. **WARNING:** before, a pooled buffer larger than the batch was bound whole, so `arrayLength` was too large and a shader could read data from an earlier dispatch.
 - **hermes**: `GetColumnarBatch`, `GetColumnarBatchWhere`, and sealed tables no longer use an arena from the context. **WARNING:** before, a kept batch or a cached sealed table could point at reused request memory, and parallel reads in one request raced. Use the new `GetColumnarBatchInArena` or `GetColumnarBatchWhereInArena` to pass an arena explicitly.

@@ -652,8 +652,15 @@ func (s *Server) runServer(srv *http.Server, listener net.Listener, ctx context.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
+	// Shutdown does not close hijacked sockets, so the WebSocket drain runs beside it.
+	drained := make(chan error, 1)
+	go func() { drained <- s.DrainWebSockets(shutdownCtx) }()
+
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("shutdown: %w", err)
+	}
+	if err := <-drained; err != nil {
+		return fmt.Errorf("drain websockets: %w", err)
 	}
 
 	s.log.Info("server stopped")

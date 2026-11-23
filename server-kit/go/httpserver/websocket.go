@@ -40,6 +40,12 @@ type wsRuntime struct {
 	router        *wsrouting.Router
 	metrics       *wsmetrics.Collector
 	startedAt     time.Time
+
+	// draining rejects new upgrades after DrainWebSockets starts.
+	draining atomic.Bool
+	// cleanupPending counts unregisters and OnConnectionClosed callbacks that still run.
+	// It goes up before connectionCnt goes down, so a drain that sees no sockets also sees the cleanup.
+	cleanupPending atomic.Int64
 }
 
 // wsDecompressionRatioCeiling caps how far an inbound frame may expand past
@@ -55,6 +61,8 @@ type wsRawConn interface {
 	WriteMessage(messageType int, data []byte) error
 	ReadMessage() (messageType int, p []byte, err error)
 	SetWriteDeadline(t time.Time) error
+	SetReadDeadline(t time.Time) error
+	WriteControl(messageType int, data []byte, deadline time.Time) error
 	Close() error
 }
 
@@ -63,9 +71,11 @@ type wsConnection struct {
 	deviceID string
 	ip       string
 	conn     wsRawConn
-	send     chan wsOutbound
+	send     *wsSendQueue
 	cancel   context.CancelFunc
 	reserved bool
+	// goingAway is set when a drain sends the close frame, so each socket gets one close frame.
+	goingAway atomic.Bool
 
 	mu            sync.RWMutex
 	authenticated bool
@@ -95,6 +105,10 @@ func newWSRuntime() *wsRuntime {
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  cfg.ScaleBuffer(1024),
 			WriteBufferSize: cfg.ScaleBuffer(1024),
+			// The pool lends a write buffer for one frame only.
+			// An idle connection holds no write buffer, so pool size follows active writers.
+			// NOTE: one pool serves one buffer size. Gorilla requires this.
+			WriteBufferPool: &sync.Pool{},
 			CheckOrigin: func(r *http.Request) bool {
 				return checkSameOrigin(r)
 			},
@@ -187,6 +201,13 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.ws.draining.Load() {
+		domainerr.WriteHTTP(w, domainerr.Unavailable("ws_draining", "server is shutting down"), domainerr.ResponseOptions{
+			Status: http.StatusServiceUnavailable,
+		})
+		return
+	}
+
 	if !s.reserveWSConnectionSlot() {
 		domainerr.WriteHTTP(w, domainerr.Unavailable("ws_capacity_reached", "websocket capacity reached"), domainerr.ResponseOptions{
 			Status: http.StatusServiceUnavailable,
@@ -213,13 +234,15 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		deviceID = connectionID
 	}
 
-	ctx, cancel := context.WithCancel(r.Context())
+	// The connection outlives this handler, so it keeps request values but not request cancellation.
+	// net/http cancels the request context when the handler returns.
+	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
 	wsConn := &wsConnection{
 		id:        connectionID,
 		deviceID:  deviceID,
 		ip:        ip,
 		conn:      conn,
-		send:      make(chan wsOutbound, s.wsWriteQueueDepth),
+		send:      newWSSendQueue(s.wsWriteQueueDepth),
 		cancel:    cancel,
 		reserved:  true,
 		createdAt: time.Now().UTC(),
@@ -270,7 +293,6 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	defer s.unregisterWSConnection(ctx, wsConn)
 
 	conn.SetReadLimit(s.wsReadLimitBytes)
 	if err := conn.SetReadDeadline(time.Now().Add(s.wsPingInterval * 2)); err != nil {
@@ -282,7 +304,30 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 
 	go s.runWSWriter(ctx, wsConn)
 	s.sendWSAck(wsConn)
-	s.runWSReader(ctx, wsConn)
+	go s.serveWSConnection(ctx, wsConn)
+	// A drain that started during this upgrade may have missed the socket. Close it here.
+	if s.ws.draining.Load() {
+		s.closeWSGoingAway(wsConn)
+	}
+}
+
+// serveWSConnection runs the read loop on its own goroutine and unregisters the connection at the end.
+//
+// The handler returns after the upgrade so net/http can release its serving goroutine.
+// That goroutine has a deep middleware stack and holds the 4 KB net/http read and write buffers.
+// Keeping it parked for the life of the socket cost about 25 KB per idle connection.
+// ws_idle_memory_test.go holds the per-connection budget.
+//
+// net/http recovered handler panics before this change. This goroutine must do the same,
+// or one bad dispatch stops the process.
+func (s *Server) serveWSConnection(ctx context.Context, conn *wsConnection) {
+	defer s.unregisterWSConnection(ctx, conn)
+	defer func() {
+		if rec := recover(); rec != nil {
+			s.log.Error("websocket reader panic", "connection_id", conn.id, "panic", fmt.Sprint(rec))
+		}
+	}()
+	s.runWSReader(ctx, conn)
 }
 
 func (s *Server) reserveWSConnectionSlot() bool {
@@ -345,6 +390,13 @@ func (s *Server) unregisterWSConnection(ctx context.Context, conn *wsConnection)
 	if conn == nil || s.ws == nil {
 		return
 	}
+	s.ws.cleanupPending.Add(1)
+	callbackOwnsCleanup := false
+	defer func() {
+		if !callbackOwnsCleanup {
+			s.ws.cleanupPending.Add(-1)
+		}
+	}()
 	if conn.cancel != nil {
 		conn.cancel()
 	}
@@ -385,7 +437,9 @@ func (s *Server) unregisterWSConnection(ctx context.Context, conn *wsConnection)
 		auth := conn.authSnapshot()
 		if auth.authenticated && auth.userID != "" {
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), WSDisconnectBudget)
+			callbackOwnsCleanup = true
 			go func() {
+				defer s.ws.cleanupPending.Add(-1)
 				defer cancel()
 				s.onConnectionClosed(cleanupCtx, ConnectionClosed{
 					ConnectionID:   conn.id,
@@ -501,23 +555,9 @@ func (s *Server) runWSWriter(ctx context.Context, conn *wsConnection) {
 		select {
 		case <-ctx.Done():
 			return
-		case outbound, ok := <-conn.send:
-			if !ok {
+		case <-conn.send.wake():
+			if !s.drainWSSendQueue(conn) {
 				return
-			}
-			if err := conn.conn.SetWriteDeadline(time.Now().Add(15 * time.Second)); err != nil {
-				s.log.Warn("failed to set websocket write deadline", "connection_id", conn.id, "error", err)
-				return
-			}
-			if err := conn.conn.WriteMessage(outbound.messageType, outbound.payload); err != nil {
-				if s.ws != nil && s.ws.metrics != nil {
-					s.ws.metrics.RecordMessageFailed()
-				}
-				return
-			}
-			// Record message sent
-			if s.ws != nil && s.ws.metrics != nil {
-				s.ws.metrics.RecordMessageSent(int64(len(outbound.payload)))
 			}
 		case <-ticker.C:
 			if err := conn.conn.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
@@ -529,6 +569,43 @@ func (s *Server) runWSWriter(ctx context.Context, conn *wsConnection) {
 			}
 		}
 	}
+}
+
+// drainWSSendQueue writes the frames that wait, at most one queue limit per wake.
+// The bound lets the writer see cancellation and pings during a long burst.
+// It returns false when a write fails and the writer must stop.
+func (s *Server) drainWSSendQueue(conn *wsConnection) bool {
+	for range conn.send.limit {
+		outbound, ok := conn.send.pop()
+		if !ok {
+			return true
+		}
+		if !s.writeWSOutbound(conn, outbound) {
+			return false
+		}
+	}
+	if conn.send.pending() > 0 {
+		conn.send.signal()
+	}
+	return true
+}
+
+// writeWSOutbound writes one data frame. It returns false when the writer must stop.
+func (s *Server) writeWSOutbound(conn *wsConnection, outbound wsOutbound) bool {
+	if err := conn.conn.SetWriteDeadline(time.Now().Add(15 * time.Second)); err != nil {
+		s.log.Warn("failed to set websocket write deadline", "connection_id", conn.id, "error", err)
+		return false
+	}
+	if err := conn.conn.WriteMessage(outbound.messageType, outbound.payload); err != nil {
+		if s.ws != nil && s.ws.metrics != nil {
+			s.ws.metrics.RecordMessageFailed()
+		}
+		return false
+	}
+	if s.ws != nil && s.ws.metrics != nil {
+		s.ws.metrics.RecordMessageSent(int64(len(outbound.payload)))
+	}
+	return true
 }
 
 func (s *Server) sendWSAck(conn *wsConnection) {
@@ -826,15 +903,13 @@ func (s *Server) enqueueWSEnvelope(conn *wsConnection, envelope events.Envelope)
 }
 
 func (s *Server) enqueueWS(conn *wsConnection, messageType int, payload []byte) error {
-	select {
-	case conn.send <- wsOutbound{messageType: messageType, payload: payload}:
+	if conn.send.push(wsOutbound{messageType: messageType, payload: payload}) {
 		return nil
-	default:
-		if s.ws != nil && s.ws.metrics != nil {
-			s.ws.metrics.RecordMessageFailed()
-		}
-		return errors.New("websocket outbound queue full")
 	}
+	if s.ws != nil && s.ws.metrics != nil {
+		s.ws.metrics.RecordMessageFailed()
+	}
+	return errors.New("websocket outbound queue full")
 }
 
 func (s *Server) sendWSDomainError(conn *wsConnection, err error, correlationID string) {

@@ -975,7 +975,7 @@ func TestEnqueueWSBackpressure(t *testing.T) {
 	s := newSmokeServer(t)
 	conn := &wsConnection{
 		id:   "conn_bp",
-		send: make(chan wsOutbound), // unbuffered, no writer -> always full
+		send: newWSSendQueue(0), // zero depth, no writer -> always full
 	}
 	env := requested("identity:ping:v1:ack", extension.Object{})
 	if err := s.enqueueWSEnvelope(conn, env); err == nil {
@@ -1092,7 +1092,11 @@ func (f *failingWSConn) ReadMessage() (int, []byte, error) {
 	return 0, nil, errors.New("closed")
 }
 func (f *failingWSConn) SetWriteDeadline(time.Time) error { return nil }
-func (f *failingWSConn) Close() error                     { f.closed = true; return nil }
+func (f *failingWSConn) SetReadDeadline(time.Time) error  { return nil }
+func (f *failingWSConn) WriteControl(int, []byte, time.Time) error {
+	return f.writeErr
+}
+func (f *failingWSConn) Close() error { f.closed = true; return nil }
 
 // TestRunWSWriterRecordsFailureOnWriteError covers the writer's disconnect path:
 // a queued frame whose write fails must record a failed-message metric and stop
@@ -1104,9 +1108,11 @@ func TestRunWSWriterRecordsFailureOnWriteError(t *testing.T) {
 	conn := &wsConnection{
 		id:   "writer-fail",
 		conn: &failingWSConn{writeErr: errors.New("broken pipe")},
-		send: make(chan wsOutbound, 1),
+		send: newWSSendQueue(1),
 	}
-	conn.send <- wsOutbound{messageType: websocket.TextMessage, payload: []byte("frame")}
+	if !conn.send.push(wsOutbound{messageType: websocket.TextMessage, payload: []byte("frame")}) {
+		t.Fatal("push into an empty queue failed")
+	}
 
 	done := make(chan struct{})
 	go func() {
