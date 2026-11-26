@@ -53,5 +53,13 @@ echo "== river_job: oldest available job age =="
 psql_query "SELECT coalesce(max(now() - created_at), interval '0') AS oldest_available FROM river_job WHERE state = 'available';"
 
 echo
+echo "== pg_stat_user_tables: HOT update ratio for update-heavy tables (below 50% needs review) =="
+psql_query "SELECT relname, n_tup_upd, n_tup_hot_upd, round(n_tup_hot_upd * 100.0 / nullif(n_tup_upd, 0), 2) AS hot_pct FROM pg_stat_user_tables WHERE n_tup_upd > 0 ORDER BY n_tup_upd DESC LIMIT ${LIMIT};"
+
+echo
+echo "== pg_stat_activity: backends that hold the xmin horizon =="
+psql_query "SELECT pid, application_name, state, age(backend_xmin) AS xmin_age, now() - xact_start AS xact_time FROM pg_stat_activity WHERE backend_type = 'client backend' AND backend_xmin IS NOT NULL ORDER BY age(backend_xmin) DESC LIMIT ${LIMIT};"
+
+echo
 echo "NOTE: run VACUUM ANALYZE or check autovacuum output if n_dead_tup is high;"
 echo "River's maintainer (job cleaner + reindexer) requires an elected leader to prune."

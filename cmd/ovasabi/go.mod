@@ -1,3 +1,3 @@
 module github.com/nmxmxh/foundation/cmd/ovasabi
 
-go 1.26.10
+go 1.26.11

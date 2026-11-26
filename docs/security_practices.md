@@ -116,29 +116,35 @@ Every exposed feature should add tests for the vulnerability families it touches
 11. Pre-index static route capabilities into 64-bit `security.CapabilityMask` bitmaps. Bitwise evaluation `(ActorMask & RequiredMask) == RequiredMask` enforces fail-closed authorization in O(1) CPU time with zero heap allocations, avoiding string traversal in hot request handlers.
 12. Every projected scope names its audience. Where a record belongs to particular parties, declare `projectiongw.AudiencePolicy{Mode: AudiencePerRecord}` and set `AudienceConfig.Strict` once every scope is declared, so a scope someone forgot is refused instead of broadcast. Materialize only the fields consumers render: what was never projected cannot leak. See `docs/projection_freshness_contract.md`.
 
-## Advisory 2026-10-20: Rust WASM Hosts
+## Advisory 2026-11-24: Rust WASM Hosts
 
-Wasmtime 36.0.14 is affected by critical Cranelift sandbox-escape advisories.
-Foundation requires Wasmtime 36.0.20 in the optional host lane.
+Wasmtime 36.0.20 is affected by `RUSTSEC-2026-0566`, `RUSTSEC-2026-0569`, and `RUSTSEC-2026-0571`.
+Foundation requires Wasmtime 36.0.21 or a later compatible patch in the optional host lane.
 The [Rust runtime practices](rust_runtime_practices.md#dependency-security) define the minimum and audit gate.
+The [Rust security evidence](evidence/rust_security_2026-11-24.md) states local audit scope and validation limits.
 Rebuild affected native hosts and applications before claiming deployed protection.
 
-## Advisory 2026-10-20: Go Certificate Verification
+## Advisory 2026-11-24: Go Standard Library and Dependencies
 
-CVE-2026-111943 affects certificate verification in `crypto/x509`.
-The Go team blocks selected intermediate certificates because of security concerns.
-Use Go 1.26.10 or Go 1.27.3, or a later patched release.
-See the [official issue](https://github.com/golang/go/issues/82345) and [release history](https://go.dev/doc/devel/release#go1.26.10).
+[GO-2026-6859](https://pkg.go.dev/vuln/GO-2026-6859) affects `net/http` in Go 1.26.10.
+Use Go 1.26.11 or a later patched release.
 
-Foundation requires Go 1.26.10 through module requirements and build defaults.
+Foundation requires Go 1.26.11 through module requirements and build defaults.
 `tooling/versions.tsv` defines the exact baseline.
 The consistency guard compares complete patch versions.
 The managed `go_security` patch raises application requirements and preserves newer module requirements.
 It updates Go defaults in Docker, Compose, and environment files.
 It preserves unrelated application configuration.
 
+Foundation `server-kit/go` also requires these patched dependency minimums:
+
+- `go.opentelemetry.io/otel` (and `sdk`, `trace`, exporters): `v1.47.0` (`GO-2026-6974`, `GO-2026-6975`)
+- `github.com/andybalholm/brotli`: `v1.2.7` (`GO-2026-6888`)
+- `github.com/klauspost/compress`: `v1.20.5` (`GO-2026-6865`)
+- `github.com/gorilla/websocket`: `v1.5.4-0.20240701034025-d67f41855da4` (`GO-2026-6278`)
+
 WARNING: Existing binaries retain their compiled standard library.
-Rebuild and redeploy every Go server, worker, command, and container that verifies certificates.
+Rebuild and redeploy every Go server, worker, command, and container that serves HTTP or verifies certificates.
 Inspect each deployed executable with `go version -m` after replacement.
 Verify critical outbound TLS connections with the rebuilt application.
 Do not bypass certificate verification when a blocked chain fails.
@@ -147,7 +153,7 @@ Run `govulncheck ./...` with the patched toolchain for each application module.
 Require successful database retrieval before declaring a scan complete.
 A clean scan does not replace the minimum toolchain requirement.
 New advisories can precede vulnerability database publication.
-The [evidence record](evidence/go_security_2026-10-20.md) states local coverage and deployment limits.
+The [evidence record](evidence/go_security_2026-11-24.md) states local coverage and deployment limits.
 
 ## Advisory 2026-09-08: Projection Reads Authorized By Tenant Only
 

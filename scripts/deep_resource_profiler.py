@@ -6,6 +6,8 @@ Foundation standard agent diagnostic kit for zero-footprint fleet audits:
   2. Memory & Cache: Buffer cache hit ratio, index hit ratio, temp file spills.
   3. Dead Tuples: Top bloat leaders, live vs dead tuple ratios.
   4. River Queue Health: State distribution, queue backlog, retention bloat.
+  5. Write Amplification: WAL bytes per statement, HOT update ratio.
+  6. Connection Hygiene: session churn, held xmin horizons, role timeouts.
 
 Safety Guarantee:
   - All queries use explicit read-only transactions and a 5-second statement timeout.
@@ -208,6 +210,134 @@ def audit_river_queue(opts: argparse.Namespace) -> Dict[str, Any]:
     }
 
 
+def audit_wal_by_statement(opts: argparse.Namespace) -> Dict[str, Any]:
+    """Statements that write the most WAL (needs pg_stat_statements)."""
+    # The view exists after CREATE EXTENSION, but reading it fails unless the
+    # library is also preloaded. Check both before the query.
+    check = run_query(
+        "SELECT to_regclass('pg_stat_statements') AS view_exists, "
+        "current_setting('shared_preload_libraries') LIKE '%pg_stat_statements%' AS preloaded;",
+        opts,
+    )
+    if not check or not check[0].get("view_exists"):
+        return {"status": "pg_stat_statements not installed"}
+    if check[0].get("preloaded") != "t":
+        return {"status": "pg_stat_statements not in shared_preload_libraries"}
+    sql = f"""
+    SELECT
+        queryid,
+        calls,
+        rows,
+        wal_bytes,
+        pg_size_pretty(wal_bytes) AS wal_size,
+        ROUND(total_exec_time::numeric, 1) AS total_exec_ms,
+        LEFT(regexp_replace(query, '[[:space:]]+', ' ', 'g'), 80) AS query
+    FROM pg_stat_statements
+    WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+    ORDER BY wal_bytes DESC
+    LIMIT {opts.limit};
+    """
+    return {"statements": run_query(sql, opts)}
+
+
+def audit_hot_updates(opts: argparse.Namespace) -> List[Dict[str, Any]]:
+    """Update-heavy tables and their HOT ratio. Below 50% suggests an indexed hot column."""
+    sql = f"""
+    SELECT
+        relname AS table_name,
+        n_tup_upd,
+        n_tup_hot_upd,
+        n_tup_newpage_upd,
+        ROUND(n_tup_hot_upd * 100.0 / NULLIF(n_tup_upd, 0), 2) AS hot_pct,
+        n_dead_tup
+    FROM pg_stat_user_tables
+    WHERE n_tup_upd > 0
+    ORDER BY n_tup_upd DESC
+    LIMIT {opts.limit};
+    """
+    return run_query(sql, opts)
+
+
+def audit_session_churn(opts: argparse.Namespace) -> Dict[str, Any]:
+    """Session counters since the last stats reset. High abandoned or fatal counts mean pool churn."""
+    sql = """
+    SELECT
+        sessions,
+        sessions_abandoned,
+        sessions_fatal,
+        sessions_killed,
+        stats_reset
+    FROM pg_stat_database
+    WHERE datname = current_database();
+    """
+    rows = run_query(sql, opts)
+    return rows[0] if rows else {}
+
+
+def audit_horizon_holders(opts: argparse.Namespace) -> List[Dict[str, Any]]:
+    """Backends that hold the xmin horizon and block VACUUM cleanup."""
+    sql = f"""
+    SELECT
+        pid,
+        application_name,
+        state,
+        age(backend_xmin) AS xmin_age,
+        age(backend_xid) AS xid_age,
+        date_trunc('second', now() - xact_start)::text AS xact_time
+    FROM pg_stat_activity
+    WHERE backend_type = 'client backend'
+      AND (backend_xmin IS NOT NULL OR backend_xid IS NOT NULL)
+      AND pid <> pg_backend_pid()
+    ORDER BY greatest(age(backend_xmin), age(backend_xid)) DESC
+    LIMIT {opts.limit};
+    """
+    return run_query(sql, opts)
+
+
+ROLE_TIMEOUT_SETTINGS = (
+    "statement_timeout",
+    "idle_in_transaction_session_timeout",
+    "transaction_timeout",
+)
+
+
+def audit_role_timeouts(opts: argparse.Namespace) -> List[Dict[str, Any]]:
+    """Login roles that have no limit for a timeout. A value of 0 counts as no limit."""
+    sql = """
+    SELECT
+        r.rolname AS role_name,
+        current_setting('server_version_num')::int AS server_version,
+        COALESCE(string_agg(c.setting, ';'), '') AS settings
+    FROM pg_roles r
+    LEFT JOIN pg_db_role_setting s
+           ON s.setrole = r.oid
+          AND s.setdatabase IN (0, (SELECT oid FROM pg_database WHERE datname = current_database()))
+    LEFT JOIN LATERAL unnest(s.setconfig) AS c(setting) ON true
+    WHERE r.rolcanlogin AND r.rolname NOT LIKE 'pg\\_%'
+    GROUP BY r.rolname
+    ORDER BY r.rolname
+    LIMIT 1000;
+    """
+    return role_timeout_gaps(run_query(sql, opts))
+
+
+def role_timeout_gaps(rows: List[Dict[str, str]]) -> List[Dict[str, Any]]:
+    gaps = []
+    for row in rows:
+        settings = {}
+        for entry in filter(None, row.get("settings", "").split(";")):
+            name, _, value = entry.partition("=")
+            settings[name.strip().lower()] = value.strip().strip("'\"")
+        required = list(ROLE_TIMEOUT_SETTINGS)
+        if int(row.get("server_version") or 0) < 170000:
+            required.remove("transaction_timeout")
+        missing = [name for name in required
+                   if settings.get(name, "").rstrip("msinhd") in ("", "0")]
+        if missing:
+            gaps.append({"role_name": row["role_name"], "missing": ",".join(missing)})
+    return gaps
+
+
 def format_table(headers: List[str], rows: List[Dict[str, Any]]) -> str:
     if not rows:
         return "  (none)\n"
@@ -223,6 +353,41 @@ def format_table(headers: List[str], rows: List[Dict[str, Any]]) -> str:
         for row in rows
     ]
     return f"{header_line}\n{sep_line}\n" + "\n".join(data_lines) + "\n"
+
+
+def print_write_and_connection_sections(wal_stats: Dict[str, Any], hot_stats: List[Dict[str, Any]],
+                                        churn_stats: Dict[str, Any], horizon_stats: List[Dict[str, Any]],
+                                        role_gaps: List[Dict[str, Any]]) -> None:
+    print("\n--- 5. WAL Volume by Statement ---")
+    if "status" in wal_stats:
+        print(f"  {wal_stats['status']}")
+    else:
+        print(format_table(["queryid", "calls", "rows", "wal_size", "total_exec_ms", "query"],
+                           wal_stats.get("statements", [])))
+
+    print("--- 6. HOT Update Ratio (update-heavy tables) ---")
+    print(format_table(["table_name", "n_tup_upd", "n_tup_hot_upd", "n_tup_newpage_upd", "hot_pct", "n_dead_tup"],
+                       hot_stats))
+    for row in hot_stats:
+        hot_pct = row.get("hot_pct")
+        if hot_pct and float(hot_pct) < 50.0:
+            print(f"  [WARNING] {row.get('table_name')}: HOT ratio {hot_pct}% < 50%. "
+                  "Check for an index on an updated column or a full fillfactor.")
+
+    print("--- 7. Session Churn (since stats reset) ---")
+    if churn_stats:
+        for key in ("sessions", "sessions_abandoned", "sessions_fatal", "sessions_killed", "stats_reset"):
+            print(f"  {key}: {churn_stats.get(key) or ('never' if key == 'stats_reset' else '0')}")
+    else:
+        print("  (unable to retrieve session statistics)")
+
+    print("\n--- 8. Transaction Horizon Holders ---")
+    print(format_table(["pid", "application_name", "state", "xmin_age", "xid_age", "xact_time"], horizon_stats))
+
+    print("--- 9. Login Roles Without Timeout Limits ---")
+    print(format_table(["role_name", "missing"], role_gaps))
+    if role_gaps:
+        print("  [WARNING] Unlimited role timeouts. Apply database.ApplyRoleTimeoutCeilings or ALTER ROLE ... SET.")
 
 
 def main() -> int:
@@ -249,6 +414,11 @@ def main() -> int:
         scan_stats = audit_scan_efficiency(opts)
         unused_indexes = audit_unused_indexes(opts)
         river_stats = audit_river_queue(opts)
+        wal_stats = audit_wal_by_statement(opts)
+        hot_stats = audit_hot_updates(opts)
+        churn_stats = audit_session_churn(opts)
+        horizon_stats = audit_horizon_holders(opts)
+        role_gaps = audit_role_timeouts(opts)
     except Exception as e:
         print(f"Error executing profile audit: {e}", file=sys.stderr)
         return 1
@@ -258,6 +428,11 @@ def main() -> int:
         "scan_efficiency": scan_stats,
         "unused_indexes": unused_indexes,
         "river_queue": river_stats,
+        "wal_by_statement": wal_stats,
+        "hot_updates": hot_stats,
+        "session_churn": churn_stats,
+        "horizon_holders": horizon_stats,
+        "role_timeout_gaps": role_gaps,
     }
 
     if opts.json:
@@ -312,6 +487,7 @@ def main() -> int:
         else:
             print(f"  [OK] Completed jobs bounded ({completed_count} rows).")
 
+    print_write_and_connection_sections(wal_stats, hot_stats, churn_stats, horizon_stats, role_gaps)
     print("================================================================================")
     return 0
 

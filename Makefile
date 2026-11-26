@@ -524,7 +524,7 @@ bench-zerocopy-linux:
 	else \
 		docker run --rm -v "$$(pwd):/work" -w /work/server-kit/go \
 			-e GOCACHE=/tmp/gocache -e GOMODCACHE=/tmp/gomod -e TMPDIR=/tmp \
-			golang:1.26.10 sh -c \
+			golang:1.26.11 sh -c \
 			"go test ./hermessnapshot -v -run 'TestFileStore' && go test ./hermessnapshot -run '^$$' -bench BenchmarkFileStorePromoteLatest -benchmem -count=3"; \
 	fi
 
@@ -536,7 +536,7 @@ bench-ws-netlab:
 		-v "$$(go env GOMODCACHE):/gomod:ro" -e GOMODCACHE=/gomod -e GOPROXY=off -e GOFLAGS=-mod=readonly \
 		-e GOCACHE=/tmp/gocache -e TMPDIR=/tmp \
 		-e NETLAB_TRIALS="$${NETLAB_TRIALS:-9}" \
-		golang:1.26.10 bash tooling/scripts/ws_netlab.sh
+		golang:1.26.11 bash tooling/scripts/ws_netlab.sh
 
 # bench-ws-netlab-tuning compares cubic, BBR, tcp_slow_start_after_idle, and frame
 # gzip levels on mobile links (tooling/scripts/ws_netlab_tuning.sh). Docker Desktop's
@@ -563,7 +563,7 @@ bench-holepunch-linux:
 	else \
 		docker run --rm -v "$$(pwd):/work" -w /work/server-kit/go \
 			-e GOCACHE=/tmp/gocache -e GOMODCACHE=/tmp/gomod -e TMPDIR=/tmp \
-			golang:1.26.10 sh -c \
+			golang:1.26.11 sh -c \
 			"go test ./kernellane -v -run 'TestPunchHole' && go test ./kernellane -run '^$$' -bench BenchmarkPunchHole -benchmem -count=3"; \
 	fi
 

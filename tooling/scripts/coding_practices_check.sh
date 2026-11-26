@@ -84,6 +84,127 @@ check_no_match() {
   esac
 }
 
+check_no_match_with_waiver() {
+  local label="$1"
+  local waiver_token="$2"
+  local pattern="$3"
+  shift 3
+  local rc=0
+  rg --no-ignore-dot -n -e "$pattern" "$@" \
+    --glob '!**/generated/**' \
+    --glob '!**/*test*' \
+    --glob '!*_test.go' \
+    --glob '!**/node_modules/**' \
+    --glob '!**/dist/**' \
+    --glob '!**/target/**' \
+    --glob '!**/tooling/scripts/**' \
+    --glob '!**/scripts/checks/**' \
+    --glob '!**/docs/**' \
+    --glob '!**/data/**' \
+    >"$tmp_output" 2>"$tmp_output.err" || rc=$?
+  case "$rc" in
+    0)
+      local unwaived
+      unwaived="$(WAIVER_TOKEN="$waiver_token" perl -ne '
+        chomp;
+        next unless /^(.*):([0-9]+):(.*)$/;
+        my ($file, $line_no, $text) = ($1, $2, $3);
+        my $token = $ENV{WAIVER_TOKEN};
+        my $comment_re = qr{(?://|/\*|\*)\s*\Q$token\E};
+        if ($text =~ $comment_re) {
+          next;
+        }
+        my $prev = "";
+        if ($line_no > 1 && open my $fh, "<", $file) {
+          my $n = 0;
+          while (<$fh>) {
+            $n++;
+            if ($n == $line_no - 1) {
+              $prev = $_;
+              last;
+            }
+          }
+          close $fh;
+        }
+        next if $prev =~ $comment_re;
+        print "$_\n";
+      ' "$tmp_output")"
+      if [[ -n "$unwaived" ]]; then
+        echo "[FAIL] $label"
+        printf '%s\n' "$unwaived"
+        failed=1
+      else
+        echo "[OK] $label"
+      fi
+      ;;
+    1)
+      echo "[OK] $label"
+      ;;
+    *)
+      echo "[FAIL] $label (search error, rg exit $rc)"
+      cat "$tmp_output.err"
+      failed=1
+      ;;
+  esac
+}
+
+check_no_match_rust_before_tests() {
+  local label="$1"
+  local pattern="$2"
+  shift 2
+  : >"$tmp_output"
+  local files_tmp="$tmp_output.files"
+  local rc=0
+  rg --no-ignore-dot --files "$@" \
+    -g '*.rs' \
+    -g '!**/generated/**' \
+    -g '!**/*test*' \
+    -g '!**/tests/**' \
+    -g '!**/benches/**' \
+    -g '!**/examples/**' \
+    -g '!**/src/bin/**' \
+    -g '!**/build.rs' \
+    -g '!**/node_modules/**' \
+    -g '!**/dist/**' \
+    -g '!**/target/**' \
+    -g '!**/tooling/scripts/**' \
+    -g '!**/scripts/checks/**' \
+    -g '!**/docs/**' \
+    -g '!**/data/**' \
+    >"$files_tmp" 2>"$tmp_output.err" || rc=$?
+  case "$rc" in
+    0) ;;
+    1)
+      rm -f "$files_tmp"
+      echo "[OK] $label"
+      return 0
+      ;;
+    *)
+      rm -f "$files_tmp"
+      echo "[FAIL] $label (search error, rg exit $rc)"
+      cat "$tmp_output.err"
+      failed=1
+      return 0
+      ;;
+  esac
+  local file
+  while IFS= read -r file; do
+    [[ -n "$file" ]] || continue
+    awk -v pattern="$pattern" '
+      /^[[:space:]]*#\[cfg\(test\)\]/ { exit }
+      $0 ~ pattern { printf "%s:%d:%s\n", FILENAME, NR, $0 }
+    ' "$file" >>"$tmp_output"
+  done <"$files_tmp"
+  rm -f "$files_tmp"
+  if [[ -s "$tmp_output" ]]; then
+    echo "[FAIL] $label"
+    cat "$tmp_output"
+    failed=1
+  else
+    echo "[OK] $label"
+  fi
+}
+
 check_no_match_multiline() {
   local label="$1"
   local pattern="$2"
@@ -123,6 +244,127 @@ check_no_match_multiline() {
   esac
 }
 
+check_no_match_with_waiver() {
+  local label="$1"
+  local waiver_token="$2"
+  local pattern="$3"
+  shift 3
+  local rc=0
+  rg --no-ignore-dot -n -e "$pattern" "$@" \
+    --glob '!**/generated/**' \
+    --glob '!**/*test*' \
+    --glob '!*_test.go' \
+    --glob '!**/node_modules/**' \
+    --glob '!**/dist/**' \
+    --glob '!**/target/**' \
+    --glob '!**/tooling/scripts/**' \
+    --glob '!**/scripts/checks/**' \
+    --glob '!**/docs/**' \
+    --glob '!**/data/**' \
+    >"$tmp_output" 2>"$tmp_output.err" || rc=$?
+  case "$rc" in
+    0)
+      local unwaived
+      unwaived="$(WAIVER_TOKEN="$waiver_token" perl -ne '
+        chomp;
+        next unless /^(.*):([0-9]+):(.*)$/;
+        my ($file, $line_no, $text) = ($1, $2, $3);
+        my $token = $ENV{WAIVER_TOKEN};
+        my $comment_re = qr{(?://|/\*|\*)\s*\Q$token\E};
+        if ($text =~ $comment_re) {
+          next;
+        }
+        my $prev = "";
+        if ($line_no > 1 && open my $fh, "<", $file) {
+          my $n = 0;
+          while (<$fh>) {
+            $n++;
+            if ($n == $line_no - 1) {
+              $prev = $_;
+              last;
+            }
+          }
+          close $fh;
+        }
+        next if $prev =~ $comment_re;
+        print "$_\n";
+      ' "$tmp_output")"
+      if [[ -n "$unwaived" ]]; then
+        echo "[FAIL] $label"
+        printf '%s\n' "$unwaived"
+        failed=1
+      else
+        echo "[OK] $label"
+      fi
+      ;;
+    1)
+      echo "[OK] $label"
+      ;;
+    *)
+      echo "[FAIL] $label (search error, rg exit $rc)"
+      cat "$tmp_output.err"
+      failed=1
+      ;;
+  esac
+}
+
+check_no_match_rust_before_tests() {
+  local label="$1"
+  local pattern="$2"
+  shift 2
+  : >"$tmp_output"
+  local files_tmp="$tmp_output.files"
+  local rc=0
+  rg --no-ignore-dot --files "$@" \
+    -g '*.rs' \
+    -g '!**/generated/**' \
+    -g '!**/*test*' \
+    -g '!**/tests/**' \
+    -g '!**/benches/**' \
+    -g '!**/examples/**' \
+    -g '!**/src/bin/**' \
+    -g '!**/build.rs' \
+    -g '!**/node_modules/**' \
+    -g '!**/dist/**' \
+    -g '!**/target/**' \
+    -g '!**/tooling/scripts/**' \
+    -g '!**/scripts/checks/**' \
+    -g '!**/docs/**' \
+    -g '!**/data/**' \
+    >"$files_tmp" 2>"$tmp_output.err" || rc=$?
+  case "$rc" in
+    0) ;;
+    1)
+      rm -f "$files_tmp"
+      echo "[OK] $label"
+      return 0
+      ;;
+    *)
+      rm -f "$files_tmp"
+      echo "[FAIL] $label (search error, rg exit $rc)"
+      cat "$tmp_output.err"
+      failed=1
+      return 0
+      ;;
+  esac
+  local file
+  while IFS= read -r file; do
+    [[ -n "$file" ]] || continue
+    awk -v pattern="$pattern" '
+      /^[[:space:]]*#\[cfg\(test\)\]/ { exit }
+      $0 ~ pattern { printf "%s:%d:%s\n", FILENAME, NR, $0 }
+    ' "$file" >>"$tmp_output"
+  done <"$files_tmp"
+  rm -f "$files_tmp"
+  if [[ -s "$tmp_output" ]]; then
+    echo "[FAIL] $label"
+    cat "$tmp_output"
+    failed=1
+  else
+    echo "[OK] $label"
+  fi
+}
+
 check_absent_path() {
   local label="$1"
   # Not "path": in zsh that name is tied to PATH, and a local one hid git from
@@ -151,9 +393,9 @@ check_no_match "CP no goto in handwritten sources" "(^|[^.[:alnum:]_])goto[[:spa
 #   transport/transport.go    allocator-backed envelope ids; borrow WARNING on callers
 check_no_match "CP no unsafe in handwritten Go sources" "(\"unsafe\"|\\bunsafe\\.)" "$target" --glob '*.go' --glob '!**/*.pb.go' --glob '!**/foundation/runtime-sdk/**' --glob '!**/runtime-sdk/**' --glob '!**/server-kit/go/scratch/arena.go' --glob '!**/server-kit/go/kernellane/punch_darwin.go' --glob '!**/runtime-transport/go/transport/transport.go'
 check_no_match "CP JSON marshal/unmarshal errors checked" "(_\\s*=\\s*json\\.Unmarshal|[A-Za-z0-9_]+\\s*,\\s*_\\s*:=\\s*json\\.Marshal|_\\s*,\\s*[A-Za-z0-9_]+\\s*:=\\s*json\\.Marshal)" "$target" --glob '*.go'
-check_no_match "CP no unwrap/todo/dbg in Rust runtime code" "\\bunwrap\\s*\\(|todo!\\s*\\(|dbg!\\s*\\(" "$target" --glob '*.rs'
+check_no_match_rust_before_tests "CP no unwrap/todo/dbg in Rust runtime code" "(^|[^[:alnum:]_])(unwrap|todo!|dbg!)[[:space:]]*[(]" "$target"
 check_no_match "CP no blocking Atomics.wait on browser main/runtime code" "\\bAtomics\\.wait\\s*\\(" "$target" --glob '*.ts' --glob '*.tsx' --glob '*.js' --glob '*.jsx'
-check_no_match "CP no direct MutationObserver construction" "\\bnew\\s+([A-Za-z0-9_]+\\.)?MutationObserver\\s*\\(" "$target" --glob '*.ts' --glob '*.tsx' --glob '*.js' --glob '*.jsx'
+check_no_match_with_waiver "CP no direct MutationObserver construction" "cp:allow-mutation-observer" "\\bnew\\s+([A-Za-z0-9_]+\\.)?MutationObserver\\s*\\(" "$target" --glob '*.ts' --glob '*.tsx' --glob '*.js' --glob '*.jsx'
 check_no_match "CP no localeCompare on timestamp fields in frontend" "\\b(created_at|updated_at|timestamp)\\.localeCompare\\s*\\(" "$target" --glob '*.ts' --glob '*.tsx' --glob '*.js' --glob '*.jsx'
 check_no_match "CP no transition-all in frontend motion" "transition\\s*:\\s*['\"]?all\\b|transition-all" "$target" --glob '*.ts' --glob '*.tsx' --glob '*.css'
 check_no_match "CP no large runtime buffer expansion" "runtime.{0,32}buffer.{0,32}(8192|16384|32768|65536)|buffer.{0,32}runtime.{0,32}(8192|16384|32768|65536)" "$target" --glob '*.go' --glob '*.rs' --glob '*.ts' --glob '*.tsx'

@@ -778,7 +778,7 @@ Requirements:
 Enforcement:
 
 - ESLint restriction on direct `MutationObserver` construction with explicit local waiver requirement.
-- `scripts/checks/coding_practices_check.sh` blocks direct observer construction in generated project gates so the exception policy is not review-only.
+- `scripts/checks/coding_practices_check.sh` blocks direct observer construction unless waived by `// cp:allow-mutation-observer: <reason>` on the same or preceding line.
 - Reviewer gate on observer scope, cleanup, and feedback-loop risk.
 
 ### CP-32: Runtime communication must use foundation transport contracts

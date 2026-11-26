@@ -225,6 +225,12 @@ func (db *PostgresDB) UpsertRecordsBatch(ctx context.Context, records []DomainRe
 	if err != nil {
 		return nil, err
 	}
+	return db.upsertBatchInput(ctx, input)
+}
+
+// upsertBatchInput runs a built batch. The grouped UpsertRecord lane calls it
+// after it builds the input itself, so build errors are known to precede any write.
+func (db *PostgresDB) upsertBatchInput(ctx context.Context, input batchUpsertInput) ([]DomainRecord, error) {
 	out := input.out
 	rowFor := input.rowFor
 	domains := input.domains

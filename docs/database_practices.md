@@ -321,6 +321,8 @@ single-row path. For Foundation state-store writes, compare:
 Bound active database writers separately from pool capacity. Start with a small CPU-aware writer budget and measure saturation.
 On an eight-core M1 Pro, six writers beat 96 with the same 96-connection pool.
 The staged-load default uses at most six database writers above one core; see `docs/foundation_benchmarks.md`.
+CAUTION: that result is for batched writes. Six writers cap single-row autocommit writes at about 6,000 rows/s.
+For many small independent writes, use the group commit lane instead of a writer cap.
 Use `UpsertRecordsBatch` when a batch needs state-store change detection and returned timestamps.
 Its bounded lateral lookup reads the base row only for unchanged records.
 Measure this richer operation separately from `SendBatch` statements that omit those results.
@@ -532,6 +534,181 @@ State-machine candidates that deserve table-driven/property-style tests:
 15. Use `pgx.CopyFrom` or batched statements for high-volume writes. Per-row loops are acceptable only for small control-plane writes.
 16. Use `EXPLAIN (ANALYZE, BUFFERS, WAL, VERBOSE)` for slow or important queries on PostgreSQL 18 so CPU, memory, buffer, and WAL costs are visible.
 17. Enable `pg_stat_statements` in production and treat top total-time queries as optimization priorities, even if individual latency looks modest.
+
+## Role-level timeout ceilings
+
+PostgreSQL sets `statement_timeout`, `lock_timeout`,
+`idle_in_transaction_session_timeout`, `transaction_timeout`, and
+`idle_session_timeout` to 0 (no limit) by default.
+
+`ApplyPoolOptions` sends the lane budgets as connection startup parameters.
+Only connections from that pool get them. These clients get no limit:
+
+1. psql, `pg_dump`, migrations, and operator scripts.
+2. The River pool, which leaves out `statement_timeout` and `lock_timeout` on purpose.
+3. Any pool behind PgBouncer in transaction mode. PgBouncer rejects startup
+   parameters, or drops them without notice when `ignore_startup_parameters` lists them.
+
+WARNING: a session with no limits can hold the `xmin` horizon for hours.
+VACUUM then cannot remove dead tuples, and `CommitHorizon` sweeps wait.
+
+Use role defaults as ceilings. A role default applies to every new session
+of that role, whatever the client.
+
+1. `database.ApplyRoleTimeoutCeilings(ctx, db, database.DefaultRoleTimeoutCeilings())`
+   stores `statement_timeout` 60s, `idle_in_transaction_session_timeout` 30s, and
+   `transaction_timeout` 5min on the current role. It skips
+   `transaction_timeout` before PostgreSQL 17. It only tightens: a role value
+   that is set and not above the ceiling stays. It is idempotent.
+2. `database.AuditRoleTimeouts` lists login roles with no limit, and a value of 0 counts as no limit.
+   `deep_resource_profiler.py` prints the same audit in section 9.
+3. `PostgresDB.VerifySessionBudgets` compares the live session with the pool budgets.
+   A mismatch returns `ErrSessionBudgetNotApplied`. The usual cause is PgBouncer transaction mode.
+
+Every pool built with `ApplyPoolOptions` runs this check on its first connection.
+The check only logs, through `logger.Default()`, and it never fails a connection.
+`PostureLogger` accepts both `logger.Logger` and `*slog.Logger`.
+`DB_ROLE_TIMEOUT_CEILINGS` selects the mode:
+
+| Value | Behavior |
+| :--- | :--- |
+| `warn` (default) | Log role timeouts with no limit and session budget mismatches. |
+| `apply` | Store the default ceilings on the role first, then log as in `warn`. |
+| `off` | Skip the check. |
+
+A pool that does not use `ApplyPoolOptions` gets no session budgets and no automatic check.
+Call `database.RoleTimeoutPostureFromEnv(ctx, database.WrapPostgresPool(pool), logger)` once
+after the pool connects. It runs the role check only, because such a pool sends no budgets.
+
+CAUTION: the role ceilings are the only server-side limit for such a pool. Set
+`DB_ROLE_TIMEOUT_CEILINGS=apply` for the process that owns it.
+
+The ceilings sit above every lane budget (the largest is 5s), so the pool
+budgets still apply where startup parameters arrive.
+
+CAUTION: the ceilings apply to every session of the role, migrations included.
+Run migrations as their own role, or start a long migration with
+`SET statement_timeout = 0`. River on a role with ceilings gets the 60s
+statement limit; River keeps its own deadlines below that.
+
+NOTE: `idle_session_timeout` stays unset. Pools keep idle connections open on purpose.
+
+## Write amplification and horizon diagnostics
+
+`tooling/scripts/deep_resource_profiler.py` (vendored as
+`scripts/deep_resource_profiler.py`) reports these sections in read-only
+transactions:
+
+| Section | Source | Signal |
+| :--- | :--- | :--- |
+| 5. WAL volume by statement | `pg_stat_statements.wal_bytes` | Batch jobs or statements that write the most WAL. The library must be in `shared_preload_libraries`. |
+| 6. HOT update ratio | `pg_stat_user_tables` | `n_tup_hot_upd` below 50% of `n_tup_upd` suggests an index on an updated column, or a full page (fillfactor). |
+| 7. Session churn | `pg_stat_database` | Rising `sessions_abandoned` or `sessions_fatal` means connection churn or pool leaks. |
+| 8. Horizon holders | `pg_stat_activity` | Backends that hold `backend_xmin` and block VACUUM cleanup. |
+| 9. Role timeout gaps | `pg_db_role_setting` | Login roles with no timeout limit. |
+
+`scripts/db_diagnostics.sh` also prints the HOT ratio and the horizon holders.
+
+## Group commit lane
+
+Many requests that each write one small row pay one transaction each. The cost is
+round trips and per-transaction overhead, not only fsync.
+`database.GroupCommitter` merges those writes into shared transactions. Each
+`Submit` returns after the transaction that holds its row commits, so the
+acknowledgement stays durable.
+
+Measured on PostgreSQL 18 with fsync on (see `docs/evidence/group_commit_2026-11-24.md`):
+
+| Callers | `autocommit` rows/s | `GroupCommitter` (`ImplicitTransaction`) rows/s |
+| ---: | ---: | ---: |
+| 16 | 12,300 to 12,800 | 17,800 to 18,000 |
+| 64 | 16,900 to 18,000 | 50,600 to 63,700 |
+| 256 | 17,400 to 17,600 | 174,800 to 206,700 |
+
+Rules:
+
+1. Use the lane for append writes with no per-request read-modify-write:
+   charges, ledger entries, audit rows, event rows, usage records.
+2. Batching is adaptive. A writer takes every queued row and never waits for a
+   batch to fill. Do not add a fixed flush window when callers wait for the
+   acknowledgement. A 15 ms window gave 880 rows/s at 16 callers.
+3. Make the flush idempotent, for example `ON CONFLICT (idempotency_key) DO NOTHING`.
+   A `Submit` whose context ends can still commit.
+4. Set `ImplicitTransaction` when the flush is one statement, such as a multi-row
+   `INSERT ... SELECT FROM unnest(...)`. An explicit transaction adds two round trips and halved throughput.
+5. After a definite failure (the server returned an error, so the transaction
+   rolled back), each row retries alone. One bad row fails only its own `Submit`.
+6. After an ambiguous failure (a timeout, a cancel, or a lost connection), nothing
+   retries. Every caller gets `ErrGroupCommitOutcomeUnknown`, because the batch can
+   have committed. Mark a flush error that happened before any write with
+   `RejectGroupFlush`; `IsDefiniteFailure` decides the rest.
+7. A row whose `Submit` context ended before its batch formed is dropped unwritten.
+8. Call `Close` on shutdown. It rejects new rows and commits every queued row.
+9. Carry the correlation ID in each row. A batch is a storage detail, not a domain event.
+10. Authorize every row before `Submit`. The committer does not authorize.
+
+WARNING: retrying a batch after an ambiguous failure applies it twice. The first
+hot-row run proved it: a lock wait passed the 150 ms `hot_write` budget, the
+server committed anyway, and the old per-row retry wrote 178 duplicate debits.
+Conservation checks found it. Keep a conservation check in any money-path test.
+
+WARNING: a batch mixes rows from many tenants. That is safe because every row
+carries its own `organization_id` and Foundation keeps no tenant state in the
+session. A project that adds row-level security keyed on `SET LOCAL` must use one
+committer per tenant, or not use group commit.
+
+### Default UpsertRecord lane
+
+`PostgresDB.UpsertRecord` uses a hybrid lane by default. A call runs one direct
+statement while 16 or fewer upserts are in flight on that `PostgresDB`. Above that,
+it joins a `GroupCommitter` batch that `UpsertRecordsBatch` writes in one statement.
+The batch has the same outcome as sequential calls: last write wins, and unchanged
+data keeps `updated_at`.
+
+| Callers | Direct upserts/s | Default hybrid upserts/s |
+| ---: | ---: | ---: |
+| 1 | 1,297 to 1,476 | 1,345 to 1,359 |
+| 4 | 4,132 to 4,331 | 4,113 to 4,620 |
+| 64 | 9,969 to 10,941 | 18,088 to 21,520 |
+| 256 | 10,108 to 10,291 | 29,149 to 34,784 |
+
+At 256 callers the direct lane dropped 15 calls on the 100 ms acquire budget and
+the hybrid dropped none. Grouping every call was 10 to 35% slower below 16 callers,
+which is why the lane stays direct under light load.
+
+1. `DB_UPSERT_GROUP_COMMIT=off` makes every call direct. Any other value is the hybrid.
+2. Calls inside a transaction (`BeginTx`) never group; the lane applies only to the pool.
+3. A grouped call can return `ErrGroupCommitOutcomeUnknown` after a timeout or a lost
+   connection. The record can have been written. `UpsertRecord` is idempotent, so a retry is safe.
+4. A pool acquire timeout reaches every caller in the batch as `ErrPoolAcquireTimeout`, with no retry per item.
+5. `Close` commits queued grouped calls before it closes the pool.
+
+### Hot-row balances
+
+For a debit or quota check, use one guarded statement, not lock, check, and write:
+`UPDATE accounts SET balance = balance - $2 WHERE id = $1 AND balance >= $2`, with
+the ledger `INSERT` fed from its `RETURNING`. A `CHECK (balance >= 0)` constraint is
+the last guard. On one hot row at 256 callers, this gave about 3,260 debits/s against
+about 760 for `SELECT ... FOR UPDATE` and a separate `UPDATE`.
+
+Group commit then sends the guarded statements as one pgx batch with
+`ImplicitTransaction`. Sort the batch by key with a stable sort before you queue it.
+Two writers then lock rows in the same order and cannot deadlock, and each key keeps
+its arrival order. On the same hot row this gave about 59,000 debits/s, with every
+conservation check passing.
+
+NOTE: keep balance and quota decisions in PostgreSQL. An in-process counter is
+correct only on one machine; two replicas can spend the same balance.
+
+An ambiguous batch error never reaches a caller as text. Its message can describe
+another caller's row, so the caller gets only the error class.
+
+WARNING: do not acknowledge a row before its batch commits. A fire-and-forget
+queue loses every queued row on a crash. Use the outbox or a durable stream
+when the caller must not wait.
+
+NOTE: `synchronous_commit=off` gave only 1.2 to 1.5 times on the same rig and
+makes the acknowledgement non-durable. `commit_delay` lowered throughput.
 
 ## Columnar and analytical lane
 

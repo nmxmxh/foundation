@@ -285,6 +285,21 @@ Full-path timing shows no significant change. Allocation counts remain unchanged
 The [implementation evidence](evidence/hermes_validity_words_2026-10-14.md) records samples, scope, mutation checks, and coverage.
 The [fleet handoff](evidence/hermes_validity_fleet_2026-10-14.md) records adoption separately from the Core experiment.
 
+### PostgreSQL group commit: 2026-11-24
+
+Machine: Apple M1 Pro, eight cores. PostgreSQL 18.7 in Docker on a named volume with fsync on.
+Each caller writes one row and waits for a durable acknowledgement. Each lane ran 5 seconds, twice.
+
+| Lane | Callers | Rows/s | p99 |
+| --- | ---: | ---: | ---: |
+| One autocommit `INSERT` per request | 256 | 17,359 to 17,641 | 23 to 26 ms |
+| `GroupCommitter` with `ImplicitTransaction` | 256 | 174,789 to 206,681 | 3.3 to 5.2 ms |
+| `GroupCommitter` with an explicit transaction | 256 | 93,080 to 111,212 | 5.8 to 9.8 ms |
+| Fixed 15 ms / 64-row window | 16 | 874 to 884 | 23 ms |
+
+The Docker network round trip inflates per-statement cost, so a local socket narrows the gap.
+The [evidence record](evidence/group_commit_2026-11-24.md) has the full matrix, rig, and reproduce command.
+
 ### Service-backed PostgreSQL writer budget: 2026-09-24
 
 Machine: Apple M1 Pro, eight cores. The isolated Docker service used PostgreSQL 18 on tmpfs.

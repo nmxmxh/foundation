@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -96,8 +97,9 @@ type StateCountOptions struct {
 
 // PostgresDB is a pgx-backed runtime adapter for DBTX + StateStore.
 type PostgresDB struct {
-	pool *pgxpool.Pool
-	opts PoolOptions
+	pool   *pgxpool.Pool
+	opts   PoolOptions
+	upsert *upsertLane // Nil runs every UpsertRecord directly.
 }
 
 // Pool exposes the underlying pgx pool for application code that still needs
@@ -193,7 +195,7 @@ func newPostgresDB(ctx context.Context, databaseURL string, opts PoolOptions) (*
 		pool.Close()
 		return nil, err
 	}
-	return &PostgresDB{pool: pool, opts: opts}, nil
+	return &PostgresDB{pool: pool, opts: opts, upsert: newUpsertLane(os.Getenv)}, nil
 }
 
 // ApplyPoolOptions applies Foundation pool sizing, cache, and timeout settings
@@ -219,11 +221,14 @@ func ApplyPoolOptions(cfg *pgxpool.Config, opts PoolOptions) {
 	cfg.ConnConfig.RuntimeParams["lock_timeout"] = fmt.Sprintf("%d", opts.LockTimeout.Milliseconds())
 	cfg.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = fmt.Sprintf("%d", opts.IdleTxTimeout.Milliseconds())
 
+	// The posture check runs once per pool and only logs. See DB_ROLE_TIMEOUT_CEILINGS.
+	posture := newPoolPostureHook(opts)
 	existingAfterConnect := cfg.AfterConnect
 	cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 		if _, err := conn.Exec(ctx, "SET search_path TO public;"); err != nil {
 			return err
 		}
+		posture.run(ctx, pgxConnDBTX{conn: conn})
 		if existingAfterConnect != nil {
 			return existingAfterConnect(ctx, conn)
 		}
@@ -373,7 +378,7 @@ func WrapPostgresPool(pool *pgxpool.Pool, options ...PoolOptions) *PostgresDB {
 	if len(options) > 0 {
 		opts = normalizePoolOptions(options[0])
 	}
-	return &PostgresDB{pool: pool, opts: opts}
+	return &PostgresDB{pool: pool, opts: opts, upsert: newUpsertLane(os.Getenv)}
 }
 
 func clampInt32(value int) int32 {
@@ -390,6 +395,7 @@ func (db *PostgresDB) Close() {
 	if db == nil || db.pool == nil {
 		return
 	}
+	db.upsert.close() // Commit queued grouped upserts before the pool goes.
 	db.pool.Close()
 }
 
@@ -560,15 +566,15 @@ func normalizePostgresOperationError(ctxErr error, err error) error {
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
 		switch pgErr.Code {
 		case postgresSQLStateLockNotAvailable:
-			return fmt.Errorf("%w: %v", ErrLockTimeout, err)
+			return fmt.Errorf("%w: %w", ErrLockTimeout, err)
 		case postgresSQLStateQueryCanceled:
 			if strings.Contains(strings.ToLower(pgErr.Message), "statement timeout") {
-				return fmt.Errorf("%w: %v", ErrQueryTimeout, err)
+				return fmt.Errorf("%w: %w", ErrQueryTimeout, err)
 			}
 		}
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctxErr, context.DeadlineExceeded) {
-		return fmt.Errorf("%w: %v", ErrQueryTimeout, err)
+		return fmt.Errorf("%w: %w", ErrQueryTimeout, err)
 	}
 	return err
 }
@@ -658,7 +664,20 @@ func (db *PostgresDB) UpsertRecord(ctx context.Context, rec DomainRecord) (Domai
 	if err := validateDomainRecord(&rec); err != nil {
 		return DomainRecord{}, err
 	}
+	if lane := db.upsert; lane != nil {
+		inFlight := lane.inflight.Add(1)
+		defer lane.inflight.Add(-1)
+		if inFlight > lane.threshold {
+			if group := lane.committer(db); group != nil {
+				return db.upsertGrouped(ctx, group, rec)
+			}
+		}
+	}
+	return db.upsertRecordDirect(ctx, rec)
+}
 
+// upsertRecordDirect writes one validated record in one statement.
+func (db *PostgresDB) upsertRecordDirect(ctx context.Context, rec DomainRecord) (DomainRecord, error) {
 	payload, err := json.Marshal(rec.Data)
 	if err != nil {
 		return DomainRecord{}, err

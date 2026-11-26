@@ -605,10 +605,20 @@ export const MinimalNumberField = ({
   const [draft, setDraft] = useState(() => String(value ?? defaultValue ?? ""));
   const current = controlled ? value : draft === "" ? null : Number(draft);
 
+  // A controlled field renders `draft` too, so a value the parent changes (or
+  // a stepper press it accepts) has to land in the draft. Without this the −/+
+  // buttons moved the parent's value while the box kept showing the old number,
+  // and testers read the stepper as broken.
+  const lastValue = useRef(value);
+  useEffect(() => {
+    if (!controlled || Object.is(lastValue.current, value)) return;
+    lastValue.current = value;
+    const shown = draft.trim() === "" ? null : Number(draft);
+    if (!Object.is(shown, value ?? null)) setDraft(value === null || value === undefined ? "" : String(value));
+  }, [controlled, value, draft]);
+
   const apply = (next: number | null, committed: boolean) => {
-    if (!controlled) {
-      setDraft(next === null ? "" : String(next));
-    }
+    setDraft(next === null ? "" : String(next));
     onValueChange?.(next);
     if (committed) {
       onValueCommitted?.(next);

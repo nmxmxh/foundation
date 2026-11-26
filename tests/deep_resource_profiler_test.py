@@ -100,6 +100,55 @@ class ProfilerTests(unittest.TestCase):
                 profiler.main()
             run.assert_not_called()
 
+    def test_role_timeout_gaps(self):
+        rows = [
+            {"role_name": "app_rw", "server_version": "180001",
+             "settings": "statement_timeout=60s;idle_in_transaction_session_timeout=30000ms;transaction_timeout=5min"},
+            {"role_name": "migrator", "server_version": "180001",
+             "settings": "statement_timeout=0;idle_in_transaction_session_timeout=0ms"},
+            {"role_name": "postgres", "server_version": "180001", "settings": ""},
+            {"role_name": "legacy", "server_version": "160004",
+             "settings": "statement_timeout=60s;idle_in_transaction_session_timeout=30s"},
+        ]
+        self.assertEqual(profiler.role_timeout_gaps(rows), [
+            {"role_name": "migrator",
+             "missing": "statement_timeout,idle_in_transaction_session_timeout,transaction_timeout"},
+            {"role_name": "postgres",
+             "missing": "statement_timeout,idle_in_transaction_session_timeout,transaction_timeout"},
+        ])
+
+    def test_wal_audit_reports_missing_extension(self):
+        with patch.object(profiler, "run_query", return_value=[{"view_exists": ""}]) as run:
+            self.assertEqual(profiler.audit_wal_by_statement(options()),
+                             {"status": "pg_stat_statements not installed"})
+            run.assert_called_once()
+        with patch.object(profiler, "run_query",
+                          return_value=[{"view_exists": "pg_stat_statements", "preloaded": "f"}]) as run:
+            self.assertEqual(profiler.audit_wal_by_statement(options()),
+                             {"status": "pg_stat_statements not in shared_preload_libraries"})
+            run.assert_called_once()
+
+    def test_new_audits_stay_bounded_and_read_only(self):
+        captured = []
+        def fake(sql, opts):
+            captured.append(sql)
+            return [{"view_exists": "pg_stat_statements", "preloaded": "t"}]
+        with patch.object(profiler, "run_query", side_effect=fake):
+            profiler.audit_wal_by_statement(options(limit=7))
+            profiler.audit_hot_updates(options(limit=7))
+            profiler.audit_horizon_holders(options(limit=7))
+            profiler.audit_session_churn(options())
+        for sql in captured[1:]:
+            upper = sql.upper()
+            for verb in ("INSERT", "UPDATE ", "DELETE", "ALTER", "DROP"):
+                self.assertNotIn(verb, upper.replace("N_TUP_UPD", "").replace("_UPDATE", ""))
+        for sql in (captured[1], captured[2], captured[3]):
+            self.assertIn("LIMIT 7", sql)
+        self.assertIn("ORDER BY wal_bytes DESC", captured[1])
+        self.assertIn("n_tup_hot_upd", captured[2])
+        self.assertIn("backend_xmin", captured[3])
+        self.assertIn("sessions_abandoned", captured[4])
+
     def test_entrypoint_matches_tooling_source(self):
         self.assertEqual((ROOT / "scripts/deep_resource_profiler.py").read_bytes(),
                          (ROOT / "tooling/scripts/deep_resource_profiler.py").read_bytes())

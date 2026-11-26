@@ -1,6 +1,6 @@
 module github.com/nmxmxh/ovasabi_foundation/tooling/netlab
 
-go 1.26.0
+go 1.26.11
 
 require (
 	github.com/vishvananda/netlink v1.3.1
