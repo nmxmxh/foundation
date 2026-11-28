@@ -690,6 +690,75 @@ COPY foundation/$package_path ./foundation/$package_path"
   done
 }
 
+# patch_agent_guide_api_names corrects server-kit names in the scaffolded guides.
+#
+# AGENTS.md and README.md told agents to derive the tenant with
+# auth.OrgIDFromContext. That function never existed; the real one is
+# security.GetOrganizationIDFromContext. Agents copied the wrong name and met
+# a compile error in every app. Text-only and reversible.
+#
+# @since 0.0.1
+patch_agent_guide_api_names() {
+  local file
+  for file in "$target/AGENTS.md" "$target/README.md"; do
+    replace_in_file "$file" '`auth.OrgIDFromContext(ctx)`' '`security.GetOrganizationIDFromContext(ctx)`' \
+      "agent guide names the real tenant helper"
+  done
+}
+
+# patch_docker_build_cache makes the Go image layers cacheable in CI.
+#
+# Three defects, all in the scaffolded Dockerfile:
+#   1. go-deps never ran `go mod download`. Modules were fetched inside the
+#      builder through a cache mount, and CI layer caches (type=gha) do not
+#      export cache mounts. Every CI build fetched every module again.
+#   2. The builder ran `COPY . .`, so a frontend or docs edit invalidated the
+#      Go compile layer.
+#   3. The frontend builder used node:22 while CI and versions.tsv use 24.
+#
+# Fixes 1 and 2 must land together or not at all. A builder FROM go-deps that
+# still mounts /go/pkg/mod hides the downloaded layer. The group is applied to a
+# scratch copy and kept only when every step matched; otherwise it warns.
+#
+# @since 0.0.1
+patch_docker_build_cache() {
+  local file="$target/Dockerfile"
+  [[ -f "$file" ]] || return 0
+  grep -Fq 'FROM go-base AS go-deps' "$file" || return 0
+
+  if ! grep -Fq 'FROM go-deps AS builder' "$file"; then
+    local work
+    work="$(mktemp)"
+    cp "$file" "$work"
+    if perl -0pi -e '
+      my $n = 0;
+      $n += s{RUN --mount=type=cache,id=\$\{CACHE_NAMESPACE\}-gomod,target=/go/pkg/mod,sharing=locked \\\n    --mount=type=cache,id=\$\{CACHE_NAMESPACE\}-gobuild,target=/root/.cache/go-build,sharing=locked \\\n    set -eux; \\\n    go env GOMOD GOWORK GOPROXY; \\\n    find \. -path \x27\*/go\.mod\x27 -maxdepth 5 -print \| sort; \\\n    touch /tmp/deps-ready\n}{# The download is a layer, so CI layer caches keep it until a go.mod or go.sum\n# changes. A cache mount is not exported by type=gha.\nRUN go mod download\n};
+      $n += s{^FROM go-base AS builder$}{FROM go-deps AS builder}m;
+      $n += s{^COPY --from=go-deps /tmp/deps-ready /tmp/deps-ready\n\n?}{}m;
+      $n += s{RUN --mount=type=cache,id=\$\{CACHE_NAMESPACE\}-gomod,target=/go/pkg/mod,sharing=locked \\\n    --mount=type=cache,id=\$\{CACHE_NAMESPACE\}-gobuild,}{RUN --mount=type=cache,id=\$\{CACHE_NAMESPACE\}-gobuild,};
+      # A tree that a later stage copies out of the builder must stay in it,
+      # for example COPY --from=builder /app/frontend/public.
+      my $doc = $_;
+      my @trees = grep { my $t = $_; $doc !~ /^\s*COPY --from=builder \/app\/\Q$t\E(\/|\s)/m } qw(frontend rust docs);
+      my $exclude = join(" ", (map { "--exclude=$_" } @trees), "--exclude=**/node_modules", "--exclude=**/target");
+      $n += s{^COPY \. \.$}{# Go inputs only: edits to excluded trees keep the Go layers cached.\nCOPY $exclude . .}m;
+      $n += s{^# syntax=docker/dockerfile:1\.[0-9]+$}{# syntax=docker/dockerfile:1.10}m;
+      exit(1) unless $n == 6;
+      # A builder that still mounts the module cache would hide the layer.
+      exit(1) if /AS builder.*?--mount=type=cache,id=\$\{CACHE_NAMESPACE\}-gomod/s;
+    ' "$work"; then
+      cp "$work" "$file"
+      log_patch "Docker Go modules download into a cacheable layer; builder copies Go inputs only: ${file#$target/}"
+    else
+      echo "[WARN] ${file#$target/} has a customised Go build stage; apply the go-deps download and COPY --exclude fix by hand (see templates/docker/Dockerfile)"
+    fi
+    rm -f "$work"
+  fi
+
+  replace_in_file "$file" 'FROM node:22-alpine AS frontend-builder' 'FROM node:24-alpine AS frontend-builder' \
+    "Docker frontend builder uses Node 24"
+}
+
 # patch_tsconfig_base_dockerfile copies the shared tsconfig base into frontend builds.
 #
 # App and package tsconfigs extend foundation/tooling/tsconfig/{base,dom}.json.
@@ -2213,6 +2282,100 @@ nginx_replace_once() {
   [[ -f "$file" ]] || return 0
   grep -Fq -- "$marker" "$file" && return 0
   replace_in_file "$file" "$search" "$replace" "$label"
+}
+
+# @since 0.0.1
+patch_nginx_client_identity() {
+  local global_conf="$target/config/nginx.conf"
+  local server_conf="$target/config/default.conf.template"
+  local start_sh="$target/start.sh"
+
+  # Behind a reverse proxy every request reached nginx from the proxy's address,
+  # so the per-client limit zones were one site-wide bucket. start.sh trusts
+  # X-Forwarded-For only when REAL_IP_TRUSTED_CIDRS opts in: a CIDR list, or
+  # "auto" for the attached subnets. Unset keeps the connection peer.
+  nginx_replace_once "$start_sh" 'REAL_IP_CONF' \
+    '    > /etc/nginx/conf.d/default.conf
+' \
+'    > /etc/nginx/conf.d/default.conf
+
+# Real client address for per-client limits and logs.
+#
+# Behind a reverse proxy, every request reaches nginx from the proxy. A limit
+# keyed on the connection address is then one bucket for the whole site. nginx
+# can take the client address from X-Forwarded-For, but only from a trusted hop.
+# Otherwise any client can choose its own rate-limit key with that header.
+#
+# Trust is opt-in. REAL_IP_TRUSTED_CIDRS selects it:
+#   unset, empty, or "none"  trust no hop; the connection peer is the client.
+#   "auto"                   trust every subnet this container is attached to.
+#   CIDR list                trust only these ranges (space- or comma-separated).
+#
+# WARNING: Use "auto" only when every peer on those subnets is a proxy you run.
+# With Docker'"'"'s userland proxy, internet traffic arrives from the bridge gateway,
+# which is on an attached subnet. Any client can then forge its address.
+# Behind a cloud load balancer or CDN, name its published ranges instead.
+REAL_IP_CONF=/etc/nginx/conf.d/00-real-ip.conf
+real_ip_mode=$(printf '"'"'%s'"'"' "${REAL_IP_TRUSTED_CIDRS:-}" | tr '"'"','"'"' '"'"' '"'"' | tr -s '"'"' '"'"' | sed '"'"'s/^ //; s/ $//'"'"')
+real_ip_cidrs=$real_ip_mode
+if [ "$real_ip_mode" = "auto" ]; then
+    # Connected routes only: a destination with no gateway is a network this
+    # container sits on. Link-local and multicast IPv6 are never proxies.
+    real_ip_cidrs=$({ ip -4 route show 2>/dev/null; ip -6 route show 2>/dev/null; } \
+        | awk '"'"'$1 ~ /\// && $0 !~ / via / && $1 !~ /^(fe80|ff[0-9a-f][0-9a-f]):/ { print $1 }'"'"' \
+        | sort -u | tr '"'"'\n'"'"' '"'"' '"'"' | tr -s '"'"' '"'"' | sed '"'"'s/^ //; s/ $//'"'"')
+    if [ -z "$real_ip_cidrs" ]; then
+        echo "start.sh: REAL_IP_TRUSTED_CIDRS=auto found no attached subnets" >&2
+        exit 1
+    fi
+fi
+if [ -z "$real_ip_cidrs" ] || [ "$real_ip_cidrs" = "none" ]; then
+    : > "$REAL_IP_CONF"
+    echo "  Client address: connection peer (REAL_IP_TRUSTED_CIDRS not set)"
+else
+    {
+        echo "# Generated by start.sh at container start; edits are overwritten."
+        for cidr in $real_ip_cidrs; do
+            case "$cidr" in
+                */*) ;;
+                *) echo "start.sh: REAL_IP_TRUSTED_CIDRS entry is not a CIDR: $cidr" >&2; exit 1 ;;
+            esac
+            case "$cidr" in
+                *[!0-9A-Fa-f.:/]*) echo "start.sh: REAL_IP_TRUSTED_CIDRS entry is not a CIDR: $cidr" >&2; exit 1 ;;
+            esac
+            echo "set_real_ip_from $cidr;"
+        done
+        echo "real_ip_header X-Forwarded-For;"
+        # Walk X-Forwarded-For from the right past trusted hops, so a value the
+        # client sent itself is never the one used.
+        echo "real_ip_recursive on;"
+    } > "$REAL_IP_CONF"
+    echo "  Client address: X-Forwarded-For from ${real_ip_cidrs}"
+fi
+' \
+    "start.sh trusts X-Forwarded-For only from opted-in proxy ranges"
+
+  nginx_replace_once "$global_conf" '00-real-ip.conf' \
+    '    limit_req_zone $binary_remote_addr zone=api_limit:10m rate=30r/s;' \
+'    # $binary_remote_addr is the visitor only when REAL_IP_TRUSTED_CIDRS names
+    # the proxy ranges; start.sh then writes conf.d/00-real-ip.conf. Unset, it
+    # is the connection peer.
+    limit_req_zone $binary_remote_addr zone=api_limit:10m rate=30r/s;' \
+    "nginx documents where the client address comes from"
+
+  # A signed-in page opens with one snapshot per projection scope at once.
+  if [[ -f "$server_conf" ]] && ! grep -Fq 'burst=150' "$server_conf"; then
+    local burst_before
+    burst_before="$(mktemp)"
+    cp "$server_conf" "$burst_before"
+    perl -0pi -e '
+      s{(location \^~ /v1/ \{.*?)        limit_req zone=api_limit burst=60 nodelay;(\n    \})}{$1        # A signed-in page opens with one snapshot per projection scope, all at\n        # once (40+ for an operator). At burst=60 the tail of that fan-out was\n        # refused with 429 and those screens rendered empty.\n        limit_req zone=api_limit burst=150 nodelay;$2}s;
+    ' "$server_conf"
+    if ! cmp -s "$burst_before" "$server_conf"; then
+      log_patch "nginx /v1/ allows a projection fan-out burst: ${server_conf#$target/}"
+    fi
+    rm -f "$burst_before"
+  fi
 }
 
 # @since 0.0.1
@@ -4136,7 +4299,7 @@ if [[ "${2:-}" == "--only" ]]; then
   [[ ${#selected_patches[@]} -gt 0 && ${#selected_patches[@]} -le 32 ]] || exit 2
   for name in "${selected_patches[@]}"; do
     case "$name" in
-      frontend_linaria|browser_wasm_build|retire_go_wasm|rust_unit_output|runtime_native_dockerfile|tsconfig_base_dockerfile|nginx_edge_transport|wasm_speed_profile|go_security|rust_security|compose_tcp_idle_restart|static_precompression|service_worker_push|worker_eventlog_maintenance|product_agent_guide) ;;
+      frontend_linaria|browser_wasm_build|retire_go_wasm|rust_unit_output|runtime_native_dockerfile|tsconfig_base_dockerfile|nginx_edge_transport|wasm_speed_profile|go_security|rust_security|compose_tcp_idle_restart|static_precompression|service_worker_push|worker_eventlog_maintenance|product_agent_guide|nginx_client_identity|docker_build_cache|agent_guide_api_names) ;;
       *) printf 'unsupported selected patch: %s\n' "$name" >&2; exit 2 ;;
     esac
   done
@@ -4172,6 +4335,8 @@ patch_coolify_routing_labels
 patch_reframe_frontend_dockerfile
 patch_runtime_native_dockerfile
 patch_tsconfig_base_dockerfile
+patch_docker_build_cache
+patch_agent_guide_api_names
 patch_openapi_dockerfile
 patch_apidocs_server
 patch_docgen_pointer_helper
@@ -4205,6 +4370,7 @@ patch_native_shell
 patch_remove_base_ui_dependency
 patch_frontend_nginx_security_headers
 patch_nginx_edge_transport
+patch_nginx_client_identity
 patch_wasm_speed_profile
 patch_env_example_hermes_warm_scopes
 patch_startup_projection_warming

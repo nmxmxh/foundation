@@ -2,12 +2,23 @@
 name = "ovasabi-runtime-native"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.85"
 license-file = "../../LICENSE"
 
 [dependencies]
 ovrt-core = { path = "../../runtime-sdk/rust/crates/ovrt-core" }
 ovrt-native = { path = "../../runtime-sdk/rust/crates/ovrt-native" }
 ovrt-unit = { path = "../../runtime-sdk/rust/crates/ovrt-unit" }
+
+# Mirror the runtime-sdk release profile so standalone native binaries inline
+# across ovrt-core, ovrt-native, and ovrt-unit.
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+debug-assertions = false
+overflow-checks = false
 
 [[bin]]
 name = "native_bench"

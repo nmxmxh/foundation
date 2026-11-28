@@ -13,18 +13,16 @@ use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use diagnostics::{NativeDiagnostics, Source};
 use ovrt_core::{RuntimeDiagnostics, RuntimeRole};
 use ovrt_unit::{RegisteredUnit, RuntimeOutput, RuntimeUnit, SliceOutput, UnitRegistry};
 
 #[cfg(unix)]
-use ovrt_dispatch::{
-    class_mask_for_role_index, decide as decide_from_table, DispatchRequest, SampledUnit,
-};
+use ovrt_dispatch::{class_mask_for_role_index, DispatchRequest, SampledUnit};
 
 pub use arena_blob::{ArenaBlobUnit, ARENA_BLOB_MAGIC, ARENA_BLOB_REQUEST_BYTES};
 pub use buffer::NativeBuffer;
@@ -37,17 +35,156 @@ pub use stdio::{
 
 type TaskResult = Result<Vec<u8>, String>;
 const DEFAULT_DISPATCH_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_POOLED_RESPONSE_SLOTS: usize = 256;
+
+struct ResponseSlotState {
+    generation: u64,
+    result: Option<TaskResult>,
+    disconnected: bool,
+}
+
+enum SlotWaitError {
+    Timeout,
+    Disconnected,
+}
+
+struct ResponseSlot {
+    state: Mutex<ResponseSlotState>,
+    ready: Condvar,
+}
+
+impl ResponseSlot {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(ResponseSlotState {
+                generation: 0,
+                result: None,
+                disconnected: false,
+            }),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn complete(&self, generation: u64, result: TaskResult) {
+        let Ok(mut guard) = self.state.lock() else {
+            return;
+        };
+        if guard.generation == generation {
+            guard.result = Some(result);
+            self.ready.notify_one();
+        }
+    }
+
+    fn disconnect(&self, generation: u64) {
+        let Ok(mut guard) = self.state.lock() else {
+            return;
+        };
+        if guard.generation == generation && guard.result.is_none() {
+            guard.disconnected = true;
+            self.ready.notify_one();
+        }
+    }
+
+    fn wait_timeout(
+        &self,
+        generation: u64,
+        timeout: Duration,
+    ) -> Result<TaskResult, SlotWaitError> {
+        let deadline = Instant::now() + timeout;
+        let Ok(mut guard) = self.state.lock() else {
+            return Err(SlotWaitError::Disconnected);
+        };
+        loop {
+            if guard.generation != generation {
+                return Err(SlotWaitError::Timeout);
+            }
+            if let Some(result) = guard.result.take() {
+                guard.disconnected = false;
+                guard.generation = guard.generation.wrapping_add(1);
+                return Ok(result);
+            }
+            if guard.disconnected {
+                guard.disconnected = false;
+                guard.generation = guard.generation.wrapping_add(1);
+                return Err(SlotWaitError::Disconnected);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                guard.generation = guard.generation.wrapping_add(1);
+                return Err(SlotWaitError::Timeout);
+            }
+            let Ok((next_guard, wait_res)) = self.ready.wait_timeout(guard, remaining) else {
+                return Err(SlotWaitError::Disconnected);
+            };
+            guard = next_guard;
+            if wait_res.timed_out() && guard.result.is_none() && !guard.disconnected {
+                guard.generation = guard.generation.wrapping_add(1);
+                return Err(SlotWaitError::Timeout);
+            }
+        }
+    }
+
+    fn invalidate(&self) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.result = None;
+            guard.disconnected = false;
+            guard.generation = guard.generation.wrapping_add(1);
+        }
+    }
+}
+
+struct ResponseSlotPool {
+    slots: Mutex<Vec<Arc<ResponseSlot>>>,
+    max_slots: usize,
+}
+
+impl ResponseSlotPool {
+    fn new(max_slots: usize) -> Self {
+        let cap = max_slots.clamp(1, MAX_POOLED_RESPONSE_SLOTS);
+        Self { slots: Mutex::new(Vec::with_capacity(cap)), max_slots: cap }
+    }
+
+    fn checkout(&self) -> (Arc<ResponseSlot>, u64) {
+        let slot = self
+            .slots
+            .lock()
+            .ok()
+            .and_then(|mut pool| pool.pop())
+            .unwrap_or_else(|| Arc::new(ResponseSlot::new()));
+        let generation = slot.state.lock().map(|g| g.generation).unwrap_or(0);
+        (slot, generation)
+    }
+
+    fn checkin(&self, slot: Arc<ResponseSlot>) {
+        if let Ok(mut pool) = self.slots.lock() {
+            if pool.len() < self.max_slots {
+                pool.push(slot);
+            }
+        }
+    }
+}
 
 struct Task {
     unit: Arc<RegisteredUnit>,
     input: Vec<u8>,
-    respond_to: SyncSender<TaskResult>,
+    respond_to: Arc<ResponseSlot>,
+    generation: u64,
+    completed: bool,
+}
+
+impl Drop for Task {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.respond_to.disconnect(self.generation);
+        }
+    }
 }
 
 pub struct NativeRuntimeHost {
     registry: UnitRegistry,
     diagnostics: Arc<NativeDiagnostics>,
     senders: BTreeMap<RuntimeRole, SyncSender<Task>>,
+    response_pool: ResponseSlotPool,
     in_flight: Arc<AtomicU32>,
     dispatch_timeout: Duration,
     /// Placement table consulted ahead of the static role pools.
@@ -70,7 +207,9 @@ impl NativeRuntimeHost {
         let mut senders = BTreeMap::new();
         let mut startup_errors = Vec::new();
 
+        let mut total_workers = 0usize;
         for (role, workers) in role_limits {
+            total_workers = total_workers.saturating_add(workers.max(1) * 2);
             // Each worker permits one queued request in addition to its active request.
             let (sender, receiver) = mpsc::sync_channel::<Task>(workers.max(1));
             let shared_receiver = Arc::new(Mutex::new(receiver));
@@ -108,6 +247,7 @@ impl NativeRuntimeHost {
             registry,
             diagnostics,
             senders,
+            response_pool: ResponseSlotPool::new(total_workers.max(8)),
             in_flight,
             dispatch_timeout: DEFAULT_DISPATCH_TIMEOUT,
             #[cfg(unix)]
@@ -185,24 +325,39 @@ impl NativeRuntimeHost {
         })?;
 
         let in_flight = InFlightGuard::new(Arc::clone(&self.in_flight));
-        let (respond_to, response) = mpsc::sync_channel(1);
-        sender.try_send(Task { unit, input, respond_to }).map_err(|error| match error {
-            mpsc::TrySendError::Full(_) => "native runtime queue is saturated".to_string(),
-            mpsc::TrySendError::Disconnected(_) => {
-                "native runtime queue is unavailable".to_string()
-            }
-        })?;
+        let (respond_to, slot_generation) = self.response_pool.checkout();
+        sender
+            .try_send(Task {
+                unit,
+                input,
+                respond_to: Arc::clone(&respond_to),
+                generation: slot_generation,
+                completed: false,
+            })
+            .map_err(|error| {
+                respond_to.invalidate();
+                self.response_pool.checkin(Arc::clone(&respond_to));
+                match error {
+                    mpsc::TrySendError::Full(_) => "native runtime queue is saturated".to_string(),
+                    mpsc::TrySendError::Disconnected(_) => {
+                        "native runtime queue is unavailable".to_string()
+                    }
+                }
+            })?;
 
-        let result = match response.recv_timeout(self.dispatch_timeout) {
-            Ok(result) => result,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
+        let result = match respond_to.wait_timeout(slot_generation, self.dispatch_timeout) {
+            Ok(result) => {
+                self.response_pool.checkin(respond_to);
+                result
+            }
+            Err(SlotWaitError::Timeout) => {
                 let error =
                     format!("native runtime dispatch timed out after {:?}", self.dispatch_timeout);
                 in_flight.finish();
                 self.record_dispatch_failure(Source::Timeout, &error);
                 return Err(error);
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
+            Err(SlotWaitError::Disconnected) => {
                 let error = "native runtime worker stopped unexpectedly".to_string();
                 in_flight.finish();
                 self.record_dispatch_failure(Source::Disconnected, &error);
@@ -304,12 +459,11 @@ impl NativeRuntimeHost {
             affinity_key: 0,
         };
 
-        let Ok(descriptors) = block.snapshot_descriptors() else {
+        let Ok(selected) = block.decide(now, &request) else {
             return fallback;
         };
-        let stats = block.snapshot_stats();
 
-        match decide_from_table(now, &descriptors, &stats, &request) {
+        match selected {
             Some(lane_slot) => self
                 .dispatch_lanes
                 .iter()
@@ -352,7 +506,7 @@ impl Drop for InFlightGuard {
 
 fn worker_loop(receiver: Arc<Mutex<Receiver<Task>>>, diagnostics: Arc<NativeDiagnostics>) {
     loop {
-        let task = {
+        let mut task = {
             let guard = match receiver.lock() {
                 Ok(guard) => guard,
                 Err(_) => return,
@@ -372,7 +526,8 @@ fn worker_loop(receiver: Arc<Mutex<Receiver<Task>>>, diagnostics: Arc<NativeDiag
             diagnostics.failure(Source::NativeError, error);
         }
 
-        let _ = task.respond_to.send(result);
+        task.completed = true;
+        task.respond_to.complete(task.generation, result);
     }
 }
 
@@ -525,10 +680,16 @@ mod tests {
         let caller = Arc::clone(&host);
         let running = thread::spawn(move || caller.dispatch("text.compute", vec![]));
         starts.recv_timeout(Duration::from_secs(2)).expect("active request");
-        let (respond_to, queued) = mpsc::sync_channel(1);
+        let queued = Arc::new(ResponseSlot::new());
         let unit = host.registry.resolve("text.compute").expect("resolve").expect("unit");
         assert!(host.senders[&RuntimeRole::Compute]
-            .try_send(Task { unit, input: vec![], respond_to })
+            .try_send(Task {
+                unit,
+                input: vec![],
+                respond_to: Arc::clone(&queued),
+                generation: 0,
+                completed: false,
+            })
             .is_ok());
         assert_eq!(
             host.dispatch("text.compute", vec![]).expect_err("queue must reject"),
@@ -540,7 +701,8 @@ mod tests {
         assert_eq!(running.join().expect("caller").expect("active output"), b"old");
         assert_eq!(
             queued
-                .recv_timeout(Duration::from_secs(2))
+                .wait_timeout(0, Duration::from_secs(2))
+                .ok()
                 .expect("queued response")
                 .expect("queued output"),
             b"old"

@@ -136,10 +136,10 @@ func CompileDispatchRoute(route registry.HTTPRoute) DispatchRoutePlan {
 }
 
 func (plan DispatchRoutePlan) Build(r *http.Request) (DispatchRequest, error) {
-	return buildDispatchRequest(r, plan, true)
+	return buildDispatchRequest(r, plan)
 }
 
-func buildDispatchRequest(r *http.Request, plan DispatchRoutePlan, planned bool) (DispatchRequest, error) {
+func buildDispatchRequest(r *http.Request, plan DispatchRoutePlan) (DispatchRequest, error) {
 	route := plan.route
 	payload, rawBody, payloadEncoding, responseEncoding, err := payloadFromRequest(r)
 	if err != nil {
@@ -149,11 +149,7 @@ func buildDispatchRequest(r *http.Request, plan DispatchRoutePlan, planned bool)
 		payload = extension.Object{}
 	}
 	if payloadEncoding != "protobuf" {
-		if planned {
-			appendPlannedPathParams(payload, r, plan.pathParams)
-		} else {
-			appendPathParams(payload, r, route.Path)
-		}
+		appendPlannedPathParams(payload, r, plan.pathParams)
 		for key, value := range route.StaticPayload {
 			if _, exists := payload[key]; exists {
 				continue
@@ -215,35 +211,6 @@ func includedHeadersObject(r *http.Request, routeHeaders []string, planned []hea
 		headers[strings.ToLower(name)] = extension.String(strings.TrimSpace(r.Header.Get(name)))
 	}
 	return headers
-}
-
-func appendPathParams(payload extension.Object, r *http.Request, pathPattern string) {
-	if r == nil || payload == nil || strings.TrimSpace(pathPattern) == "" {
-		return
-	}
-	for offset := 0; offset < len(pathPattern); {
-		open := strings.IndexByte(pathPattern[offset:], '{')
-		if open < 0 {
-			return
-		}
-		open += offset
-		close := strings.IndexByte(pathPattern[open+1:], '}')
-		if close < 0 {
-			return
-		}
-		close += open + 1
-		name := strings.TrimSpace(pathPattern[open+1 : close])
-		offset = close + 1
-		if name == "" {
-			continue
-		}
-		if _, exists := payload[name]; exists {
-			continue
-		}
-		if value := strings.TrimSpace(r.PathValue(name)); value != "" {
-			payload[name] = extension.String(value)
-		}
-	}
 }
 
 func appendPlannedPathParams(payload extension.Object, r *http.Request, names []string) {

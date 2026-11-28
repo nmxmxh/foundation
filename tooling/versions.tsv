@@ -37,6 +37,7 @@ GO_VERSION	1.26.11	reversible	current	Go toolchain for builds and CI; wrapper su
 NODE_VERSION	24	reversible	current	Node for frontend build and CI.
 ALPINE_VERSION	3.23	reversible	current	Base image for Go build and runtime stages.
 MIGRATE_VERSION	v4.17.0	reversible	current	golang-migrate CLI image; the tool is stateless, the migrations it applies are not.
+GOLANGCI_LINT_VERSION	v2.12.2	reversible	current	golangci-lint for CI and dev setup; v2 module path, matches the version: 2 config.
 POSTGRES_BASE_IMAGE	postgres	app-owned	any	Distribution: postgres, postgis/postgis, timescale/timescaledb, pgvector/pgvector.
 POSTGRES_VERSION	18	irreversible	15..18	Major version upgrade rewrites the data directory (pg_upgrade). Range-checked on the leading engine major, so 16-3.4 reads as 16.
 REDIS_BASE_IMAGE	redis	app-owned	any	Distribution: redis, valkey/valkey.

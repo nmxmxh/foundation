@@ -1,4 +1,4 @@
-package httpapi
+package transferroute
 
 import (
 	"context"
@@ -17,6 +17,7 @@ import (
 	"github.com/nmxmxh/ovasabi_foundation/config-contracts/go/runtimeconfig"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/bulk"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/events"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/httpapi"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/objectstore"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/security"
 )
@@ -42,9 +43,9 @@ func newBulkManager(t *testing.T, bus bulk.EventBus) *bulk.Manager {
 	return m
 }
 
-func resumableRoutes(t *testing.T, mgr TransferManager, blk ResumableByteStore) map[string]map[string]http.HandlerFunc {
+func resumableRoutes(t *testing.T, mgr Manager, blk ResumableByteStore) map[string]map[string]http.HandlerFunc {
 	t.Helper()
-	routes, err := MakeResumableTransferRoutes(ResumableTransferConfig{
+	routes, err := NewResumable(ResumableConfig{
 		BasePath:      "/media/upload",
 		EventType:     "media:upload:v1:requested",
 		Manager:       mgr,
@@ -53,7 +54,7 @@ func resumableRoutes(t *testing.T, mgr TransferManager, blk ResumableByteStore) 
 		NewTransferID: func() string { return "tx-resumable" },
 	})
 	if err != nil {
-		t.Fatalf("MakeResumableTransferRoutes: %v", err)
+		t.Fatalf("NewResumable: %v", err)
 	}
 	byMethod := map[string]map[string]http.HandlerFunc{}
 	for _, route := range routes {
@@ -266,32 +267,32 @@ func TestResumable_MissingOrgUnauthorized(t *testing.T) {
 	}
 }
 
-func TestMakeResumableTransferRoutes_ConfigValidation(t *testing.T) {
+func TestNewResumable_ConfigValidation(t *testing.T) {
 	t.Parallel()
 	mgr := newRouteManager(t, nil)
 	blk := newBulkManager(t, nil)
-	base := func() ResumableTransferConfig {
-		return ResumableTransferConfig{
+	base := func() ResumableConfig {
+		return ResumableConfig{
 			BasePath: "/media/upload", EventType: "media:upload:v1:requested",
 			Manager: mgr, Bulk: blk, MaxChunkBytes: 1024,
 		}
 	}
 	cases := []struct {
 		name   string
-		mutate func(*ResumableTransferConfig)
+		mutate func(*ResumableConfig)
 	}{
-		{"empty base path", func(c *ResumableTransferConfig) { c.BasePath = "" }},
-		{"relative base path", func(c *ResumableTransferConfig) { c.BasePath = "media/upload" }},
-		{"non-requested event", func(c *ResumableTransferConfig) { c.EventType = "media:upload:v1:success" }},
-		{"nil manager", func(c *ResumableTransferConfig) { c.Manager = nil }},
-		{"nil bulk", func(c *ResumableTransferConfig) { c.Bulk = nil }},
-		{"non-positive chunk", func(c *ResumableTransferConfig) { c.MaxChunkBytes = 0 }},
+		{"empty base path", func(c *ResumableConfig) { c.BasePath = "" }},
+		{"relative base path", func(c *ResumableConfig) { c.BasePath = "media/upload" }},
+		{"non-requested event", func(c *ResumableConfig) { c.EventType = "media:upload:v1:success" }},
+		{"nil manager", func(c *ResumableConfig) { c.Manager = nil }},
+		{"nil bulk", func(c *ResumableConfig) { c.Bulk = nil }},
+		{"non-positive chunk", func(c *ResumableConfig) { c.MaxChunkBytes = 0 }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := base()
 			tc.mutate(&cfg)
-			if _, err := MakeResumableTransferRoutes(cfg); err == nil {
+			if _, err := NewResumable(cfg); err == nil {
 				t.Errorf("%s: expected error", tc.name)
 			}
 		})
@@ -390,7 +391,7 @@ func TestResumable_ChunkTooLarge(t *testing.T) {
 	t.Parallel()
 	mgr := newRouteManager(t, nil)
 	blk := &fakeBulk{chunkSize: 8, total: 16}
-	routes, err := MakeResumableTransferRoutes(ResumableTransferConfig{
+	routes, err := NewResumable(ResumableConfig{
 		BasePath: "/media/upload", EventType: "media:upload:v1:requested",
 		Manager: mgr, Bulk: blk, MaxChunkBytes: 4,
 		NewTransferID: func() string { return "tx-big" },
@@ -412,7 +413,7 @@ func TestResumable_ChunkTooLarge(t *testing.T) {
 func TestResumable_CreateBeginFailure(t *testing.T) {
 	t.Parallel()
 	blk := &fakeBulk{chunkSize: 8, total: 16}
-	routes, err := MakeResumableTransferRoutes(ResumableTransferConfig{
+	routes, err := NewResumable(ResumableConfig{
 		BasePath: "/media/upload", EventType: "media:upload:v1:requested",
 		Manager: fakeManager{beginErr: errors.New("nope")}, Bulk: blk, MaxChunkBytes: 1024,
 		NewTransferID: func() string { return "tx" },
@@ -427,4 +428,74 @@ func TestResumable_CreateBeginFailure(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("status=%d want 500", rec.Code)
 	}
+}
+
+func TestNewResumable_DefaultIDAndRouteOptions(t *testing.T) {
+	t.Parallel()
+	routes, err := NewResumable(ResumableConfig{
+		BasePath:      "/media/upload/",
+		EventType:     "media:upload:v1:requested",
+		Manager:       newRouteManager(t, nil),
+		Bulk:          newBulkManager(t, nil),
+		MaxChunkBytes: 1 << 20,
+	}, nil, httpapi.WithTags("upload"))
+	if err != nil {
+		t.Fatalf("NewResumable: %v", err)
+	}
+	if len(routes) != 3 {
+		t.Fatalf("routes=%d want 3", len(routes))
+	}
+	for _, route := range routes {
+		if len(route.Tags) != 1 || route.Tags[0] != "upload" {
+			t.Fatalf("route %s %s tags=%v", route.Method, route.Path, route.Tags)
+		}
+	}
+	req := orgRequest(http.MethodPost, "/media/upload", "", "")
+	req.Header.Set(headerUploadLength, "16")
+	rec := httptest.NewRecorder()
+	routes[0].Handler(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp CreateResumableResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.TransferID == "" {
+		t.Fatalf("default transfer id missing: resp=%+v err=%v", resp, err)
+	}
+}
+
+func TestResumable_PatchRejectsMalformedOffsetAndMissingLength(t *testing.T) {
+	t.Parallel()
+	routes := resumableRoutes(t, newRouteManager(t, nil), newBulkManager(t, nil))
+	created := doCreate(t, routes, 16)
+	patch := routes[http.MethodPatch]["/media/upload/{transfer_id}"]
+
+	for _, offset := range []string{"abc", "-8"} {
+		req := orgRequest(http.MethodPatch, "/media/upload/"+created.TransferID, "AAAAAAAA", created.TransferID)
+		req.Header.Set(headerUploadOffset, offset)
+		req.Header.Set(headerChunkSHA256, sha256Hex("AAAAAAAA"))
+		rec := httptest.NewRecorder()
+		patch(rec, req)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid_upload_offset") {
+			t.Errorf("offset %q: status=%d body=%s", offset, rec.Code, rec.Body.String())
+		}
+	}
+
+	req := orgRequest(http.MethodPatch, "/media/upload/"+created.TransferID, "AAAAAAAA", created.TransferID)
+	req.Header.Set(headerUploadOffset, "0")
+	req.Header.Set(headerChunkSHA256, sha256Hex("AAAAAAAA"))
+	req.ContentLength = -1
+	rec := httptest.NewRecorder()
+	patch(rec, req)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "length_required") {
+		t.Errorf("unknown length: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// lifecycleOnly hides any Get method, so progress has no tracker to advance.
+type lifecycleOnly struct{ Manager }
+
+func TestResumable_AdvanceProgressWithoutTrackerLookup(t *testing.T) {
+	t.Parallel()
+	h := &resumableHandler{cfg: ResumableConfig{Manager: lifecycleOnly{newRouteManager(t, nil)}}}
+	h.advanceProgress("tx-none", 8) // Must return without a panic.
 }

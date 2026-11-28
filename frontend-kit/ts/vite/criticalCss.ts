@@ -112,32 +112,64 @@ export function selectorCanMatch(selectorList: string, used: Set<string>): boole
     );
 }
 
-const select = (blocks: Block[], used: Set<string>, keepKeyframes: (name: string) => boolean): string => {
-  let out = "";
+type Segment =
+  | string
+  | { keyframeName: string; raw: string }
+  | { conditional: string; inner: Segment[] };
+
+const collect = (blocks: Block[], used: Set<string>, segments: Segment[], nonKeyframes: string[]): void => {
   for (const block of blocks) {
     const { prelude, body } = block;
     if (body === null) {
-      out += `${prelude};`;
+      const stmt = `${prelude};`;
+      segments.push(stmt);
+      nonKeyframes.push(stmt);
     } else if (KEYFRAMES.test(prelude)) {
       const name = prelude.replace(KEYFRAMES, "").trim().replace(/^["']|["']$/g, "");
-      if (keepKeyframes(name)) out += `${prelude}{${body}}`;
+      segments.push({ keyframeName: name, raw: `${prelude}{${body}}` });
     } else if (CONDITIONAL.test(prelude)) {
-      const inner = select(splitBlocks(body), used, keepKeyframes);
-      if (inner) out += `${prelude}{${inner}}`;
+      const innerSegments: Segment[] = [];
+      const innerNonKeyframes: string[] = [];
+      collect(splitBlocks(body), used, innerSegments, innerNonKeyframes);
+      if (innerSegments.length > 0) {
+        segments.push({ conditional: prelude, inner: innerSegments });
+        if (innerNonKeyframes.length > 0) {
+          nonKeyframes.push(`${prelude}{${innerNonKeyframes.join("")}}`);
+        }
+      }
     } else if (prelude.startsWith("@") || body.includes("{") || selectorCanMatch(prelude, used)) {
       // Other at-rules (@font-face, @property, @page, ...) and nested rules are kept whole.
-      out += `${prelude}{${body}}`;
+      const rule = `${prelude}{${body}}`;
+      segments.push(rule);
+      nonKeyframes.push(rule);
     }
   }
-  return out;
+};
+
+const emitSegments = (segments: Segment[], isKeyframeUsed: (name: string) => boolean): string => {
+  const out: string[] = [];
+  for (const seg of segments) {
+    if (typeof seg === "string") {
+      out.push(seg);
+    } else if ("conditional" in seg) {
+      const inner = emitSegments(seg.inner, isKeyframeUsed);
+      if (inner) out.push(`${seg.conditional}{${inner}}`);
+    } else if (isKeyframeUsed(seg.keyframeName)) {
+      out.push(seg.raw);
+    }
+  }
+  return out.join("");
 };
 
 /** The subset of `css` that can style `html`. */
 export function criticalCss(css: string, html: string): string {
   const used = usedClasses(html);
   const blocks = splitBlocks(css);
-  const referencing = select(blocks, used, () => false);
-  const named = (name: string) =>
-    new RegExp(`(^|[^\\w-])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^\\w-]|$)`).test(referencing);
-  return select(blocks, used, named);
+  const segments: Segment[] = [];
+  const nonKeyframes: string[] = [];
+  collect(blocks, used, segments, nonKeyframes);
+  const referencing = nonKeyframes.join("");
+  return emitSegments(segments, (name) =>
+    new RegExp(`(^|[^\\w-])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^\\w-]|$)`).test(referencing),
+  );
 }

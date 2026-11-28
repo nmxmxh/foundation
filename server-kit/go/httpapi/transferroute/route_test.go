@@ -1,4 +1,4 @@
-package httpapi
+package transferroute
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 
 	"github.com/nmxmxh/ovasabi_foundation/config-contracts/go/runtimeconfig"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/events"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/httpapi"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/objectstore"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/security"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/transfer"
@@ -58,8 +59,8 @@ func busRecorder() (*events.InMemoryBus, func() []string) {
 	}
 }
 
-func baseConfig(m TransferManager, s TransferStore) TransferRouteConfig {
-	return TransferRouteConfig{
+func baseConfig(m Manager, s Store) Config {
+	return Config{
 		Method:        http.MethodPut,
 		Path:          "/media/upload",
 		EventType:     "media:upload:v1:requested",
@@ -71,14 +72,14 @@ func baseConfig(m TransferManager, s TransferStore) TransferRouteConfig {
 	}
 }
 
-func TestMakeTransferRoute_HappyPath(t *testing.T) {
+func TestNew_HappyPath(t *testing.T) {
 	t.Parallel()
 	bus, seen := busRecorder()
 	mgr := newRouteManager(t, bus)
 	store := memoryStore(t)
-	route, err := MakeTransferRoute(baseConfig(mgr, store))
+	route, err := New(baseConfig(mgr, store))
 	if err != nil {
-		t.Fatalf("MakeTransferRoute: %v", err)
+		t.Fatalf("New: %v", err)
 	}
 	if !route.IsStreaming {
 		t.Error("transfer route must be marked streaming")
@@ -122,10 +123,10 @@ func TestMakeTransferRoute_HappyPath(t *testing.T) {
 	}
 }
 
-func TestMakeTransferRoute_KeyWithoutOrg(t *testing.T) {
+func TestNew_KeyWithoutOrg(t *testing.T) {
 	t.Parallel()
 	mgr := newRouteManager(t, nil)
-	route, _ := MakeTransferRoute(baseConfig(mgr, memoryStore(t)))
+	route, _ := New(baseConfig(mgr, memoryStore(t)))
 	req := httptest.NewRequest(http.MethodPut, "/media/upload", strings.NewReader("x"))
 	rec := httptest.NewRecorder()
 	route.Handler(rec, req)
@@ -137,10 +138,10 @@ func TestMakeTransferRoute_KeyWithoutOrg(t *testing.T) {
 	}
 }
 
-func TestMakeTransferRoute_MethodNotAllowed(t *testing.T) {
+func TestNew_MethodNotAllowed(t *testing.T) {
 	t.Parallel()
 	mgr := newRouteManager(t, nil)
-	route, _ := MakeTransferRoute(baseConfig(mgr, memoryStore(t)))
+	route, _ := New(baseConfig(mgr, memoryStore(t)))
 	req := httptest.NewRequest(http.MethodGet, "/media/upload", nil)
 	rec := httptest.NewRecorder()
 	route.Handler(rec, req)
@@ -149,13 +150,13 @@ func TestMakeTransferRoute_MethodNotAllowed(t *testing.T) {
 	}
 }
 
-func TestMakeTransferRoute_ContentLengthCeilingRejectedBeforeBegin(t *testing.T) {
+func TestNew_ContentLengthCeilingRejectedBeforeBegin(t *testing.T) {
 	t.Parallel()
 	bus, seen := busRecorder()
 	mgr := newRouteManager(t, bus)
 	cfg := baseConfig(mgr, memoryStore(t))
 	cfg.MaxBytes = 4
-	route, _ := MakeTransferRoute(cfg)
+	route, _ := New(cfg)
 
 	req := httptest.NewRequest(http.MethodPut, "/media/upload", strings.NewReader("way-too-long"))
 	rec := httptest.NewRecorder()
@@ -173,14 +174,14 @@ func TestMakeTransferRoute_ContentLengthCeilingRejectedBeforeBegin(t *testing.T)
 	}
 }
 
-func TestMakeTransferRoute_StreamOverrunFailsTransfer(t *testing.T) {
+func TestNew_StreamOverrunFailsTransfer(t *testing.T) {
 	t.Parallel()
 	bus, seen := busRecorder()
 	mgr := newRouteManager(t, bus)
 	store := memoryStore(t)
 	cfg := baseConfig(mgr, store)
 	cfg.MaxBytes = 4
-	route, _ := MakeTransferRoute(cfg)
+	route, _ := New(cfg)
 
 	// Hide the true size (chunked-style) so the early ceiling check passes and
 	// the MaxBytesReader trips mid-stream instead.
@@ -204,12 +205,12 @@ func TestMakeTransferRoute_StreamOverrunFailsTransfer(t *testing.T) {
 	}
 }
 
-func TestMakeTransferRoute_StoreFailureFailsTransfer(t *testing.T) {
+func TestNew_StoreFailureFailsTransfer(t *testing.T) {
 	t.Parallel()
 	bus, seen := busRecorder()
 	mgr := newRouteManager(t, bus)
 	cfg := baseConfig(mgr, failingStore{err: errors.New("disk on fire")})
-	route, _ := MakeTransferRoute(cfg)
+	route, _ := New(cfg)
 
 	req := httptest.NewRequest(http.MethodPut, "/media/upload", strings.NewReader("data"))
 	rec := httptest.NewRecorder()
@@ -223,10 +224,10 @@ func TestMakeTransferRoute_StoreFailureFailsTransfer(t *testing.T) {
 	}
 }
 
-func TestMakeTransferRoute_BeginFailureReturns500(t *testing.T) {
+func TestNew_BeginFailureReturns500(t *testing.T) {
 	t.Parallel()
 	cfg := baseConfig(fakeManager{beginErr: errors.New("nope")}, memoryStore(t))
-	route, _ := MakeTransferRoute(cfg)
+	route, _ := New(cfg)
 	req := httptest.NewRequest(http.MethodPut, "/media/upload", strings.NewReader("data"))
 	rec := httptest.NewRecorder()
 	route.Handler(rec, req)
@@ -235,13 +236,13 @@ func TestMakeTransferRoute_BeginFailureReturns500(t *testing.T) {
 	}
 }
 
-func TestMakeTransferRoute_CompleteFailureReturns500(t *testing.T) {
+func TestNew_CompleteFailureReturns500(t *testing.T) {
 	t.Parallel()
 	// Begin succeeds (real tracker) but Complete fails: bytes landed yet the
 	// caller must learn finalization failed.
 	tr, _ := transfer.NewTracker("tx-fixed", "corr", 0)
 	cfg := baseConfig(fakeManager{tracker: tr, completeErr: errors.New("bus down")}, memoryStore(t))
-	route, _ := MakeTransferRoute(cfg)
+	route, _ := New(cfg)
 	req := httptest.NewRequest(http.MethodPut, "/media/upload", strings.NewReader("data"))
 	rec := httptest.NewRecorder()
 	route.Handler(rec, req)
@@ -250,43 +251,43 @@ func TestMakeTransferRoute_CompleteFailureReturns500(t *testing.T) {
 	}
 }
 
-func TestMakeTransferRoute_ConfigValidation(t *testing.T) {
+func TestNew_ConfigValidation(t *testing.T) {
 	t.Parallel()
 	mgr := newRouteManager(t, nil)
 	store := memoryStore(t)
 	cases := []struct {
 		name   string
-		mutate func(*TransferRouteConfig)
+		mutate func(*Config)
 	}{
-		{"bad method", func(c *TransferRouteConfig) { c.Method = "DELETE" }},
-		{"missing path", func(c *TransferRouteConfig) { c.Path = "" }},
-		{"non-requested event", func(c *TransferRouteConfig) { c.EventType = "media:upload:v1:success" }},
-		{"nil manager", func(c *TransferRouteConfig) { c.Manager = nil }},
-		{"nil store", func(c *TransferRouteConfig) { c.Store = nil }},
-		{"empty prefix", func(c *TransferRouteConfig) { c.KeyPrefix = "" }},
-		{"non-positive max", func(c *TransferRouteConfig) { c.MaxBytes = 0 }},
+		{"bad method", func(c *Config) { c.Method = "DELETE" }},
+		{"missing path", func(c *Config) { c.Path = "" }},
+		{"non-requested event", func(c *Config) { c.EventType = "media:upload:v1:success" }},
+		{"nil manager", func(c *Config) { c.Manager = nil }},
+		{"nil store", func(c *Config) { c.Store = nil }},
+		{"empty prefix", func(c *Config) { c.KeyPrefix = "" }},
+		{"non-positive max", func(c *Config) { c.MaxBytes = 0 }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := baseConfig(mgr, store)
 			tc.mutate(&cfg)
-			if _, err := MakeTransferRoute(cfg); err == nil {
+			if _, err := New(cfg); err == nil {
 				t.Errorf("%s: expected error", tc.name)
 			}
 		})
 	}
 }
 
-func TestMakeTransferRoute_OptionsOverrideCapabilityAndPermission(t *testing.T) {
+func TestNew_OptionsOverrideCapabilityAndPermission(t *testing.T) {
 	t.Parallel()
 	cfg := baseConfig(newRouteManager(t, nil), memoryStore(t))
-	route, err := MakeTransferRoute(cfg,
-		WithRequiredCapability("media.admin"),
-		WithPermission("media:write"),
-		WithTags("upload"),
+	route, err := New(cfg,
+		httpapi.WithRequiredCapability("media.admin"),
+		httpapi.WithPermission("media:write"),
+		httpapi.WithTags("upload"),
 	)
 	if err != nil {
-		t.Fatalf("MakeTransferRoute: %v", err)
+		t.Fatalf("New: %v", err)
 	}
 	if route.RequiredCapability != "media.admin" {
 		t.Errorf("capability=%q want media.admin (option must win)", route.RequiredCapability)
@@ -296,14 +297,14 @@ func TestMakeTransferRoute_OptionsOverrideCapabilityAndPermission(t *testing.T) 
 	}
 }
 
-func TestMakeTransferRoute_DefaultsMethodAndID(t *testing.T) {
+func TestNew_DefaultsMethodAndID(t *testing.T) {
 	t.Parallel()
 	cfg := baseConfig(newRouteManager(t, nil), memoryStore(t))
 	cfg.Method = ""
 	cfg.NewTransferID = nil
-	route, err := MakeTransferRoute(cfg)
+	route, err := New(cfg)
 	if err != nil {
-		t.Fatalf("MakeTransferRoute: %v", err)
+		t.Fatalf("New: %v", err)
 	}
 	if route.Method != http.MethodPut {
 		t.Errorf("default method=%q want PUT", route.Method)
@@ -394,9 +395,9 @@ func (m fakeManager) Begin(_ context.Context, in transfer.BeginInput) (*transfer
 func (m fakeManager) Complete(_ context.Context, _, _ string) error { return m.completeErr }
 func (m fakeManager) Fail(_ context.Context, _, _ string) error     { return m.failErr }
 
-func decodeTransferResponse(t *testing.T, rec *httptest.ResponseRecorder) TransferResponse {
+func decodeTransferResponse(t *testing.T, rec *httptest.ResponseRecorder) Response {
 	t.Helper()
-	var resp TransferResponse
+	var resp Response
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode response: %v (body=%s)", err, rec.Body.String())
 	}

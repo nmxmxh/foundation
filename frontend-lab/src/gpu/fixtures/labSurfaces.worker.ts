@@ -13,6 +13,7 @@
  */
 import {
   createRenderSurfaceWorker,
+  GpuFramePacer,
   serveRenderSurface,
   type RenderSurfaceFrame,
   type RenderSurfacePass,
@@ -41,6 +42,9 @@ type SurfaceStats = {
   drawMs: number[];
   /** Submit to queue-drained, per frame, when `timeGpu` is set. */
   gpuMs: number[];
+  /** Hardware timestamp or completion readings from `GpuFramePacer`, when enabled. */
+  hardwareGpuMs: number[];
+  gpuTimingSources: string[];
   gpuWaitFailures: number;
   /** Frames submitted whose GPU work had not finished when the next was drawn. */
   inFlightAtDraw: number[];
@@ -56,7 +60,22 @@ const stats = new Map<string, SurfaceStats>();
 const statsFor = (surface: string, lane: string): SurfaceStats => {
   let entry = stats.get(surface);
   if (!entry) {
-    entry = { lane, builtAtMs: null, firstFrameAtMs: null, draws: 0, gaps: [], drawMs: [], gpuMs: [], gpuWaitFailures: 0, inFlightAtDraw: [], tiers: [], pixels: [], disposes: 0 };
+    entry = {
+      lane,
+      builtAtMs: null,
+      firstFrameAtMs: null,
+      draws: 0,
+      gaps: [],
+      drawMs: [],
+      gpuMs: [],
+      hardwareGpuMs: [],
+      gpuTimingSources: [],
+      gpuWaitFailures: 0,
+      inFlightAtDraw: [],
+      tiers: [],
+      pixels: [],
+      disposes: 0,
+    };
     stats.set(surface, entry);
   }
   return entry;
@@ -96,23 +115,44 @@ struct U { size: vec2f, time: f32, iterations: f32 };
   return vec4f(fract(acc * 0.001), fract(u.time * 0.0001), 0.5, 1.0);
 }`;
 
-const buildWebGpuPass = async (canvas: OffscreenCanvas, device: Gpu, surface: string): Promise<RenderSurfacePass<LoadState>> => {
+type WarmedWebGpuPipeline = {
+  pipeline: Gpu;
+  format: string;
+};
+
+type PacedSurfaceConfig = {
+  framesInFlight: number;
+  sampleStride: number;
+  gpuDutyBudgetRatio?: number;
+};
+
+const buildWebGpuPass = async (
+  canvas: OffscreenCanvas,
+  device: Gpu,
+  surface: string,
+  warmed?: WarmedWebGpuPipeline,
+  paced?: PacedSurfaceConfig,
+): Promise<RenderSurfacePass<LoadState>> => {
   const entry = statsFor(surface, "webgpu");
   const context = (canvas as Gpu).getContext("webgpu");
-  const format = (navigator as Gpu).gpu.getPreferredCanvasFormat();
+  const format = warmed?.format ?? (navigator as Gpu).gpu.getPreferredCanvasFormat();
   context.configure({ device, format, alphaMode: "opaque" });
-  const module = device.createShaderModule({ code: WGSL });
-  const pipeline = await device.createRenderPipelineAsync({
-    layout: "auto",
-    vertex: { module, entryPoint: "vs" },
-    fragment: { module, entryPoint: "fs", targets: [{ format }] },
-    primitive: { topology: "triangle-list" },
-  });
+  const shaderModule = warmed?.pipeline ? null : device.createShaderModule({ code: WGSL });
+  const pipeline =
+    warmed?.pipeline ??
+    (await device.createRenderPipelineAsync({
+      layout: "auto",
+      vertex: { module: shaderModule, entryPoint: "vs" },
+      fragment: { module: shaderModule, entryPoint: "fs", targets: [{ format }] },
+      primitive: { topology: "triangle-list" },
+    }));
   const uniforms = new Float32Array(4);
   const uniformBuffer = device.createBuffer({ size: 16, usage: 0x40 | 0x08 /* UNIFORM | COPY_DST */ });
   const bindGroup = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: uniformBuffer } }] });
   const attachment = { view: null as Gpu, loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 0, a: 1 } };
-  const passDescriptor = { colorAttachments: [attachment] };
+  const passDescriptor: { colorAttachments: [typeof attachment]; timestampWrites?: any } = { colorAttachments: [attachment] };
+  const pacer = paced ? new GpuFramePacer(device, { depth: paced.framesInFlight, sampleStride: paced.sampleStride }) : null;
+  let lastRecordedEpoch = -1;
   let inFlight = 0;
   let backpressure = true;
   const settledNow = Promise.resolve();
@@ -120,8 +160,23 @@ const buildWebGpuPass = async (canvas: OffscreenCanvas, device: Gpu, surface: st
 
   return {
     lane: "webgpu",
+    framesInFlight: paced?.framesInFlight,
+    gpuDutyBudgetRatio: paced?.gpuDutyBudgetRatio,
+    gpuTiming: pacer
+      ? () => {
+          const last = pacer.last;
+          if (last.epoch > lastRecordedEpoch && last.epoch >= 0) {
+            lastRecordedEpoch = last.epoch;
+            if (entry.hardwareGpuMs.length < 4000) {
+              entry.hardwareGpuMs.push(last.gpuMs);
+              entry.gpuTimingSources.push(last.source);
+            }
+          }
+          return last;
+        }
+      : undefined,
     // Off is the control: the loop is told every frame is done at once.
-    settled: () => (backpressure ? device.queue.onSubmittedWorkDone() : settledNow),
+    settled: pacer ? undefined : () => (backpressure ? device.queue.onSubmittedWorkDone() : settledNow),
     resize(width, height) {
       canvas.width = width;
       canvas.height = height;
@@ -136,15 +191,19 @@ const buildWebGpuPass = async (canvas: OffscreenCanvas, device: Gpu, surface: st
       device.queue.writeBuffer(uniformBuffer, 0, uniforms);
       attachment.view = context.getCurrentTexture().createView();
       const encoder = device.createCommandEncoder();
+      const pacerFrame = pacer ? pacer.beginFrame() : null;
+      if (pacer && pacerFrame) pacer.stampPassDescriptor(pacerFrame, passDescriptor);
       const pass = encoder.beginRenderPass(passDescriptor);
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, bindGroup);
       pass.draw(3);
       pass.end();
+      if (pacer && pacerFrame) pacer.end(encoder, pacerFrame);
       device.queue.submit([encoder.finish()]);
+      if (pacer && pacerFrame) pacer.submitted(pacerFrame);
       attachment.view = null;
       if (entry.inFlightAtDraw.length < 4000) entry.inFlightAtDraw.push(inFlight);
-      if (state?.timeGpu) {
+      if (!pacer && state?.timeGpu) {
         inFlight += 1;
         const submitted = performance.now();
         void device.queue.onSubmittedWorkDone().then(() => {
@@ -156,6 +215,7 @@ const buildWebGpuPass = async (canvas: OffscreenCanvas, device: Gpu, surface: st
     },
     dispose() {
       entry.disposes += 1;
+      pacer?.dispose();
       uniformBuffer.destroy();
       context.unconfigure();
     },
@@ -167,7 +227,8 @@ const gpuWorker = createRenderSurfaceWorker<Gpu>({
     counters.acquires += 1;
     const adapter = await (navigator as Gpu).gpu?.requestAdapter({ powerPreference: "low-power" });
     if (!adapter) throw new Error("no WebGPU adapter");
-    const device = await adapter.requestDevice();
+    const requiredFeatures = adapter.features?.has?.("timestamp-query") ? ["timestamp-query"] : [];
+    const device = await adapter.requestDevice({ requiredFeatures });
     void device.lost.then((info: Gpu) => counters.lost.push(String(info.reason)));
     return device;
   },
@@ -180,19 +241,31 @@ const gpuWorker = createRenderSurfaceWorker<Gpu>({
 });
 
 for (const surface of ["gpu-a", "gpu-b", "gpu-c"]) {
-  gpuWorker.serve<LoadState>(surface, {
+  gpuWorker.serve<LoadState, WarmedWebGpuPipeline>(surface, {
     // Per-surface canvas-independent work on the shared device: the pipeline.
     warm: async (device) => {
+      const format = (navigator as Gpu).gpu.getPreferredCanvasFormat();
       const module = device.createShaderModule({ code: WGSL });
-      await device.createRenderPipelineAsync({
+      const pipeline = await device.createRenderPipelineAsync({
         layout: "auto",
         vertex: { module, entryPoint: "vs" },
-        fragment: { module, entryPoint: "fs", targets: [{ format: (navigator as Gpu).gpu.getPreferredCanvasFormat() }] },
+        fragment: { module, entryPoint: "fs", targets: [{ format }] },
       });
+      return { pipeline, format };
     },
-    build: (canvas, device) => buildWebGpuPass(canvas, device, surface),
+    build: (canvas, device, warmed) => buildWebGpuPass(canvas, device, surface, warmed),
   });
 }
+
+gpuWorker.serve<LoadState, WarmedWebGpuPipeline>("gpu-paced", {
+  build: (canvas, device, warmed) =>
+    buildWebGpuPass(canvas, device, "gpu-paced", warmed, { framesInFlight: 2, sampleStride: 2, gpuDutyBudgetRatio: 0.25 }),
+});
+
+gpuWorker.serve<LoadState, WarmedWebGpuPipeline>("gpu-pipelined", {
+  build: (canvas, device, warmed) =>
+    buildWebGpuPass(canvas, device, "gpu-pipelined", warmed, { framesInFlight: 2, sampleStride: 1 }),
+});
 
 /* ── WebGL2 ─────────────────────────────────────────────────────────── */
 
@@ -239,12 +312,46 @@ serveRenderSurface<LoadState>("gl-a", {
     if (!gl.getShaderParameter(fs, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(fs) ?? "fragment compile failed");
     const location = gl.getUniformLocation(program, "u");
     const vao = gl.createVertexArray();
+    gl.useProgram(program);
+    gl.bindVertexArray(vao);
     let pendingSync: WebGLSync | null = null;
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
     let syncStartedAt = 0;
+    let backpressure = true;
+    const settledNow = Promise.resolve();
+    let settledPromise: Promise<void> = settledNow;
+    let settledResolve: (() => void) | null = null;
+    const finishFence = () => {
+      if (pendingSync) {
+        gl.deleteSync(pendingSync);
+        pendingSync = null;
+      }
+      if (settledResolve) {
+        const resolve = settledResolve;
+        settledResolve = null;
+        settledPromise = settledNow;
+        resolve();
+      }
+    };
+    const pollFence = () => {
+      pollTimer = null;
+      if (!pendingSync) return;
+      if (gl.isContextLost() || performance.now() - syncStartedAt >= 2000) {
+        entry.gpuWaitFailures += 1;
+        finishFence();
+        return;
+      }
+      if (gl.getSyncParameter(pendingSync, gl.SYNC_STATUS) === gl.SIGNALED) {
+        if (entry.gpuMs.length < 4000) entry.gpuMs.push(performance.now() - syncStartedAt);
+        finishFence();
+      } else {
+        pollTimer = setTimeout(pollFence, 1);
+      }
+    };
     entry.builtAtMs = now();
     return {
       lane: "webgl2",
+      settled: () => (backpressure ? settledPromise : settledNow),
       resize(width, height) {
         canvas.width = width;
         canvas.height = height;
@@ -252,8 +359,7 @@ serveRenderSurface<LoadState>("gl-a", {
       },
       draw(state, frame) {
         const started = performance.now();
-        gl.useProgram(program);
-        gl.bindVertexArray(vao);
+        backpressure = state?.backpressure ?? true;
         gl.uniform4f(location, frame.width, frame.height, frame.elapsed, Math.max(1, Math.round(frame.detail * (state?.load ?? 1))));
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         if (state?.timeGpu && pendingSync === null) {
@@ -262,30 +368,17 @@ serveRenderSurface<LoadState>("gl-a", {
           if (!pendingSync) throw new Error("WebGL2 fence creation failed");
           gl.flush();
           syncStartedAt = performance.now();
-          const poll = () => {
-            pollTimer = null;
-            if (!pendingSync) return;
-            if (gl.isContextLost() || performance.now() - syncStartedAt >= 2000) {
-              entry.gpuWaitFailures += 1;
-              gl.deleteSync(pendingSync);
-              pendingSync = null;
-              return;
-            }
-            if (gl.getSyncParameter(pendingSync, gl.SYNC_STATUS) === gl.SIGNALED) {
-              if (entry.gpuMs.length < 4000) entry.gpuMs.push(performance.now() - syncStartedAt);
-              gl.deleteSync(pendingSync);
-              pendingSync = null;
-            } else pollTimer = setTimeout(poll, 1);
-          };
-          pollTimer = setTimeout(poll, 0);
+          settledPromise = new Promise<void>((resolve) => {
+            settledResolve = resolve;
+          });
+          pollTimer = setTimeout(pollFence, 0);
         }
         record(entry, frame, performance.now() - started);
       },
       dispose() {
         entry.disposes += 1;
         if (pollTimer !== null) clearTimeout(pollTimer);
-        if (pendingSync) gl.deleteSync(pendingSync);
-        pendingSync = null;
+        finishFence();
         gl.deleteVertexArray(vao);
         gl.deleteProgram(program);
         gl.deleteShader(vs);

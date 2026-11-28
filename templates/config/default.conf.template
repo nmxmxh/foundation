@@ -145,7 +145,10 @@ server {
         proxy_read_timeout 3600s;
         proxy_send_timeout 3600s;
         proxy_buffering off;
-        limit_req zone=api_limit burst=60 nodelay;
+        # A signed-in page opens with one snapshot per projection scope, all at
+        # once (40+ for an operator). At burst=60 the tail of that fan-out was
+        # refused with 429 and those screens rendered empty.
+        limit_req zone=api_limit burst=150 nodelay;
     }
 
     location /healthz {

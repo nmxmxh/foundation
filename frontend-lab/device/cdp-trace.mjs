@@ -19,7 +19,7 @@ ws.onmessage = (e) => {
     pending.get(m.id)(m);
     pending.delete(m.id);
   } else if (m.method === "Tracing.dataCollected") {
-    events.push(...m.params.value);
+    for (const event of m.params.value) events.push(event);
   } else if (m.method === "Tracing.tracingComplete") {
     complete();
   }

@@ -83,7 +83,7 @@ Create `internal/service/<domain>/repository.go`.
 ## Step 4: Write Protobuf-Native Typed Handlers In `service.go`
 
 Create `internal/service/<domain>/service.go`.
-Derive `organization_id` from verified context via `auth.OrgIDFromContext(ctx)` (never trust client-supplied tenant IDs).
+Derive `organization_id` from verified context via `security.GetOrganizationIDFromContext(ctx)` (never trust client-supplied tenant IDs).
 Wrap each handler with `foundationbootstrap.ProtoHandler` so the binary and frame lanes avoid `map[string]any` bridges.
 
 ```go
@@ -92,7 +92,7 @@ package order
 import (
 	"context"
 
-	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/auth"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/security"
 	foundationbootstrap "github.com/nmxmxh/ovasabi_foundation/server-kit/go/bootstrap"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/domainerr"
 	orderv1 "github.com/ovasabi/<project>/api/protos/order/v1"
@@ -110,12 +110,12 @@ func (s *Service) GetTypedHandlers() foundationbootstrap.TypedServiceHandlers {
 }
 
 func (s *Service) CreateOrderV1(ctx context.Context, req *orderv1.CreateOrderRequest) (proto.Message, error) {
-	orgID, ok := auth.OrgIDFromContext(ctx)
-	if !ok || orgID == "" {
+	orgID := security.GetOrganizationIDFromContext(ctx)
+	if orgID == "" {
 		return nil, domainerr.Unauthorized("missing organization context")
 	}
 	if req.GetTotalMinor() <= 0 {
-		return nil, domainerr.InvalidArgument("total_minor must be positive")
+		return nil, domainerr.Validation("total_minor must be positive")
 	}
 	created, err := s.repo.Create(ctx, orgID, req)
 	if err != nil {

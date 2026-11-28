@@ -165,7 +165,7 @@ fn run_runtime_buffer_control() {
     });
 
     println!(
-        "runtime-buffer-in-place input={:>7}B mean={:>10.2}ns p50={:>8}ns p95={:>8}ns p99={:>8}ns modeled_input_view_copy=0B modeled_payload_copy={}B modeled_output_region_clear=2048B",
+        "runtime-buffer-in-place input={:>7}B mean={:>10.2}ns p50={:>8}ns p95={:>8}ns p99={:>8}ns modeled_input_view_copy=0B modeled_payload_copy={}B modeled_output_region_clear=0B",
         input.len(),
         stats.mean_ns,
         stats.p50_ns,

@@ -162,6 +162,10 @@ export type RenderSurfaceDiagnostics = {
   visible: boolean;
   /** Capability names that were missing, if any. Never free text at scale. */
   issues: readonly string[];
+  /** Latest measured GPU busy time in milliseconds, when reported by the pass. */
+  gpuMs?: number;
+  /** Timing source for `gpuMs`. */
+  gpuTimingSource?: "timestamp" | "completion";
   /**
    * Per-frame numbers owned by the application, not by Foundation.
    *

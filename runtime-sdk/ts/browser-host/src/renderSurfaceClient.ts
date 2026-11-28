@@ -112,6 +112,16 @@ export type RenderSurfacePass<TState> = {
    */
   framesInFlight?: number;
   /**
+   * Non-blocking pull of the latest GPU frame timing sample, such as
+   * `() => pacer.last`. Optional.
+   */
+  gpuTiming?: () => Readonly<{ epoch: number; gpuMs: number; source: "timestamp" | "completion" }> | null;
+  /**
+   * Optional duty-ratio threshold (`gpuMs / cadenceMs`) for timestamp-driven
+   * ladder demotion. Ignored when `source` is `completion`.
+   */
+  gpuDutyBudgetRatio?: number;
+  /**
    * Publish per-frame numbers for the diagnostics channel. Optional.
    *
    * `draw` returns `void`, so a pass cannot report anything about the frame it
@@ -344,8 +354,13 @@ export const serveRenderSurface = <TState, TWarm = unknown>(
   let lastDrawAt = 0;
   let targetNextFrame = 0;
   /* GPU backpressure — see `RenderSurfacePass.settled`. */
-  /* Submit times of the frames still on the GPU, oldest first. */
-  const inFlight: number[] = [];
+  /* Submit times of the frames still on the GPU, stored in a fixed 4-slot ring. */
+  const inFlightTimes = new Float64Array(4);
+  let inFlightHead = 0;
+  let inFlightCount = 0;
+  let lastGpuSampleEpoch = -1;
+  let lastGpuMs: number | undefined;
+  let lastGpuTimingSource: "timestamp" | "completion" | undefined;
   let skippedSinceDraw = false;
   let gpuEpoch = 0;
 
@@ -424,6 +439,7 @@ export const serveRenderSurface = <TState, TWarm = unknown>(
         scale: current.scale,
         visible,
         issues: [],
+        ...(lastGpuMs !== undefined ? { gpuMs: lastGpuMs, gpuTimingSource: lastGpuTimingSource } : {}),
         ...(pass?.detail ? { detail: readPassDetail(pass) } : {}),
       },
     });
@@ -449,7 +465,7 @@ export const serveRenderSurface = <TState, TWarm = unknown>(
    * One ladder observation. A miss is a cadence slot with no frame in it —
    * a late draw, or a tick skipped because the GPU still had the last one.
    */
-  const judge = (missed: boolean) => {
+  const judge = (missed: boolean, blockPromote = false) => {
     if (missed) {
       overBudget += 1;
       underBudget = 0;
@@ -466,7 +482,7 @@ export const serveRenderSurface = <TState, TWarm = unknown>(
       // timer runs at, so the timer is re-armed rather than left on the old one.
       scheduleDiagnostics();
       report();
-    } else if (underBudget >= PROMOTE_AFTER && tier > 0) {
+    } else if (!blockPromote && underBudget >= PROMOTE_AFTER && tier > 0) {
       tier -= 1;
       overBudget = 0;
       underBudget = 0;
@@ -502,8 +518,9 @@ export const serveRenderSurface = <TState, TWarm = unknown>(
      * never sees. So this slot is a miss, and nothing is submitted.
      */
     const depth = Math.max(1, Math.min(3, Math.floor(pass.framesInFlight ?? 1)));
-    const full = inFlight.length >= depth;
-    if (full && now - inFlight[0]! < SETTLE_TIMEOUT_MS) {
+    const full = inFlightCount >= depth;
+    const oldestInFlight = full ? inFlightTimes[inFlightHead]! : 0;
+    if (full && now - oldestInFlight < SETTLE_TIMEOUT_MS) {
       skippedSinceDraw = true;
       judge(true);
       schedule(current.cadenceMs, now);
@@ -518,7 +535,10 @@ export const serveRenderSurface = <TState, TWarm = unknown>(
       return;
     }
     // Past the timeout the oldest frames are given up on, as one frame was before.
-    if (full) inFlight.length = 0;
+    if (full) {
+      inFlightHead = 0;
+      inFlightCount = 0;
+    }
 
     const delta = lastDrawAt === 0 ? current.cadenceMs : now - lastDrawAt;
     lastDrawAt = now;
@@ -545,13 +565,20 @@ export const serveRenderSurface = <TState, TWarm = unknown>(
     pass.draw(state, frameDescriptor);
 
     if (pass.settled) {
-      inFlight.push(now);
+      if (inFlightCount < inFlightTimes.length) {
+        const tail = (inFlightHead + inFlightCount) & 3;
+        inFlightTimes[tail] = now;
+        inFlightCount += 1;
+      }
       // The epoch, not a flag: a frame from a retired pass settling late must
       // not release the wait of the pass that replaced it.
       const epoch = gpuEpoch;
       const release = () => {
         if (epoch !== gpuEpoch) return;
-        inFlight.shift();
+        if (inFlightCount > 0) {
+          inFlightHead = (inFlightHead + 1) & 3;
+          inFlightCount -= 1;
+        }
         if (!skippedSinceDraw || !running || stopped || !visible) return;
         // Resume a missed slot when work completes. Preserve the current cadence floor.
         const readyAt = Math.max(performance.now(), lastDrawAt + rung().cadenceMs);
@@ -580,8 +607,39 @@ export const serveRenderSurface = <TState, TWarm = unknown>(
      * number that matters to a viewer is how often a frame arrived. A draw that
      * follows skipped ticks is late by construction and those ticks were
      * already counted, so it is not counted twice.
+     *
+     * GPU duty is a second, opt-in signal (`gpuDutyBudgetRatio`). Only a
+     * hardware `timestamp` sample counts: a `completion` sample includes the
+     * IPC and polling delay, so it measures the browser and not the GPU. A
+     * sample above 75% of the budget blocks promotion, so the tier does not
+     * flap at the edge.
      */
-    judge(!skippedSinceDraw && delta > current.cadenceMs * MISS_FACTOR);
+    const frameMissed = !skippedSinceDraw && delta > current.cadenceMs * MISS_FACTOR;
+    let gpuMissed = false;
+    let blockPromote = false;
+    if (pass.gpuTiming) {
+      const sample = pass.gpuTiming();
+      if (sample && sample.epoch > lastGpuSampleEpoch && sample.gpuMs > 0) {
+        lastGpuSampleEpoch = sample.epoch;
+        lastGpuMs = sample.gpuMs;
+        lastGpuTimingSource = sample.source;
+        const ratioThreshold = pass.gpuDutyBudgetRatio;
+        if (ratioThreshold !== undefined && sample.source === "timestamp" && ratioThreshold > 0) {
+          const budgetMs = current.cadenceMs * ratioThreshold;
+          gpuMissed = sample.gpuMs > budgetMs;
+          blockPromote = sample.gpuMs > budgetMs * 0.75;
+        }
+      } else if (
+        lastGpuMs !== undefined &&
+        lastGpuTimingSource === "timestamp" &&
+        pass.gpuDutyBudgetRatio !== undefined &&
+        pass.gpuDutyBudgetRatio > 0
+      ) {
+        blockPromote = lastGpuMs > current.cadenceMs * pass.gpuDutyBudgetRatio * 0.75;
+      }
+    }
+
+    judge(frameMissed || gpuMissed, blockPromote);
     skippedSinceDraw = false;
 
     schedule(current.cadenceMs, now);
@@ -603,7 +661,11 @@ export const serveRenderSurface = <TState, TWarm = unknown>(
     // Visibility changes retain the outstanding fence. Only retirement invalidates it.
     if (retire) {
       gpuEpoch += 1;
-      inFlight.length = 0;
+      inFlightHead = 0;
+      inFlightCount = 0;
+      lastGpuSampleEpoch = -1;
+      lastGpuMs = undefined;
+      lastGpuTimingSource = undefined;
     }
     skippedSinceDraw = false;
     if (timer !== null) {

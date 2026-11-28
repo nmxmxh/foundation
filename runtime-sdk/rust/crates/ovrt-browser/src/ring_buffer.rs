@@ -87,10 +87,9 @@ impl RuntimeRingBuffer {
     }
 
     fn load_head(&self) -> Result<u32, String> {
-        let bytes = self.buffer.read_at(self.base_offset, 4)?;
-        let array: [u8; 4] =
-            bytes.try_into().map_err(|_| "runtime ring head must be 4 bytes".to_string())?;
-        Ok(u32::from_le_bytes(array))
+        self.buffer.with_bytes(self.base_offset, 4, |bytes| {
+            u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+        })
     }
 
     fn store_head(&self, value: u32) -> Result<(), String> {
@@ -98,10 +97,9 @@ impl RuntimeRingBuffer {
     }
 
     fn load_tail(&self) -> Result<u32, String> {
-        let bytes = self.buffer.read_at(self.base_offset + 4, 4)?;
-        let array: [u8; 4] =
-            bytes.try_into().map_err(|_| "runtime ring tail must be 4 bytes".to_string())?;
-        Ok(u32::from_le_bytes(array))
+        self.buffer.with_bytes(self.base_offset + 4, 4, |bytes| {
+            u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+        })
     }
 
     fn store_tail(&self, value: u32) -> Result<(), String> {
@@ -133,11 +131,13 @@ impl RuntimeRingBuffer {
     fn read_raw_at(&self, offset: u32, target: &mut [u8]) -> Result<(), String> {
         let first_len = target.len().min((self.capacity - offset) as usize);
         let second_len = target.len() - first_len;
-        let first = self.buffer.read_at(self.data_base() + offset, first_len as u32)?;
-        target[..first_len].copy_from_slice(&first);
+        self.buffer.with_bytes(self.data_base() + offset, first_len as u32, |first| {
+            target[..first_len].copy_from_slice(first);
+        })?;
         if second_len > 0 {
-            let second = self.buffer.read_at(self.data_base(), second_len as u32)?;
-            target[first_len..].copy_from_slice(&second);
+            self.buffer.with_bytes(self.data_base(), second_len as u32, |second| {
+                target[first_len..].copy_from_slice(second);
+            })?;
         }
         Ok(())
     }

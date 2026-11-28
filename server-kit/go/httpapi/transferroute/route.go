@@ -1,4 +1,11 @@
-package httpapi
+// Package transferroute builds HTTP routes for streaming and resumable uploads.
+//
+// It hides how an upload request is joined to the byte plane (objectstore or
+// bulk) and to the lifecycle plane (transfer). Callers get registry routes.
+//
+// This package is separate from httpapi for one reason. An app that does not
+// import it does not compile transfer, bulk, or objectstore.
+package transferroute
 
 import (
 	"context"
@@ -9,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/domainerr"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/httpapi"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/metadata"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/objectstore"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/registry"
@@ -16,24 +24,24 @@ import (
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/transfer"
 )
 
-// TransferStore is the byte-plane dependency a transfer route needs. It is
+// Store is the byte-plane dependency a transfer route needs. It is
 // satisfied by *objectstore.Store and kept narrow so handlers can be tested
 // without a live S3/MinIO backend.
-type TransferStore interface {
+type Store interface {
 	PutStream(ctx context.Context, key string, reader io.Reader, size int64, opts objectstore.PutOptions) (objectstore.Object, error)
 }
 
-// TransferManager is the lifecycle-plane dependency. It is satisfied by
+// Manager is the lifecycle-plane dependency. It is satisfied by
 // *transfer.Manager. The route only ever begins, completes, or fails a
 // transfer; progress fan-out is owned by the returned Tracker.
-type TransferManager interface {
+type Manager interface {
 	Begin(ctx context.Context, in transfer.BeginInput) (*transfer.Tracker, error)
 	Complete(ctx context.Context, id, checksum string) error
 	Fail(ctx context.Context, id, reason string) error
 }
 
-// TransferRouteConfig parameterizes MakeTransferRoute.
-type TransferRouteConfig struct {
+// Config parameterizes New.
+type Config struct {
 	// Method is the HTTP verb. Defaults to PUT (PUT/POST are typical for upload).
 	Method string
 	// Path is the route pattern, e.g. "/media/upload". Required.
@@ -45,9 +53,9 @@ type TransferRouteConfig struct {
 	Description string
 	// Manager brackets the transfer with bookend events and owns its lifecycle.
 	// Required.
-	Manager TransferManager
+	Manager Manager
 	// Store receives the streamed bytes. Required.
-	Store TransferStore
+	Store Store
 	// KeyPrefix namespaces stored object keys, e.g. "uploads". Required.
 	KeyPrefix string
 	// MaxBytes hard-caps the request body (CP-02 bounded, CP-18 ingress guard).
@@ -58,9 +66,9 @@ type TransferRouteConfig struct {
 	NewTransferID func() string
 }
 
-// TransferResponse is the success body returned once bytes have landed and the
+// Response is the success body returned once bytes have landed and the
 // transfer has settled.
-type TransferResponse struct {
+type Response struct {
 	TransferID    string `json:"transfer_id"`
 	CorrelationID string `json:"correlation_id"`
 	Bucket        string `json:"bucket,omitempty"`
@@ -106,13 +114,13 @@ func (p *progressReader) Read(b []byte) (int, error) {
 	return n, err
 }
 
-// MakeTransferRoute builds a streaming upload route that composes the byte plane
+// New builds a streaming upload route that composes the byte plane
 // (objectstore.PutStream) with the lifecycle plane (transfer.Manager). Unlike
-// MakeEventRoute, the handler never buffers the whole body: bytes flow from the
+// httpapi.MakeEventRoute, the handler never buffers the whole body: bytes flow from the
 // request straight into the store while progress is reported on the transfer's
 // progress lane, and durable `:requested`/`:success`/`:failed` bookends bracket
 // the operation on the fact lane.
-func MakeTransferRoute(cfg TransferRouteConfig, opts ...RouteOption) (registry.HTTPRoute, error) {
+func New(cfg Config, opts ...httpapi.RouteOption) (registry.HTTPRoute, error) {
 	if err := validateTransferConfig(&cfg); err != nil {
 		return registry.HTTPRoute{}, err
 	}
@@ -140,7 +148,7 @@ func MakeTransferRoute(cfg TransferRouteConfig, opts ...RouteOption) (registry.H
 	return route, nil
 }
 
-func validateTransferConfig(cfg *TransferRouteConfig) error {
+func validateTransferConfig(cfg *Config) error {
 	cfg.Method = strings.ToUpper(strings.TrimSpace(cfg.Method))
 	if cfg.Method == "" {
 		cfg.Method = http.MethodPut
@@ -173,7 +181,7 @@ func validateTransferConfig(cfg *TransferRouteConfig) error {
 	return nil
 }
 
-func transferHandler(cfg TransferRouteConfig, method string) http.HandlerFunc {
+func transferHandler(cfg Config, method string) http.HandlerFunc {
 	keyPrefix := strings.Trim(strings.TrimSpace(cfg.KeyPrefix), "/")
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !strings.EqualFold(method, r.Method) {
@@ -187,7 +195,7 @@ func transferHandler(cfg TransferRouteConfig, method string) http.HandlerFunc {
 			return
 		}
 
-		ctx := ContextWithRequestMetadata(r)
+		ctx := httpapi.ContextWithRequestMetadata(r)
 		md := metadata.FromContext(ctx)
 		correlationID := md.EnsureCorrelation()
 		transferID := strings.TrimSpace(cfg.NewTransferID())
@@ -219,7 +227,7 @@ func transferHandler(cfg TransferRouteConfig, method string) http.HandlerFunc {
 			return
 		}
 
-		WriteJSON(w, http.StatusOK, TransferResponse{
+		httpapi.WriteJSON(w, http.StatusOK, Response{
 			TransferID:    transferID,
 			CorrelationID: correlationID,
 			Bucket:        obj.Bucket,
@@ -235,7 +243,7 @@ func transferHandler(cfg TransferRouteConfig, method string) http.HandlerFunc {
 // streamToStore caps the body, wraps it with progress reporting, and streams it
 // into the object store. The MaxBytesReader enforces the ingress ceiling even
 // when ContentLength lies or is absent.
-func streamToStore(ctx context.Context, cfg TransferRouteConfig, r *http.Request, w http.ResponseWriter, tracker *transfer.Tracker, key string, size int64) (objectstore.Object, error) {
+func streamToStore(ctx context.Context, cfg Config, r *http.Request, w http.ResponseWriter, tracker *transfer.Tracker, key string, size int64) (objectstore.Object, error) {
 	var body io.Reader = http.MaxBytesReader(w, r.Body, cfg.MaxBytes)
 	body = newProgressReader(body, tracker, 0)
 

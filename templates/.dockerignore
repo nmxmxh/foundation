@@ -55,6 +55,18 @@ docker-compose*.yml
 # Node modules
 **/node_modules/
 
+# Rust build output. It is git-ignored but was still sent as build context:
+# about 700 MB for an app that ran cargo locally.
+**/target/
+
+# Agent worktrees are full repository copies.
+.claude/
+
+# Go workspace files are git-ignored, so CI never has them. Excluding them makes
+# local builds resolve modules the same way CI does: through go.mod replaces.
+go.work
+go.work.sum
+
 # Vendor (if using vendoring, uncomment to exclude)
 # vendor/
 

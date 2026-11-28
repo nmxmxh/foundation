@@ -37,7 +37,7 @@ project/
 
 ## Five Non-Negotiable Product Invariants
 
-1. **Tenant isolation**: Derive `organization_id` from authenticated context via `auth.OrgIDFromContext(ctx)`. Never trust client-supplied tenant fields.
+1. **Tenant isolation**: Derive `organization_id` from authenticated context via `security.GetOrganizationIDFromContext(ctx)`. Never trust client-supplied tenant fields.
 2. **Correlation propagation**: Carry `correlationId` across commands, events, logs, and River workers.
 3. **Typed contracts and lifecycle**: Follow `<domain>:<action>:v1:{requested,success,failed}`. Use protobuf-native handlers (`bootstrap.ProtoHandler`) and register routes in `internal/bootstrap/services.go`. Do not add `map[string]any` bridges.
 4. **Database discipline**: Keep SQL inside `repository.go` using Foundation `database` executors. Never import `database/sql`, never embed SQL in `service.go`, and never run CPU-bound crypto or heavy loops in PostgreSQL.

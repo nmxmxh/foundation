@@ -13,7 +13,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use ovrt_native::NativeBuffer;
 use wasmtime::{
     Caller, Config, Engine, Error, Linker, Memory, Module, ResourceLimiter, Store, TypedFunc,
 };
@@ -166,8 +165,17 @@ impl WasmGuest {
                 self.max_input_bytes
             ));
         }
-        let initial = build_initial_buffer(input, module_version)?;
-        self.store.data_mut().buffers.insert(CONTROL_BUFFER_HANDLE, initial.into_inner());
+        if let Some(buf) = self.store.data_mut().buffers.get_mut(&CONTROL_BUFFER_HANDLE) {
+            if buf.len() != BUFFER_TOTAL_BYTES_USIZE {
+                buf.resize(BUFFER_TOTAL_BYTES_USIZE, 0);
+            } else {
+                buf.fill(0);
+            }
+            reset_initial_buffer_in_place(buf, input, module_version)?;
+        } else {
+            let initial = build_initial_buffer(input, module_version)?;
+            self.store.data_mut().buffers.insert(CONTROL_BUFFER_HANDLE, initial.into_inner());
+        }
         self.store
             .set_fuel(self.max_fuel)
             .map_err(|error| format!("fuel setup failed: {error}"))?;
@@ -178,14 +186,9 @@ impl WasmGuest {
         self.watchdog.disarm();
         let guest_status = called.map_err(map_guest_trap)?;
 
-        let raw = self
-            .store
-            .data()
-            .buffer(CONTROL_BUFFER_HANDLE)
-            .map_err(|error| error.to_string())?
-            .clone();
-        let snapshot =
-            BufferSnapshot::capture(&NativeBuffer::new(raw)?).map_err(|error| error.to_string())?;
+        let raw =
+            self.store.data().buffer(CONTROL_BUFFER_HANDLE).map_err(|error| error.to_string())?;
+        let snapshot = BufferSnapshot::capture_slice(raw)?;
         let remaining =
             self.store.get_fuel().map_err(|error| format!("fuel read failed: {error}"))?;
         Ok(WasmOutcome { snapshot, guest_status, fuel_consumed: self.max_fuel - remaining })
@@ -250,13 +253,14 @@ struct DeadlineWatchdog {
 
 struct WatchdogState {
     deadline: Option<Instant>,
+    waking_at: Option<Instant>,
     shutdown: bool,
 }
 
 impl DeadlineWatchdog {
     fn start(engine: Engine) -> Self {
         let state = Arc::new((
-            Mutex::new(WatchdogState { deadline: None, shutdown: false }),
+            Mutex::new(WatchdogState { deadline: None, waking_at: None, shutdown: false }),
             Condvar::new(),
         ));
         let thread_state = Arc::clone(&state);
@@ -274,16 +278,20 @@ impl DeadlineWatchdog {
             match guard.deadline {
                 Some(deadline) if Instant::now() >= deadline => {
                     guard.deadline = None;
+                    guard.waking_at = None;
                     engine.increment_epoch();
                 }
                 Some(deadline) => {
                     let wait = deadline.saturating_duration_since(Instant::now());
+                    guard.waking_at = Some(deadline);
                     guard = wake
                         .wait_timeout(guard, wait)
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .0;
+                    guard.waking_at = None;
                 }
                 None => {
+                    guard.waking_at = None;
                     guard = wake.wait(guard).unwrap_or_else(|poisoned| poisoned.into_inner());
                 }
             }
@@ -291,17 +299,19 @@ impl DeadlineWatchdog {
     }
 
     fn arm(&self, timeout_ms: u64) {
+        let new_deadline = Instant::now() + Duration::from_millis(timeout_ms);
         let (lock, wake) = &*self.state;
         let mut guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.deadline = Some(Instant::now() + Duration::from_millis(timeout_ms));
-        wake.notify_one();
+        guard.deadline = Some(new_deadline);
+        if guard.waking_at.is_none_or(|w| new_deadline < w) {
+            wake.notify_one();
+        }
     }
 
     fn disarm(&self) {
-        let (lock, wake) = &*self.state;
+        let (lock, _) = &*self.state;
         let mut guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.deadline = None;
-        wake.notify_one();
     }
 }
 
@@ -362,16 +372,21 @@ fn copy_to_buffer(
     len: u32,
 ) -> Result<(), Error> {
     let memory = guest_memory(caller)?;
-    let mut bytes = vec![0u8; len as usize];
-    memory
-        .read(&*caller, source as usize, &mut bytes)
-        .map_err(|error| Error::msg(error.to_string()))?;
-    let buffer = caller.data_mut().buffer_mut(handle)?;
-    let end = target as usize + bytes.len();
-    if end > buffer.len() {
-        return Err(Error::msg("copy target exceeds buffer bounds"));
-    }
-    buffer[target as usize..end].copy_from_slice(&bytes);
+    let (mem_bytes, state) = memory.data_and_store_mut(caller);
+    let src_start = source as usize;
+    let src_end =
+        src_start.checked_add(len as usize).ok_or_else(|| Error::msg("copy source overflows"))?;
+    let src = mem_bytes
+        .get(src_start..src_end)
+        .ok_or_else(|| Error::msg("copy source exceeds guest memory"))?;
+    let buffer = state.buffer_mut(handle)?;
+    let dst_start = target as usize;
+    let dst_end =
+        dst_start.checked_add(len as usize).ok_or_else(|| Error::msg("copy target overflows"))?;
+    let dst = buffer
+        .get_mut(dst_start..dst_end)
+        .ok_or_else(|| Error::msg("copy target exceeds buffer bounds"))?;
+    dst.copy_from_slice(src);
     Ok(())
 }
 
@@ -383,13 +398,22 @@ fn copy_from_buffer(
     len: u32,
 ) -> Result<(), Error> {
     let memory = guest_memory(caller)?;
-    let buffer = caller.data().buffer(handle)?;
-    let end = source as usize + len as usize;
-    if end > buffer.len() {
-        return Err(Error::msg("copy source exceeds buffer bounds"));
-    }
-    let bytes = buffer[source as usize..end].to_vec();
-    memory.write(caller, target as usize, &bytes).map_err(|error| Error::msg(error.to_string()))
+    let (mem_bytes, state) = memory.data_and_store_mut(caller);
+    let buffer = state.buffer(handle)?;
+    let src_start = source as usize;
+    let src_end =
+        src_start.checked_add(len as usize).ok_or_else(|| Error::msg("copy source overflows"))?;
+    let src = buffer
+        .get(src_start..src_end)
+        .ok_or_else(|| Error::msg("copy source exceeds buffer bounds"))?;
+    let dst_start = target as usize;
+    let dst_end =
+        dst_start.checked_add(len as usize).ok_or_else(|| Error::msg("copy target overflows"))?;
+    let dst = mem_bytes
+        .get_mut(dst_start..dst_end)
+        .ok_or_else(|| Error::msg("copy target exceeds guest memory"))?;
+    dst.copy_from_slice(src);
+    Ok(())
 }
 
 fn define_atomic_imports(linker: &mut Linker<GuestState>) {
@@ -538,14 +562,14 @@ fn log_message(
     level: u32,
 ) -> Result<(), Error> {
     let memory = guest_memory(caller)?;
-    let mut bytes = vec![0u8; len as usize];
-    memory
-        .read(&*caller, pointer as usize, &mut bytes)
-        .map_err(|error| Error::msg(error.to_string()))?;
-    let message = String::from_utf8_lossy(&bytes).into_owned();
-    let logs = &mut caller.data_mut().logs;
-    if logs.len() < LOG_CAP {
-        logs.push((level.min(u8::MAX as u32) as u8, message));
+    let (mem_bytes, state) = memory.data_and_store_mut(caller);
+    let start = pointer as usize;
+    let end = start.checked_add(len as usize).ok_or_else(|| Error::msg("log pointer overflows"))?;
+    let slice =
+        mem_bytes.get(start..end).ok_or_else(|| Error::msg("log reads past guest memory"))?;
+    if state.logs.len() < LOG_CAP {
+        let message = String::from_utf8_lossy(slice).into_owned();
+        state.logs.push((level.min(u8::MAX as u32) as u8, message));
     }
     Ok(())
 }
@@ -556,9 +580,49 @@ fn fill_deterministic(
     len: u32,
 ) -> Result<(), Error> {
     // Mirrors the ovrt-browser native fallback so both lanes stay repeatable.
-    let pattern: Vec<u8> = (0..len).map(|index| (index % 255) as u8).collect();
     let memory = guest_memory(caller)?;
-    memory.write(caller, pointer as usize, &pattern).map_err(|error| Error::msg(error.to_string()))
+    let start = pointer as usize;
+    let end =
+        start.checked_add(len as usize).ok_or_else(|| Error::msg("fill pointer overflows"))?;
+    let slice = memory
+        .data_mut(caller)
+        .get_mut(start..end)
+        .ok_or_else(|| Error::msg("fill writes past guest memory"))?;
+    for (index, byte) in slice.iter_mut().enumerate() {
+        *byte = (index % 255) as u8;
+    }
+    Ok(())
+}
+
+fn reset_initial_buffer_in_place(
+    raw: &mut [u8],
+    input: &[u8],
+    module_version: i32,
+) -> Result<(), String> {
+    use ovrt_core::layout::{validate_buffer_size, validate_input_length};
+    use ovrt_core::{
+        BUFFER_SCHEMA_VERSION, EPOCH_SLOT_BYTES, IDX_INPUT_WRITTEN, IDX_KERNEL_READY,
+        INT_IDX_INPUT_LENGTH, INT_IDX_MODULE_VERSION, INT_IDX_SCHEMA_VERSION, OFFSET_EPOCHS,
+        OFFSET_HEADER_INTS, OFFSET_INPUT_BYTES,
+    };
+    validate_buffer_size(raw.len())?;
+    let input_len_u32 =
+        u32::try_from(input.len()).map_err(|_| "input length exceeds u32".to_string())?;
+    validate_input_length(input_len_u32)?;
+    let mut put_header = |idx: u32, val: i32| {
+        let at = (OFFSET_HEADER_INTS + idx * 4) as usize;
+        raw[at..at + 4].copy_from_slice(&val.to_le_bytes());
+    };
+    put_header(INT_IDX_SCHEMA_VERSION, BUFFER_SCHEMA_VERSION as i32);
+    put_header(INT_IDX_MODULE_VERSION, module_version);
+    put_header(INT_IDX_INPUT_LENGTH, input_len_u32 as i32);
+    let in_start = OFFSET_INPUT_BYTES as usize;
+    raw[in_start..in_start + input.len()].copy_from_slice(input);
+    let ready_at = (OFFSET_EPOCHS + IDX_KERNEL_READY * EPOCH_SLOT_BYTES) as usize;
+    raw[ready_at..ready_at + 4].copy_from_slice(&1i32.to_le_bytes());
+    let epoch_at = (OFFSET_EPOCHS + IDX_INPUT_WRITTEN * EPOCH_SLOT_BYTES) as usize;
+    raw[epoch_at..epoch_at + 4].copy_from_slice(&1i32.to_le_bytes());
+    Ok(())
 }
 
 #[cfg(test)]

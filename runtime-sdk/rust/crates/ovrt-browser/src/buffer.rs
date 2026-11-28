@@ -3,9 +3,8 @@ use ovrt_core::layout::{
     validate_output_length, validate_region,
 };
 use ovrt_core::{
-    BUFFER_SCHEMA_VERSION, EPOCH_SLOT_COUNT, INT_IDX_CONTEXT_HASH, INT_IDX_INPUT_LENGTH,
-    INT_IDX_MODULE_VERSION, INT_IDX_OUTPUT_LENGTH, INT_IDX_RESERVED0, INT_IDX_RESERVED1,
-    INT_IDX_SCHEMA_VERSION, INT_IDX_STATUS_CODE, OFFSET_DIAGNOSTIC_BYTES, OFFSET_INPUT_BYTES,
+    BUFFER_SCHEMA_VERSION, EPOCH_SLOT_COUNT, INT_IDX_INPUT_LENGTH, INT_IDX_MODULE_VERSION,
+    INT_IDX_OUTPUT_LENGTH, INT_IDX_SCHEMA_VERSION, OFFSET_DIAGNOSTIC_BYTES, OFFSET_INPUT_BYTES,
     OFFSET_OUTPUT_BYTES,
 };
 
@@ -37,15 +36,14 @@ impl SafeBuffer {
     }
 
     pub fn initialize_control_plane(&self, module_version: i32) -> Result<(), String> {
-        self.set_header_int(INT_IDX_SCHEMA_VERSION, BUFFER_SCHEMA_VERSION as i32)?;
-        self.set_header_int(INT_IDX_INPUT_LENGTH, 0)?;
-        self.set_header_int(INT_IDX_OUTPUT_LENGTH, 0)?;
-        self.set_header_int(INT_IDX_STATUS_CODE, 0)?;
-        self.set_header_int(INT_IDX_CONTEXT_HASH, 0)?;
-        self.set_header_int(INT_IDX_MODULE_VERSION, module_version)?;
-        self.set_header_int(INT_IDX_RESERVED0, 0)?;
-        self.set_header_int(INT_IDX_RESERVED1, 0)?;
-        Ok(())
+        let mut header = [0u8; (ovrt_core::HEADER_INT_COUNT * 4) as usize];
+        let mut put = |idx: u32, val: i32| {
+            let at = (idx * 4) as usize;
+            header[at..at + 4].copy_from_slice(&val.to_le_bytes());
+        };
+        put(INT_IDX_SCHEMA_VERSION, BUFFER_SCHEMA_VERSION as i32);
+        put(INT_IDX_MODULE_VERSION, module_version);
+        self.write_at(ovrt_core::OFFSET_HEADER_INTS, &header)
     }
 
     pub fn read_at(&self, offset: u32, length: u32) -> Result<Vec<u8>, String> {

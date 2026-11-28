@@ -99,7 +99,7 @@ Every mutating command MUST carry a `correlationId`. Trace it through all worker
 
 ```go
 // CORRECT
-ctx = metadata.WithCorrelationID(ctx, envelope.CorrelationID)
+ctx = httpapi.WithCorrelationMetadata(ctx, envelope.CorrelationID) // sets metadata and tracing
 bus.Publish(ctx, "domain:action:requested", payload)
 ```
 
@@ -113,7 +113,7 @@ All domain events follow `<domain>:<action>:<state>` pattern:
 
 ### 4. Tenant Isolation
 
-Never trust client-supplied `organization_id`. Always derive from authenticated context via `auth.OrgIDFromContext(ctx)`.
+Never trust client-supplied `organization_id`. Always derive from authenticated context via `security.GetOrganizationIDFromContext(ctx)`.
 
 ### 5. Error Handling
 
@@ -173,36 +173,53 @@ make migrate-up              # Run DB migrations
 
 ## Server-Kit Modules (Key Primitives)
 
-| Module | Purpose |
-| :--- | :--- |
-| `errors` | Categorized error taxonomy with HTTP mapping. |
-| `metadata` | Context-aware metadata (CorrelationID, TenantID, RequestID). |
-| `auth` | RBAC and JWT context helpers. |
-| `policy` | Cedar-inspired policy-as-code authorization. |
-| `retry` | Standardized retry policies with exponential backoff + jitter. |
-| `circuitbreaker` | Fault tolerance for external service calls. |
-| `featureflags` | Targeted rollouts and environment-based overrides. |
-| `tracing` | OpenTelemetry integration for distributed tracing. |
-| `cache` | Cache-aside patterns with tag-based invalidation. |
-| `healthcheck` | Liveness/Readiness probes for all dependencies. |
-| `worker` | River-based background job handling. |
-| `transfer` | Progress-bearing upload/download lifecycle with bookend events. |
-| `projectiongw` | HTTP projection gateway for Hermes-backed read paths. |
-| `bulk` | Bounded large-payload and resumable multipart operations. |
-| `objectstore` | Object-storage helpers with tenant-scoped key derivation. |
-| `intelligence` | Registry-level intelligence signal extraction. |
-| `money` | Integer minor-unit financial arithmetic with checked operations. |
-| `kernellane` | Native Rust/FFI/SHM compute lane dispatch and descriptor management. |
-| `chain` | Worker chain helpers for bounded multi-step job composition. |
-| `hermes` | Bounded projection reads with freshness and rebuild contracts. |
-| `hermessnapshot` | Objectstore-backed durable projection snapshots for warm-from-snapshot. |
-| `eventlog` | Append-only lifecycle evidence for traces and inspection. |
-| `degradation` | Health monitoring with automatic fallback behaviors. |
-| `versioning` | Header/path/query API versioning with deprecation support. |
-| `resilience` | Coordinated health, circuit, retry, and degradation across dependencies. |
-| `connector` | HTTP and WebSocket connectors with health probing and streaming. |
-| `adapter` | Outbound external service adapters (push, OAuth, messaging, email, SMS). |
-| `scratch` | Zero-allocation linear bump arena for frame-scoped hot paths. |
+"Apps" is how many fleet apps compile the package in, directly or through another package.
+`tooling/scripts/module_consumers.sh` measures it into `tooling/module_consumers.tsv` (12 apps, 2026-11-28).
+Compiled in is not switched on: "opt-in" rows do nothing until an app configures them.
+A row with 0 apps is a candidate for an experimental area. Check it before you build on it.
+
+| Module | Apps | Purpose |
+| :--- | :--- | :--- |
+| `errors` | 12 | Categorized error taxonomy with HTTP mapping. |
+| `metadata` | 12 | Request metadata in context: correlation, tenant, request ID (`FromContext`, `IntoContext`, `EnsureCorrelation`). |
+| `security` | 12 | Auth middleware, capability masks, and the trusted tenant: `GetOrganizationIDFromContext`, `GetUserIDFromContext`. |
+| `auth` | 12 | JWT issue and validation (`JWTManager`, `ParseBearerToken`). The tenant comes from `security`, not from here. |
+| `httpserver` | 12 | HTTP and WebSocket server: middleware chain, WebSocket drain on shutdown, opt-in profiling. |
+| `policy` | 0 | Policy-as-code engine (principal, action, resource, conditions) and an ISOP analyzer that minimizes boolean rules. |
+| `retry` | 12 | Standardized retry policies with exponential backoff + jitter. |
+| `circuitbreaker` | 12 | Fault tolerance for external service calls. |
+| `featureflags` | 0 | Percentage rollouts, user targeting, and environment overrides. |
+| `tracing` | 12 | OpenTelemetry tracing chained to correlation IDs. Opt-in: no spans export until an app calls `NewProvider`. |
+| `observability` | 12 | Low-cost runtime counters for HTTP, dispatch, and worker paths. |
+| `profiling` | 12 | Environment-gated pprof handler; `httpserver.Config.EnableProfiling` mounts it behind operational auth. |
+| `compress` | 12 | Bounded gzip/zstd/deflate codecs and response compression; decode size is capped against decompression bombs. |
+| `cache` | 12 | Cache-aside patterns with TTL policies and invalidation. |
+| `healthcheck` | 12 | Liveness/Readiness probes for all dependencies. |
+| `worker` | 12 | River-based background job handling. |
+| `transfer` | 1 | Progress-bearing upload/download lifecycle with bookend events. HTTP upload routes are in `httpapi/transferroute`. |
+| `projectiongw` | 10 | HTTP and WebSocket gateway for Hermes-backed read paths. |
+| `discovergw` | 1 | Public, anonymous read surface over `projectiongw`: one fixed tenant and a mandatory scope allowlist. |
+| `bulk` | 0 | Bounded large-payload and resumable multipart operations. |
+| `objectstore` | 8 | Object-storage helpers with tenant-scoped key derivation. |
+| `intelligence` | 12 | Registry-level signal extraction: keywords, small vectors, and references, through sync or async observers. |
+| `money` | 3 | Integer minor-unit financial arithmetic with checked operations. |
+| `kernellane` | 12 | OS-kernel I/O lanes with portable fallbacks: reflink and `copy_file_range` copies, hole punching, MPTCP, `SO_REUSEPORT`. |
+| `placement` | 1 | Placement of compute bindings across nodes: binding registry, remote execution frames, lane mirrors. |
+| `chain` | 0 | Bounded parallel fan-out (`RunParallel`, `RunParallelInto`) with critical-failure checks. |
+| `hermes` | 12 | Bounded projection reads with freshness and rebuild contracts. |
+| `hermessnapshot` | 7 | Objectstore-backed durable projection snapshots for warm-from-snapshot. |
+| `eventlog` | 12 | Postgres outbox for durable facts: append, publish to Redis Streams, maintain, and archive settled rows. |
+| `degradation` | 12 | Health monitoring with automatic fallback behaviors. |
+| `versioning` | 0 | Header/path/query HTTP API versioning with deprecation support. |
+| `resilience` | 12 | Coordinated health, circuit, retry, and degradation across dependencies. |
+| `connector` | 4 | Protocol-agnostic outbound API client (HTTP, WebSocket, gRPC, GraphQL drivers) with supervision and SLO checks. |
+| `slo` | 4 | SLO thresholds and breach evaluation, used by `connector`. |
+| `wsrouting` | 12 | Redis-backed WebSocket routing across server instances. Opt-in: active only after `httpserver` `WithRouter`. |
+| `adapter` | 2 | Outbound external service adapters (push, OAuth, messaging, email, SMS). |
+| `scratch` | 12 | Zero-allocation linear bump arena for frame-scoped hot paths. |
+
+NOTE: Native compute dispatch (Rust units over FFI, process pools, and the shared-memory epoch transport) is
+`runtime-sdk/go/runtimehost`, with `placement` for multi-node placement. It is not `kernellane`.
 
 ## Go SIMD Posture
 

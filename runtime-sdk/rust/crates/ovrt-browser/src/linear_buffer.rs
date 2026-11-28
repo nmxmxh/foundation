@@ -1,7 +1,6 @@
 //! Guest-owned regions shared with the JavaScript host through linear memory.
 //! The host must publish ownership before access and release borrowed views before freeing a region.
 
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Mutex;
 
@@ -13,19 +12,59 @@ const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ALLOCATED_BYTES: usize = 96 * 1024 * 1024;
 
 struct Region {
+    handle: u32,
     words: Vec<u64>,
     length: usize,
 }
 
 struct Regions {
-    entries: BTreeMap<u32, Region>,
+    entries: [Option<Region>; MAX_REGIONS],
+    count: usize,
     next_handle: u32,
     allocated: usize,
 }
 
+const EMPTY_REGION: Option<Region> = None;
+
 static REGIONS: Lazy<Mutex<Regions>> = Lazy::new(|| {
-    Mutex::new(Regions { entries: BTreeMap::new(), next_handle: LINEAR_HANDLE_START, allocated: 0 })
+    Mutex::new(Regions {
+        entries: [EMPTY_REGION; MAX_REGIONS],
+        count: 0,
+        next_handle: LINEAR_HANDLE_START,
+        allocated: 0,
+    })
 });
+
+impl Regions {
+    fn get(&self, handle: u32) -> Option<&Region> {
+        self.entries.iter().flatten().find(|region| region.handle == handle)
+    }
+
+    fn get_mut(&mut self, handle: u32) -> Option<&mut Region> {
+        self.entries.iter_mut().flatten().find(|region| region.handle == handle)
+    }
+
+    fn insert(&mut self, region: Region) -> bool {
+        for slot in &mut self.entries {
+            if slot.is_none() {
+                *slot = Some(region);
+                self.count += 1;
+                return true;
+            }
+        }
+        false
+    }
+
+    fn remove(&mut self, handle: u32) -> Option<Region> {
+        for slot in &mut self.entries {
+            if slot.as_ref().is_some_and(|region| region.handle == handle) {
+                self.count -= 1;
+                return slot.take();
+            }
+        }
+        None
+    }
+}
 
 fn with_regions<T>(operation: impl FnOnce(&mut Regions) -> Result<T, String>) -> Result<T, String> {
     let mut regions = REGIONS.try_lock().map_err(|_| "linear buffer is busy".to_string())?;
@@ -48,9 +87,7 @@ fn allocate(length: usize) -> Result<u32, String> {
     }
     with_regions(|regions| {
         let allocated = (length + 7) & !7;
-        if regions.entries.len() >= MAX_REGIONS
-            || regions.allocated + allocated > MAX_ALLOCATED_BYTES
-        {
+        if regions.count >= MAX_REGIONS || regions.allocated + allocated > MAX_ALLOCATED_BYTES {
             return Err("linear buffer budget exhausted".into());
         }
         let handle = regions.next_handle;
@@ -58,7 +95,9 @@ fn allocate(length: usize) -> Result<u32, String> {
         let mut words = Vec::new();
         words.try_reserve_exact(allocated / 8).map_err(|_| "linear buffer allocation failed")?;
         words.resize(allocated / 8, 0u64);
-        regions.entries.insert(handle, Region { words, length });
+        if !regions.insert(Region { handle, words, length }) {
+            return Err("linear buffer budget exhausted".into());
+        }
         regions.allocated += allocated;
         regions.next_handle = next_handle;
         Ok(handle)
@@ -68,7 +107,7 @@ fn allocate(length: usize) -> Result<u32, String> {
 #[no_mangle]
 pub extern "C" fn ovrt_buffer_ptr(handle: u32) -> usize {
     with_regions(|regions| {
-        let region = regions.entries.get(&handle).ok_or("unknown linear buffer")?;
+        let region = regions.get(handle).ok_or("unknown linear buffer")?;
         Ok(region.words.as_ptr() as usize)
     })
     .unwrap_or(0)
@@ -77,7 +116,7 @@ pub extern "C" fn ovrt_buffer_ptr(handle: u32) -> usize {
 #[no_mangle]
 pub extern "C" fn ovrt_buffer_free(handle: u32) -> i32 {
     with_regions(|regions| {
-        let region = regions.entries.remove(&handle).ok_or("unknown linear buffer")?;
+        let region = regions.remove(handle).ok_or("unknown linear buffer")?;
         regions.allocated -= region.words.len() * 8;
         Ok(1)
     })
@@ -86,11 +125,7 @@ pub extern "C" fn ovrt_buffer_free(handle: u32) -> i32 {
 
 pub fn capacity(handle: u32) -> Result<usize, String> {
     with_regions(|regions| {
-        regions
-            .entries
-            .get(&handle)
-            .map(|region| region.length)
-            .ok_or("unknown linear buffer".into())
+        regions.get(handle).map(|region| region.length).ok_or("unknown linear buffer".into())
     })
 }
 
@@ -101,7 +136,7 @@ pub fn with_bytes<T>(
     read: impl FnOnce(&[u8]) -> T,
 ) -> Result<T, String> {
     with_regions(|regions| {
-        let region = regions.entries.get(&handle).ok_or("unknown linear buffer")?;
+        let region = regions.get(handle).ok_or("unknown linear buffer")?;
         ovrt_core::layout::validate_region(offset, length, region.length)?;
         // SAFETY: The registry pins this allocation. The checked region stays borrowed only during this callback.
         // The host owns publication and must not mutate these bytes until the guest returns.
@@ -117,7 +152,7 @@ pub fn with_bytes<T>(
 
 pub fn write(handle: u32, offset: u32, bytes: &[u8]) -> Result<(), String> {
     with_regions(|regions| {
-        let region = regions.entries.get_mut(&handle).ok_or("unknown linear buffer")?;
+        let region = regions.get_mut(handle).ok_or("unknown linear buffer")?;
         let length = u32::try_from(bytes.len()).map_err(|_| "linear buffer write is too large")?;
         ovrt_core::layout::validate_region(offset, length, region.length)?;
         // SAFETY: The registry pins the checked destination. The host must not access it during guest execution.
@@ -138,7 +173,7 @@ pub fn atomic(
     operation: impl FnOnce(&AtomicI32) -> i32,
 ) -> Result<i32, String> {
     with_regions(|regions| {
-        let region = regions.entries.get(&handle).ok_or("unknown linear buffer")?;
+        let region = regions.get(handle).ok_or("unknown linear buffer")?;
         let offset = index.checked_mul(4).ok_or("linear atomic index overflow")?;
         ovrt_core::layout::validate_region(offset, 4, region.length)?;
         // SAFETY: The allocation has eight-byte alignment. Epoch offsets have four-byte alignment and use atomic access only.

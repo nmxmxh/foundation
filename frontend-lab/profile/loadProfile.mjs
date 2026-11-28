@@ -84,7 +84,15 @@ const types = {
 /** A static server for one variant: brotli for text, like a production edge. */
 const serve = ({ root, spa = false, isolation = false, fixtures = {}, mounts = {} }) => {
   const missing = new Set();
-  const send = (req, res, status, body, type) => {
+  const brCache = new Map();
+  const compressed = (cacheKey, body) => {
+    const hit = brCache.get(cacheKey);
+    if (hit) return hit;
+    const out = brotliCompressSync(body, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 11 } });
+    brCache.set(cacheKey, out);
+    return out;
+  };
+  const send = (req, res, status, body, type, cacheKey = null) => {
     const brotli = COMPRESS && /br/.test(req.headers["accept-encoding"] ?? "") && /^(text\/|application\/(json|manifest)|image\/svg)/.test(type);
     res
       .writeHead(status, {
@@ -93,15 +101,17 @@ const serve = ({ root, spa = false, isolation = false, fixtures = {}, mounts = {
         ...(isolation ? { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" } : {}),
         ...(brotli ? { "content-encoding": "br", vary: "accept-encoding" } : {}),
       })
-      .end(brotli ? brotliCompressSync(body, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 11 } }) : body);
+      .end(brotli ? (cacheKey ? compressed(cacheKey, body) : brotliCompressSync(body, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 11 } })) : body);
   };
   const file = (path) => existsSync(path) && statSync(path).isFile() && path;
   const server = createServer((req, res) => {
     const pathname = decodeURIComponent((req.url ?? "/").split("?")[0]);
-    if (Object.hasOwn(fixtures, pathname)) return send(req, res, 200, Buffer.from(JSON.stringify(fixtures[pathname])), "application/json");
+    if (Object.hasOwn(fixtures, pathname)) {
+      return send(req, res, 200, Buffer.from(JSON.stringify(fixtures[pathname])), "application/json", `fixture:${pathname}`);
+    }
     for (const [prefix, dir] of Object.entries(mounts)) {
       const hit = pathname.startsWith(prefix) && file(join(dir, pathname.slice(prefix.length)));
-      if (hit) return send(req, res, 200, readFileSync(hit), types[extname(hit)] ?? "application/octet-stream");
+      if (hit) return send(req, res, 200, readFileSync(hit), types[extname(hit)] ?? "application/octet-stream", `file:${hit}:${statSync(hit).mtimeMs}`);
     }
     const hit =
       file(join(root, pathname)) ||
@@ -111,7 +121,7 @@ const serve = ({ root, spa = false, isolation = false, fixtures = {}, mounts = {
       missing.add(pathname);
       return send(req, res, 404, Buffer.from("not found"), "text/plain");
     }
-    send(req, res, 200, readFileSync(hit), types[extname(hit)] ?? "application/octet-stream");
+    send(req, res, 200, readFileSync(hit), types[extname(hit)] ?? "application/octet-stream", `file:${hit}:${statSync(hit).mtimeMs}`);
   }).listen(0);
   return { server, missing, origin: `http://localhost:${server.address().port}` };
 };

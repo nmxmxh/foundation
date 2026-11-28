@@ -28,6 +28,7 @@ import (
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/graceful"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/httpapi"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/httpserver/middleware"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/kernellane"
 	kitlogger "github.com/nmxmxh/ovasabi_foundation/server-kit/go/logger"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/metadata"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/observability"
@@ -48,6 +49,17 @@ type Config struct {
 	// operational-endpoint protection. Off by default; switch it on for the
 	// duration of a performance investigation, never as a standing default.
 	EnableProfiling bool
+
+	// ReusePort binds the listener with SO_REUSEPORT (kernellane). A second
+	// process can then bind the same port before the first one drains, which
+	// gives a zero-downtime restart, and the kernel spreads new connections
+	// across processes. Off by default.
+	//
+	// NOTE: Both processes must share a network namespace, for example two
+	// processes in one container or host networking. Compose recreates a
+	// container after it stops the old one, so this alone does not remove that
+	// gap. Where the platform lacks SO_REUSEPORT, the bind is an ordinary one.
+	ReusePort bool
 
 	// ProfilingRates overrides the mutex and block sampling rates armed
 	// alongside the pprof surface. Nil takes profiling.SampledRates.
@@ -598,7 +610,7 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	addr := fmt.Sprintf(":%d", port)
 
-	listener, err := net.Listen("tcp", addr)
+	listener, err := s.listen(ctx, addr)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", addr, err)
 	}
@@ -609,6 +621,21 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 
 	return s.runServer(srv, listener, ctx)
+}
+
+// listen binds addr, with SO_REUSEPORT when Config.ReusePort asks for it.
+func (s *Server) listen(ctx context.Context, addr string) (net.Listener, error) {
+	if s.cfg == nil || !s.cfg.ReusePort {
+		var lc net.ListenConfig
+		return lc.Listen(ctx, "tcp", addr)
+	}
+	lc := kernellane.ReusePortListenConfig()
+	listener, err := lc.Listen(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	s.log.Info("listener bound with SO_REUSEPORT", "addr", listener.Addr().String(), "supported", kernellane.ReusePortSupported(ctx))
+	return listener, nil
 }
 
 func (s *Server) buildHTTPServer(addr string) *http.Server {

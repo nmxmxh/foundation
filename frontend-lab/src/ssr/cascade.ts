@@ -44,7 +44,30 @@ export const stripInvalidAttributes = (html: string): string =>
 const PRE_EXISTING = new Set(["data-minimal-main-scroll", "data-minimal-theme-scope"]);
 
 type Attrs = Record<string, string>;
+type AttrTest = [string, string | undefined];
 type Rule = { ctx: string; selector: string; decls: Array<[string, string]> };
+type ParsedCompound = {
+  isCombinator: boolean;
+  raw: string;
+  strippedRaw: string;
+  classes: string[];
+  attrs: AttrTest[];
+  negated: AttrTest[][][];
+  subjectStateTemplate: string;
+};
+type ParsedSelector = {
+  order: number;
+  ctx: string;
+  decls: Array<[string, string]>;
+  ancestors: ParsedCompound[];
+  subject: ParsedCompound;
+  ancestorPrefixTemplate: string;
+};
+type ParsedCss = {
+  keyframes: string[];
+  byClass: Map<string, ParsedSelector[]>;
+  alwaysCheck: ParsedSelector[];
+};
 
 export type CascadedCase = { flat: Record<string, string>; keyframes: string[]; html: string };
 
@@ -60,13 +83,88 @@ const parseHtml = (html: string): Attrs[] => {
 
 const norm = (s: string) => s.replace(/\s+/g, " ").replace(/\s*([,:;(){}>+~])\s*/g, "$1").trim();
 
+const splitTop = (s: string, seps: string[]): string[] => {
+  const out: string[] = [];
+  let depth = 0;
+  let cur = "";
+  for (const c of s) {
+    if (c === "(" || c === "[") depth++;
+    if (c === ")" || c === "]") depth--;
+    if (depth === 0 && seps.includes(c)) {
+      out.push(cur);
+      cur = "";
+      continue;
+    }
+    cur += c;
+  }
+  out.push(cur);
+  return out.map((x) => x.trim()).filter(Boolean);
+};
+
+const positiveAttrs = (compound: string): AttrTest[] => {
+  const stripped = compound.replace(/:(not|is|has)\((?:[^()]|\([^()]*\))*\)/g, "");
+  return [...stripped.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)].map((m) => [m[1], m[2]]);
+};
+
+const negations = (compound: string): AttrTest[][][] =>
+  [...compound.matchAll(/:not\(((?:[^()]|\([^()]*\))*)\)/g)].map((m) =>
+    splitTop(m[1], [","]).map((alt) =>
+      [...alt.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)].map((x): AttrTest => [x[1], x[2]]),
+    ),
+  );
+
+const stripGuards = (s: string) => {
+  let out = "";
+  for (let i = 0; i < s.length; ) {
+    if (s.startsWith(":where(", i)) {
+      let depth = 0;
+      let j = i + 6;
+      for (; j < s.length; j++) {
+        if (s[j] === "(") depth++;
+        else if (s[j] === ")" && --depth === 0) break;
+      }
+      if (s.slice(i, j + 1).includes("data-minimal-")) {
+        i = j + 1;
+        continue;
+      }
+    }
+    out += s[i++];
+  }
+  return out;
+};
+
+const parseCompound = (compound: string): ParsedCompound => {
+  const isCombinator = /^[>+~]$/.test(compound);
+  const strippedRaw = stripGuards(norm(compound));
+  if (isCombinator) {
+    return {
+      isCombinator: true,
+      raw: compound,
+      strippedRaw,
+      classes: [],
+      attrs: [],
+      negated: [],
+      subjectStateTemplate: "",
+    };
+  }
+  return {
+    isCombinator: false,
+    raw: compound,
+    strippedRaw,
+    classes: [...compound.replace(/:(not|is|has)\((?:[^()]|\([^()]*\))*\)/g, "").matchAll(/\.([\w-]+)/g)].map((m) => m[1]),
+    attrs: positiveAttrs(compound),
+    negated: negations(compound),
+    subjectStateTemplate: strippedRaw.replace(/\.[\w-]+|\[[\w-]+(?:="[^"]*")?\]/g, ""),
+  };
+};
+
 /*
- * Parsing is memoised by stylesheet text: an extracted (Linaria) kit shares one
- * stylesheet across every case, and re-parsing 60 KB for each of 2,240 cases
- * would dominate the run.
+ * Parsing and selector indexing are memoised by stylesheet text: an extracted
+ * (Linaria) kit shares one stylesheet across every case, so indexing by rarest
+ * required class skips ~98% of non-matching rules per case.
  */
-const parsed = new Map<string, { rules: Rule[]; keyframes: string[] }>();
-const parseCss = (input: string): { rules: Rule[]; keyframes: string[] } => {
+const parsed = new Map<string, ParsedCss>();
+const parseCss = (input: string): ParsedCss => {
   const hit = parsed.get(input);
   if (hit) return hit;
   const result = parseCssUncached(input);
@@ -75,7 +173,7 @@ const parseCss = (input: string): { rules: Rule[]; keyframes: string[] } => {
   return result;
 };
 
-const parseCssUncached = (input: string): { rules: Rule[]; keyframes: string[] } => {
+const parseCssUncached = (input: string): ParsedCss => {
   const css = input.replace(/\/\*[\s\S]*?\*\//g, "");
   const rules: Rule[] = [];
   const keyframes: string[] = [];
@@ -111,32 +209,66 @@ const parseCssUncached = (input: string): { rules: Rule[]; keyframes: string[] }
     }
   };
   walk(css, "");
-  return { rules, keyframes: keyframes.sort() };
-};
 
-const splitTop = (s: string, seps: string[]): string[] => {
-  const out: string[] = [];
-  let depth = 0;
-  let cur = "";
-  for (const c of s) {
-    if (c === "(" || c === "[") depth++;
-    if (c === ")" || c === "]") depth--;
-    if (depth === 0 && seps.includes(c)) {
-      out.push(cur);
-      cur = "";
+  const selectors: Array<{ parsed: ParsedSelector; requiredClasses: string[] }> = [];
+  const classFreq = new Map<string, number>();
+  let order = 0;
+  for (const rule of rules) {
+    for (const sel of splitTop(rule.selector, [","])) {
+      if (sel.includes("data-ui-tier")) continue;
+      // A selector with no class is the kit's global sheet (reset, :root tokens):
+      // it is not part of any component's render, and the styled-components
+      // reference never rendered it per case.
+      if (!sel.includes(".")) continue;
+      const compounds = splitTop(sel.replace(/\s*([>+~])\s*/g, " $1 "), [" "]).map(parseCompound);
+      const subject = compounds[compounds.length - 1]!;
+      const ancestors = compounds.slice(0, -1);
+      const requiredClasses: string[] = [];
+      for (const anc of ancestors) {
+        if (!anc.isCombinator) for (const c of anc.classes) requiredClasses.push(c);
+      }
+      for (const c of subject.classes) requiredClasses.push(c);
+      for (const c of requiredClasses) classFreq.set(c, (classFreq.get(c) ?? 0) + 1);
+      selectors.push({
+        parsed: {
+          order: order++,
+          ctx: rule.ctx,
+          decls: rule.decls,
+          ancestors,
+          subject,
+          ancestorPrefixTemplate: ancestors.map((a) => a.strippedRaw).join(" "),
+        },
+        requiredClasses,
+      });
+    }
+  }
+
+  const byClass = new Map<string, ParsedSelector[]>();
+  const alwaysCheck: ParsedSelector[] = [];
+  for (const item of selectors) {
+    if (item.requiredClasses.length === 0) {
+      alwaysCheck.push(item.parsed);
       continue;
     }
-    cur += c;
+    let rarest = item.requiredClasses[0]!;
+    let rarestCount = classFreq.get(rarest) ?? Number.POSITIVE_INFINITY;
+    for (let i = 1; i < item.requiredClasses.length; i++) {
+      const c = item.requiredClasses[i]!;
+      const count = classFreq.get(c) ?? Number.POSITIVE_INFINITY;
+      if (count < rarestCount) {
+        rarest = c;
+        rarestCount = count;
+      }
+    }
+    let bucket = byClass.get(rarest);
+    if (!bucket) {
+      bucket = [];
+      byClass.set(rarest, bucket);
+    }
+    bucket.push(item.parsed);
   }
-  out.push(cur);
-  return out.map((x) => x.trim()).filter(Boolean);
-};
 
-type AttrTest = [string, string | undefined];
-
-const positiveAttrs = (compound: string): AttrTest[] => {
-  const stripped = compound.replace(/:(not|is|has)\((?:[^()]|\([^()]*\))*\)/g, "");
-  return [...stripped.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)].map((m) => [m[1], m[2]]);
+  return { keyframes: keyframes.sort(), byClass, alwaysCheck };
 };
 
 export const cascadeOf = (entry: { css: string; html: string }): CascadedCase => {
@@ -207,39 +339,9 @@ export const cascadeOf = (entry: { css: string; html: string }): CascadedCase =>
     classes.every((c) => classesOf[i].has(c)) &&
     attrs.every((at) => hasAttr(i, at)) &&
     negated.every((alternatives) => !alternatives.some((list) => list.length > 0 && list.every((at) => hasAttr(i, at))));
-  const negations = (compound: string): AttrTest[][][] =>
-    [...compound.matchAll(/:not\(((?:[^()]|\([^()]*\))*)\)/g)].map((m) =>
-      splitTop(m[1], [","]).map((alt) =>
-        [...alt.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)].map((x): AttrTest => [x[1], x[2]]),
-      ),
-    );
-  const parts = (compound: string) => ({
-    classes: [...compound.replace(/:(not|is|has)\((?:[^()]|\([^()]*\))*\)/g, "").matchAll(/\.([\w-]+)/g)].map((m) => m[1]),
-    attrs: positiveAttrs(compound),
-    negated: negations(compound),
-  });
-  const stripGuards = (s: string) => {
-    let out = "";
-    for (let i = 0; i < s.length; ) {
-      if (s.startsWith(":where(", i)) {
-        let depth = 0;
-        let j = i + 6;
-        for (; j < s.length; j++) {
-          if (s[j] === "(") depth++;
-          else if (s[j] === ")" && --depth === 0) break;
-        }
-        if (s.slice(i, j + 1).includes("data-minimal-")) {
-          i = j + 1;
-          continue;
-        }
-      }
-      out += s[i++];
-    }
-    return out;
-  };
-  const canonical = (s: string) => stripGuards(norm(s)).replace(/\.([\w-]+)/g, (_, c) => `.${componentOf.get(c) ?? "?"}`);
+  const canonical = (strippedRaw: string) => strippedRaw.replace(/\.([\w-]+)/g, (_, c) => `.${componentOf.get(c) ?? "?"}`);
 
-  const { rules, keyframes } = parseCss(entry.css);
+  const { keyframes, byClass, alwaysCheck } = parseCss(entry.css);
   const state = new Map<string, Map<string, string>>();
   const assign = (key: string, decls: Array<[string, string]>) => {
     const props = state.get(key) ?? new Map<string, string>();
@@ -251,41 +353,39 @@ export const cascadeOf = (entry: { css: string; html: string }): CascadedCase =>
     state.set(key, props);
   };
 
-  for (const rule of rules) {
-    for (const sel of splitTop(rule.selector, [","])) {
-      if (sel.includes("data-ui-tier")) continue;
-      // A selector with no class is the kit's global sheet (reset, :root tokens):
-      // it is not part of any component's render, and the styled-components
-      // reference never rendered it per case.
-      if (!sel.includes(".")) continue;
-      const compounds = splitTop(sel.replace(/\s*([>+~])\s*/g, " $1 "), [" "]);
-      const subject = compounds[compounds.length - 1];
-      const ancestors = compounds.slice(0, -1);
-      const ancestorsOk = ancestors.every((compound) => {
-        if (/^[>+~]$/.test(compound)) return true;
-        const { classes, attrs } = parts(compound);
-        return classes.length === 0 || elements.some((_, i) => satisfies(i, classes, attrs));
-      });
-      if (!ancestorsOk) continue;
-      const { classes, attrs, negated } = parts(subject);
-      const subjectState = canonical(subject).replace(/\.[\w-]+|\[[\w-]+(?:="[^"]*")?\]/g, "");
-      const prefix = rule.ctx + ancestors.map(canonical).join(" ");
-      if (classes.length === 0 && attrs.length === 0) {
-        assign(
-          `G|${prefix} ${canonical(subject)}`,
-          rule.decls.map(([p, v]) => [p, resolveInline(-1, v)] as [string, string]),
-        );
-        continue;
-      }
-      elements.forEach((_, i) => {
-        if (satisfies(i, classes, attrs, negated)) {
-          assign(
-            `E${i}|${prefix} &${subjectState}`,
-            rule.decls.map(([p, v]) => [p, resolveInline(i, v)] as [string, string]),
-          );
-        }
-      });
+  const caseClasses = new Set<string>();
+  for (const own of classesOf) for (const c of own) caseClasses.add(c);
+  const candidates: ParsedSelector[] = [...alwaysCheck];
+  for (const c of caseClasses) {
+    const bucket = byClass.get(c);
+    if (bucket) for (const item of bucket) candidates.push(item);
+  }
+  candidates.sort((a, b) => a.order - b.order);
+
+  for (const sel of candidates) {
+    const ancestorsOk = sel.ancestors.every((compound) => {
+      if (compound.isCombinator || compound.classes.length === 0) return true;
+      return elements.some((_, i) => satisfies(i, compound.classes, compound.attrs));
+    });
+    if (!ancestorsOk) continue;
+    const { classes, attrs, negated, subjectStateTemplate, strippedRaw } = sel.subject;
+    const subjectState = canonical(subjectStateTemplate);
+    const prefix = sel.ctx + canonical(sel.ancestorPrefixTemplate);
+    if (classes.length === 0 && attrs.length === 0) {
+      assign(
+        `G|${prefix} ${canonical(strippedRaw)}`,
+        sel.decls.map(([p, v]) => [p, resolveInline(-1, v)] as [string, string]),
+      );
+      continue;
     }
+    elements.forEach((_, i) => {
+      if (satisfies(i, classes, attrs, negated)) {
+        assign(
+          `E${i}|${prefix} &${subjectState}`,
+          sel.decls.map(([p, v]) => [p, resolveInline(i, v)] as [string, string]),
+        );
+      }
+    });
   }
 
   const flat: Record<string, string> = {};

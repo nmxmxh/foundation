@@ -232,4 +232,27 @@ describe("GpuFramePacer", () => {
     // Subsequent begin returns untimed slot and no further work is tracked.
     expect(pacer.begin(gpu.encoder).slot).toBe(-1);
   });
+
+  it("supports zero-patch beginFrame + stampPassDescriptor and sampleStride", async () => {
+    const gpu = fakeDevice(true);
+    const origBeginRenderPass = gpu.encoder.beginRenderPass;
+    const pacer = new GpuFramePacer(gpu.device, { depth: 2, sampleStride: 2 });
+    const passDesc: { label: string; timestampWrites?: PacerTimestampWrites } = { label: "main" };
+
+    const f0 = pacer.beginFrame();
+    expect(gpu.encoder.beginRenderPass).toBe(origBeginRenderPass);
+    pacer.stampPassDescriptor(f0, passDesc);
+    expect(passDesc.timestampWrites).toBeDefined();
+    pacer.end(gpu.encoder, f0);
+    pacer.submitted(f0);
+
+    const f1 = pacer.beginFrame();
+    expect(f1.slot).toBe(-1);
+    pacer.stampPassDescriptor(f1, passDesc);
+    expect(passDesc.timestampWrites).toBeUndefined();
+    pacer.end(gpu.encoder, f1);
+    pacer.submitted(f1);
+
+    expect(gpu.readbacks).toHaveLength(1);
+  });
 });

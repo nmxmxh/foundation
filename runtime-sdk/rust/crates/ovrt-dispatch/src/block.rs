@@ -238,6 +238,62 @@ impl DispatchBlock {
         std::array::from_fn(|lane| self.stat_row(lane).ok().map(|row| row.snapshot()))
     }
 
+    /// Evaluates placement directly against active lanes without reading empty rows.
+    pub fn decide(
+        &self,
+        tick_now: u64,
+        request: &crate::DispatchRequest,
+    ) -> Result<Option<u16>, String> {
+        let active = self.active_buffer_index()?;
+        let base = DISPATCH_BUFFERS_OFFSET as usize + active * DISPATCH_BUFFER_BYTES as usize;
+        let bytes = self.mapping.as_slice();
+        let mut best: Option<(u64, u16)> = None;
+        for lane in 0..MAX_LANES {
+            let start = base + lane * DISPATCH_LANE_ROW_BYTES as usize;
+            let descriptor =
+                decode_descriptor(&bytes[start..][..DISPATCH_LANE_ROW_BYTES as usize])?;
+            if descriptor.unit_class_mask == 0 {
+                continue;
+            }
+            if !descriptor.covers(request.required_class_mask) {
+                continue;
+            }
+            if !descriptor.allows_jurisdiction(request.jurisdiction) {
+                continue;
+            }
+            let Ok(row) = self.stat_row(lane) else {
+                continue;
+            };
+            let lane_stats = row.snapshot();
+            if lane_stats.last_tick_seen == 0
+                || tick_now.wrapping_sub(lane_stats.last_tick_seen)
+                    > u64::from(ovrt_core::DISPATCH_STALE_TICKS)
+            {
+                continue;
+            }
+            let Some(mut score) = request.expected_latency_ns(&lane_stats, &descriptor) else {
+                continue;
+            };
+            if descriptor.holds_locality(request.affinity_key) {
+                score = score.saturating_sub(u64::from(ovrt_core::DISPATCH_AFFINITY_BONUS_NS));
+            }
+            if score > request.deadline_ns {
+                continue;
+            }
+            let lane_id = descriptor.lane_id;
+            let wins = match best {
+                None => true,
+                Some((best_score, best_lane)) => {
+                    score < best_score || (score == best_score && lane_id < best_lane)
+                }
+            };
+            if wins {
+                best = Some((score, lane_id));
+            }
+        }
+        Ok(best.map(|(_, lane)| lane))
+    }
+
     fn active_buffer_index(&self) -> Result<usize, String> {
         let index = self.flip_index()?.load(Ordering::Acquire);
         if index >= 2 {
@@ -321,6 +377,74 @@ mod tests {
         file.as_file().set_len(128).expect("shrink");
         let error = DispatchBlock::open(file.path()).err().expect("refusal");
         assert!(error.contains("bytes"), "unexpected error: {error}");
+    }
+
+    #[test]
+    fn block_decide_matches_snapshot_decide() {
+        let file = temp_region();
+        let block = DispatchBlock::open(file.path()).expect("open");
+        let tick = block.advance_tick().expect("tick").wrapping_add(1);
+
+        let lane1 = DispatchLaneDescriptor {
+            lane_id: 1,
+            unit_class_mask: 0b01,
+            max_concurrency: 4,
+            ..Default::default()
+        };
+        let lane4 = DispatchLaneDescriptor {
+            lane_id: 4,
+            unit_class_mask: 0b01,
+            max_concurrency: 2,
+            ..Default::default()
+        };
+
+        let stats1 = DispatchLaneStats {
+            ewma_ns: 9_000,
+            inflight: 2,
+            max_concurrency: 4,
+            last_tick_seen: tick,
+        };
+        let stats4 = DispatchLaneStats {
+            ewma_ns: 6_000,
+            inflight: 0,
+            max_concurrency: 2,
+            last_tick_seen: tick,
+        };
+        block.stat_row(1).expect("row1").apply_mirror(&stats1);
+        block.stat_row(4).expect("row4").apply_mirror(&stats4);
+
+        let mut table = [DispatchLaneDescriptor::default(); MAX_LANES];
+        table[1] = lane1;
+        table[4] = lane4;
+        let active = block.active_buffer_index().expect("active");
+        let next = active ^ 1;
+        let base = DISPATCH_BUFFERS_OFFSET as usize + next * DISPATCH_BUFFER_BYTES as usize;
+        let mut writer =
+            ovrt_core::SharedMapping::open(file.path(), DISPATCH_REGION_BYTES as usize)
+                .expect("open writer");
+        let bytes = writer.as_mut_slice();
+        for (lane, desc) in table.iter().enumerate() {
+            let start = base + lane * DISPATCH_LANE_ROW_BYTES as usize;
+            bytes[start..start + DISPATCH_LANE_ROW_BYTES as usize]
+                .copy_from_slice(&encode_descriptor(desc));
+        }
+        block.flip_index().expect("flip").store(next as u32, Ordering::Release);
+
+        let req = crate::DispatchRequest {
+            required_class_mask: 0b01,
+            jurisdiction: 0,
+            deadline_ns: 1_000_000,
+            affinity_key: 0,
+        };
+        let fast = block.decide(tick, &req).expect("block decide");
+        let expected = crate::decide(
+            tick,
+            &block.snapshot_descriptors().expect("descs"),
+            &block.snapshot_stats(),
+            &req,
+        );
+        assert_eq!(fast, expected);
+        assert_eq!(fast, Some(4));
     }
 
     #[test]

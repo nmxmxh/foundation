@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -354,6 +355,86 @@ func fakeEpochKernel(t *testing.T, segment *sharedMemorySegment, stop <-chan str
 			return
 		}
 		publishEpoch(outputSlot)
+	}
+}
+
+// doorbellCounter counts doorbell frames the host writes to the kernel.
+type doorbellCounter struct{ frames atomic.Int64 }
+
+func (c *doorbellCounter) Write(p []byte) (int, error) {
+	c.frames.Add(int64(len(p)))
+	return len(p), nil
+}
+
+// The doorbell skip must never strand a kernel built before waiter slots.
+//
+// fakeEpochKernel never writes IDX_KERNEL_WAITING, so it behaves like an old
+// kernel: the slot stays WAITER_UNKNOWN and every exchange must ring. Only a
+// kernel that announces WAITER_ACTIVE lets the host skip the write.
+func TestEpochExchangeDoorbellFollowsKernelWaiterState(t *testing.T) {
+	segment := epochTestSegment(t)
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go fakeEpochKernel(t, segment, stop, done)
+	t.Cleanup(func() {
+		close(stop)
+		<-done
+	})
+
+	readyPolicy := epochWaitPolicy{spinIterations: 2000, maxSleep: time.Millisecond, timeout: 5 * time.Second}
+	if err := waitForKernelReady(segment.raw, readyPolicy, func() bool { return true }, nil); err != nil {
+		t.Fatalf("waitForKernelReady() error = %v", err)
+	}
+	hostWaiting, err := epochSlot(segment.raw, generated.IDX_HOST_WAITING)
+	if err != nil {
+		t.Fatalf("epochSlot() error = %v", err)
+	}
+	if got := atomic.LoadUint32(hostWaiting); got != generated.WAITER_ACTIVE {
+		t.Fatalf("host waiter slot = %d after ready, want WAITER_ACTIVE", got)
+	}
+	kernelWaiting, err := epochSlot(segment.raw, generated.IDX_KERNEL_WAITING)
+	if err != nil {
+		t.Fatalf("epochSlot() error = %v", err)
+	}
+
+	bell := &doorbellCounter{}
+	exchange := epochExchange{
+		shm:    segment,
+		policy: epochWaitPolicy{spinIterations: 2000, maxSleep: time.Millisecond, timeout: 5 * time.Second},
+		alive:  func() bool { return true },
+		stdin:  bell,
+	}
+	run := func() {
+		t.Helper()
+		buffer := make([]byte, generated.BUFFER_TOTAL_BYTES)
+		control, err := NewBuffer(buffer)
+		if err != nil {
+			t.Fatalf("NewBuffer() error = %v", err)
+		}
+		control.Initialize(1)
+		if err := control.SetInputBytes([]byte("bell")); err != nil {
+			t.Fatalf("SetInputBytes() error = %v", err)
+		}
+		if err := exchange.Exchange(context.Background(), "runtime.echo", buffer); err != nil {
+			t.Fatalf("Exchange() error = %v", err)
+		}
+	}
+
+	run()
+	if got := bell.frames.Load(); got != 1 {
+		t.Fatalf("legacy kernel doorbells = %d, want 1", got)
+	}
+
+	atomic.StoreUint32(kernelWaiting, generated.WAITER_ACTIVE)
+	run()
+	if got := bell.frames.Load(); got != 1 {
+		t.Fatalf("active kernel doorbells = %d, want still 1", got)
+	}
+
+	atomic.StoreUint32(kernelWaiting, generated.WAITER_PARKED)
+	run()
+	if got := bell.frames.Load(); got != 2 {
+		t.Fatalf("parked kernel doorbells = %d, want 2", got)
 	}
 }
 

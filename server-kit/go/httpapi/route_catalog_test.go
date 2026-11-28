@@ -58,13 +58,16 @@ func TestBuildRouteCatalog_SkipsIncompleteAndDeduplicates(t *testing.T) {
 
 func TestBuildRouteCatalog_IncludesCustomNonEventRoutes(t *testing.T) {
 	t.Parallel()
-	// A custom route (e.g. a transfer upload) carries a path and capability that a
-	// proto event-pair could never derive; the catalog must still capture it.
-	mgr := newRouteManager(t, nil)
-	store := memoryStore(t)
-	custom, err := MakeTransferRoute(baseConfig(mgr, store))
-	if err != nil {
-		t.Fatalf("MakeTransferRoute: %v", err)
+	// A custom route (for example, a transfer upload) carries a path and capability
+	// that a proto event pair cannot derive. The catalog must still capture it.
+	// The route is built by hand: transferroute imports httpapi, so a test here
+	// cannot import transferroute.
+	custom := registry.HTTPRoute{
+		Method:             "PUT",
+		Path:               "/media/upload",
+		EventType:          "media:upload:v1:requested",
+		IsStreaming:        true,
+		RequiredCapability: "media.upload",
 	}
 	catalog := BuildRouteCatalog([]registry.HTTPRoute{custom})
 	if len(catalog.Routes) != 1 {

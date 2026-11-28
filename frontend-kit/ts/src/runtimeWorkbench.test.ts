@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AsyncKeyValueStorage } from "./indexedDBStorage";
 import {
   createProjectionWorkerNormalizer,
@@ -222,6 +222,75 @@ describe("createTenantProjectionStore", () => {
 });
 
 describe("live projection bindings", () => {
+  it("retries a rate-limited snapshot and never retries an auth refusal", async () => {
+    // One 429 used to leave the store empty for the whole session: the ops
+    // console showed no kitchens until a lucky reload (2026-11-27).
+    vi.useFakeTimers();
+    try {
+      const scope = { tenantId: "tenant-a", domain: "finance", collection: "accounts" };
+      const refusal = (status: number, retryAfterMs?: number) =>
+        Object.assign(new Error(`projection snapshot failed: ${status}`), { status, retryAfterMs });
+
+      const limitedStore = createTenantProjectionStore<RecordFixture>(scope);
+      let limitedCalls = 0;
+      const limited = createLiveProjectionBinding<RecordFixture>({
+        scope,
+        store: limitedStore,
+        adapter: {
+          async loadProjection() {
+            limitedCalls += 1;
+            if (limitedCalls === 1) throw refusal(429, 2000);
+            return { records: [{ id: "acct-1", name: "Recovered" }] } as never;
+          },
+        },
+      });
+      await limited.connect();
+      expect(limited.getStatusSnapshot().status).toBe("error");
+      expect(limitedStore.getSnapshot().records).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(limitedCalls).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(limitedCalls).toBe(2);
+      expect(limitedStore.getSnapshot().records.map((r) => r.name)).toEqual(["Recovered"]);
+      expect(limited.getStatusSnapshot().status).toBe("degraded");
+
+      const authStore = createTenantProjectionStore<RecordFixture>(scope);
+      let authCalls = 0;
+      const auth = createLiveProjectionBinding<RecordFixture>({
+        scope,
+        store: authStore,
+        adapter: {
+          async loadProjection() {
+            authCalls += 1;
+            throw refusal(401);
+          },
+        },
+      });
+      await auth.connect();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(authCalls).toBe(1);
+
+      // A disconnect cancels a pending retry.
+      let closedCalls = 0;
+      const closed = createLiveProjectionBinding<RecordFixture>({
+        scope,
+        store: createTenantProjectionStore<RecordFixture>(scope),
+        adapter: {
+          async loadProjection() {
+            closedCalls += 1;
+            throw refusal(503);
+          },
+        },
+      });
+      await closed.connect();
+      closed.disconnect();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(closedCalls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("loads initial state, buffers live mutations, and exposes loading status", async () => {
     const store = createTenantProjectionStore<RecordFixture>({
       tenantId: "tenant-a",

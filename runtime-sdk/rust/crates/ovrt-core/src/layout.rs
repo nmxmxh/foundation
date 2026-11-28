@@ -121,8 +121,6 @@ pub fn assemble_columnar_batch_into(
         ));
     }
 
-    dest[..total_bytes].fill(0);
-
     let put_u32 = |slice: &mut [u8], offset: usize, val: u32| {
         slice[offset..offset + 4].copy_from_slice(&val.to_le_bytes());
     };
@@ -187,6 +185,12 @@ pub fn assemble_columnar_batch_into(
             COLUMNAR_DESCRIPTOR_ID_NONE,
         );
         put_u32(dest, base + (COLUMNAR_FIELD_IDX_RESERVED * 4) as usize, 0);
+    }
+
+    let used_bytes = (COLUMNAR_BATCH_HEADER_BYTES
+        + (fields.len() as u32) * COLUMNAR_FIELD_DESCRIPTOR_BYTES) as usize;
+    if total_bytes > used_bytes {
+        dest[used_bytes..total_bytes].fill(0);
     }
 
     Ok(total_bytes)
@@ -289,5 +293,11 @@ mod tests {
             assemble_columnar_batch_scratch(100, &fields, &mut arena).expect("scratch assemble");
         assert_eq!(slab.len(), 192);
         assert_eq!(&slab[..192], &dest[..192]);
+
+        let mut dirty = [0xAAu8; 256];
+        let dirty_written =
+            assemble_columnar_batch_into(100, &fields, &mut dirty).expect("dirty assemble");
+        assert_eq!(dirty_written, bytes_written);
+        assert_eq!(&dirty[..bytes_written], &dest[..bytes_written]);
     }
 }

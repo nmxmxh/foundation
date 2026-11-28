@@ -41,6 +41,8 @@
 use std::sync::atomic::{fence, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::{WAITER_ACTIVE, WAITER_PARKED};
+
 /// How long a waiter spins before it starts sleeping.
 #[derive(Debug, Clone, Copy)]
 pub struct WaitPolicy {
@@ -119,6 +121,37 @@ pub fn wait_for_change(
     slot: &AtomicU32,
     previous: u32,
     policy: &WaitPolicy,
+    peer_alive: impl FnMut() -> bool,
+) -> Result<u32, WaitError> {
+    wait_for_change_with_waiter(slot, None, previous, policy, peer_alive)
+}
+
+/// Sets the waiter slot back to `WAITER_ACTIVE` when the parked wait scope exits.
+struct WaiterFlagGuard<'a>(&'a AtomicU32);
+
+impl Drop for WaiterFlagGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(WAITER_ACTIVE, Ordering::Release);
+    }
+}
+
+/// Marks this side as present and not parked in a waiter slot.
+///
+/// Call it once before the first wait. Until a side does this, its slot holds
+/// `WAITER_UNKNOWN`, and the peer rings the doorbell on every publish.
+pub fn announce_waiter_support(waiter_slot: &AtomicU32) {
+    waiter_slot.store(WAITER_ACTIVE, Ordering::Release);
+}
+
+/// Waits until `slot` differs from `previous`.
+///
+/// Writes `WAITER_PARKED` to `waiter_slot` only before the sleep phase, so a
+/// peer skips the doorbell syscall while this side spins.
+pub fn wait_for_change_with_waiter(
+    slot: &AtomicU32,
+    waiter_slot: Option<&AtomicU32>,
+    previous: u32,
+    policy: &WaitPolicy,
     mut peer_alive: impl FnMut() -> bool,
 ) -> Result<u32, WaitError> {
     for _ in 0..policy.spin_iterations {
@@ -128,6 +161,12 @@ pub fn wait_for_change(
         }
         std::hint::spin_loop();
     }
+
+    let _waiter_guard = waiter_slot.map(|flag| {
+        flag.store(WAITER_PARKED, Ordering::Release);
+        fence(Ordering::SeqCst);
+        WaiterFlagGuard(flag)
+    });
 
     let deadline = Instant::now() + policy.timeout;
     // Sleep ladder: start short so a reply that lands just after the spin phase
@@ -153,6 +192,25 @@ pub fn wait_for_change(
         std::thread::park_timeout(remaining.min(sleep_step));
         sleep_step = (sleep_step * 2).min(policy.max_sleep);
     }
+}
+
+/// Publishes the next epoch and returns whether the peer needs a doorbell wake.
+///
+/// Only `WAITER_ACTIVE` skips the wake. `WAITER_UNKNOWN` can be a peer built
+/// before waiter slots existed, and that peer must always get the doorbell.
+pub fn publish_next_and_should_wake(
+    slot: &AtomicU32,
+    peer_waiting: Option<&AtomicU32>,
+) -> (u32, bool) {
+    let next = publish_next(slot);
+    let should_wake = match peer_waiting {
+        Some(waiting) => {
+            fence(Ordering::SeqCst);
+            waiting.load(Ordering::Acquire) != WAITER_ACTIVE
+        }
+        None => true,
+    };
+    (next, should_wake)
 }
 
 /// A full barrier, for the rare caller that needs one outside publish/observe.
@@ -227,5 +285,85 @@ mod tests {
         let slot = AtomicU32::new(u32::MAX);
         assert_eq!(publish_next(&slot), 0);
         assert_ne!(0, u32::MAX, "a wrapped epoch still differs from the previous one");
+    }
+}
+
+#[cfg(test)]
+mod waiter_state_tests {
+    use super::*;
+    use crate::WAITER_UNKNOWN;
+
+    #[test]
+    fn an_unknown_waiter_always_gets_the_doorbell() {
+        // A peer built before waiter slots never writes them.
+        let epoch = AtomicU32::new(0);
+        let legacy_peer = AtomicU32::new(WAITER_UNKNOWN);
+        let (_, wake) = publish_next_and_should_wake(&epoch, Some(&legacy_peer));
+        assert!(wake, "a legacy peer must be woken");
+    }
+
+    #[test]
+    fn only_an_active_waiter_skips_the_doorbell() {
+        let epoch = AtomicU32::new(0);
+        let peer = AtomicU32::new(WAITER_UNKNOWN);
+        announce_waiter_support(&peer);
+        assert!(!publish_next_and_should_wake(&epoch, Some(&peer)).1);
+        peer.store(WAITER_PARKED, Ordering::Release);
+        assert!(publish_next_and_should_wake(&epoch, Some(&peer)).1);
+    }
+
+    #[test]
+    fn a_parked_wait_restores_active_on_exit() {
+        let slot = AtomicU32::new(0);
+        let waiter = AtomicU32::new(WAITER_UNKNOWN);
+        let policy = WaitPolicy {
+            spin_iterations: 0,
+            max_sleep: Duration::from_micros(50),
+            timeout: Duration::from_millis(20),
+        };
+        let result = wait_for_change_with_waiter(&slot, Some(&waiter), 0, &policy, || true);
+        assert_eq!(result, Err(WaitError::TimedOut));
+        assert_eq!(waiter.load(Ordering::Acquire), WAITER_ACTIVE);
+    }
+}
+
+#[cfg(all(test, feature = "loom"))]
+mod loom_verification {
+    use loom::sync::atomic::{fence, AtomicU32, Ordering};
+    use loom::sync::Arc;
+
+    #[test]
+    fn dekker_waiter_parked_never_misses_wakeup() {
+        loom::model(|| {
+            let epoch = Arc::new(AtomicU32::new(0));
+            let waiting = Arc::new(AtomicU32::new(crate::WAITER_ACTIVE));
+            let doorbell_rung = Arc::new(AtomicU32::new(0));
+
+            let producer = {
+                let epoch = Arc::clone(&epoch);
+                let waiting = Arc::clone(&waiting);
+                let doorbell_rung = Arc::clone(&doorbell_rung);
+                loom::thread::spawn(move || {
+                    epoch.store(1, Ordering::Release);
+                    fence(Ordering::SeqCst);
+                    if waiting.load(Ordering::Acquire) != crate::WAITER_ACTIVE {
+                        doorbell_rung.store(1, Ordering::Release);
+                    }
+                })
+            };
+
+            waiting.store(crate::WAITER_PARKED, Ordering::Release);
+            fence(Ordering::SeqCst);
+            let observed = epoch.load(Ordering::Acquire);
+            producer.join().expect("producer completes");
+
+            if observed == 0 {
+                assert_eq!(
+                    doorbell_rung.load(Ordering::Acquire),
+                    1,
+                    "waiter observed stale epoch without doorbell wake"
+                );
+            }
+        });
     }
 }

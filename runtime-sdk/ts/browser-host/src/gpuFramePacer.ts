@@ -108,6 +108,8 @@ export interface GpuFramePacerOptions {
   depth?: number;
   /** Measure GPU time with timestamps when the device allows. Default true. */
   timestamps?: boolean;
+  /** Sample GPU timestamps once every N frames, 1 or more. Default 1. */
+  sampleStride?: number;
   /** Weight of one frame in `averageGpuMs`, 0 to 1. Default 0.05. */
   smoothing?: number;
   /** Clock, for tests. Default `performance.now`. */
@@ -120,7 +122,13 @@ export interface GpuFramePacerOptions {
   onFailure?: (epoch: number) => void;
 }
 
-type Slot = { readback: PacerBuffer; pending: boolean; epoch: number };
+type Slot = {
+  readback: PacerBuffer;
+  pending: boolean;
+  epoch: number;
+  startWrites: PacerTimestampWrites;
+  restWrites: PacerTimestampWrites;
+};
 
 /**
  * Bytes between two frames' pairs in the resolve buffer. WebGPU requires a
@@ -132,14 +140,17 @@ const RESOLVE_STRIDE = 256;
 
 export class GpuFramePacer {
   readonly depth: number;
+  readonly sampleStride: number;
   private readonly now: () => number;
   private readonly smoothing: number;
   private readonly onFailure: ((epoch: number) => void) | undefined;
   private epochCounter = 0;
   /** Frames at or below this epoch belong to a retired run and are ignored when they land. */
   private retiredThrough = -1;
-  /** Submit times of outstanding frames, by epoch. */
-  private readonly outstandingSince = new Map<number, number>();
+  /** Submit times of outstanding frames, stored in a small fixed ring. */
+  private readonly outEpochs = new Float64Array(4);
+  private readonly outSince = new Float64Array(4);
+  private outCount = 0;
   private querySet: PacerQuerySet | null = null;
   private resolveBuffer: PacerBuffer | null = null;
   private readonly slots: Slot[] = [];
@@ -149,6 +160,7 @@ export class GpuFramePacer {
 
   constructor(private readonly device: PacerDevice, options: GpuFramePacerOptions = {}) {
     this.depth = Math.max(1, Math.min(3, Math.floor(options.depth ?? 2)));
+    this.sampleStride = Math.max(1, Math.floor(options.sampleStride ?? 1));
     this.now = options.now ?? (() => performance.now());
     this.smoothing = Math.min(1, Math.max(0.001, options.smoothing ?? 0.05));
     this.onFailure = options.onFailure;
@@ -157,7 +169,8 @@ export class GpuFramePacer {
       // Two slots more than the depth: a slot is reused only once its readback has landed.
       const count = this.depth + 2;
       try {
-        this.querySet = device.createQuerySet({ label: "gpu-frame-pacer", type: "timestamp", count: count * 2 });
+        const querySet = device.createQuerySet({ label: "gpu-frame-pacer", type: "timestamp", count: count * 2 });
+        this.querySet = querySet;
         this.resolveBuffer = device.createBuffer({
           label: "gpu-frame-pacer-resolve",
           size: count * RESOLVE_STRIDE,
@@ -172,6 +185,15 @@ export class GpuFramePacer {
             }),
             pending: false,
             epoch: -1,
+            startWrites: {
+              querySet,
+              beginningOfPassWriteIndex: i * 2,
+              endOfPassWriteIndex: i * 2 + 1,
+            },
+            restWrites: {
+              querySet,
+              endOfPassWriteIndex: i * 2 + 1,
+            },
           });
         }
       } catch {
@@ -187,12 +209,12 @@ export class GpuFramePacer {
 
   /** Frames submitted and not yet seen to finish. */
   get outstanding(): number {
-    return this.outstandingSince.size;
+    return this.outCount;
   }
 
   /** Whether a new frame may go on the queue now. Never waits. */
   canSubmit(): boolean {
-    return !this.disposed && this.outstandingSince.size < this.depth;
+    return !this.disposed && this.outCount < this.depth;
   }
 
   /**
@@ -201,8 +223,12 @@ export class GpuFramePacer {
    * `submitted`), so a loop can judge a stall on its own frame timeline.
    */
   oldestWaitMs(now: number = this.now()): number {
+    if (this.outCount === 0) return 0;
     let oldest = Infinity;
-    for (const since of this.outstandingSince.values()) oldest = Math.min(oldest, since);
+    for (let i = 0; i < this.outCount; i++) {
+      const since = this.outSince[i]!;
+      if (since < oldest) oldest = since;
+    }
     return oldest === Infinity ? 0 : now - oldest;
   }
 
@@ -222,26 +248,56 @@ export class GpuFramePacer {
   }
 
   /**
+   * Start a frame without modifying `encoder`. Pair with `stampPassDescriptor`
+   * on caller-owned pass descriptors to avoid mutating native host objects.
+   */
+  beginFrame(): GpuFrame {
+    const epoch = this.epochCounter++;
+    let slot = -1;
+    if (this.querySet && this.slots.length > 0 && epoch % this.sampleStride === 0) {
+      const index = epoch % this.slots.length;
+      // A slot still being read back is skipped: the frame goes untimed.
+      if (!this.slots[index]!.pending) slot = index;
+    }
+    return { epoch, slot, stamped: false };
+  }
+
+  /**
+   * Attach pre-allocated timestamp writes to a caller-owned pass descriptor.
+   * Respects caller-provided writes and clears prior pacer writes on untimed frames.
+   */
+  stampPassDescriptor<T extends PacerPassDescriptor>(frame: GpuFrame, descriptor: T): T {
+    if (frame.slot < 0) {
+      if (descriptor.timestampWrites && this.isOwnedWrites(descriptor.timestampWrites)) {
+        descriptor.timestampWrites = undefined;
+      }
+      return descriptor;
+    }
+    if (descriptor.timestampWrites && !this.isOwnedWrites(descriptor.timestampWrites)) {
+      return descriptor;
+    }
+    const slot = this.slots[frame.slot]!;
+    descriptor.timestampWrites = frame.stamped ? slot.restWrites : slot.startWrites;
+    frame.stamped = true;
+    return descriptor;
+  }
+
+  private isOwnedWrites(writes: PacerTimestampWrites): boolean {
+    return this.querySet !== null && writes.querySet === this.querySet;
+  }
+
+  /**
    * Start a frame on `encoder`: takes an epoch and, when timed, has the
    * encoder add timestamp writes to the passes the frame begins (see the
    * module note). A pass that already declares its own writes keeps them.
    */
   begin(encoder: PacerEncoder): GpuFrame {
-    const epoch = this.epochCounter++;
-    let slot = -1;
-    if (this.querySet && this.slots.length > 0) {
-      const index = epoch % this.slots.length;
-      // A slot still being read back is skipped: the frame goes untimed.
-      if (!this.slots[index]!.pending) slot = index;
-    }
-    const frame: GpuFrame = { epoch, slot, stamped: false };
-    if (slot >= 0) {
-      const querySet = this.querySet!;
-      const start = { querySet, beginningOfPassWriteIndex: slot * 2, endOfPassWriteIndex: slot * 2 + 1 };
-      const rest = { querySet, endOfPassWriteIndex: slot * 2 + 1 };
+    const frame = this.beginFrame();
+    if (frame.slot >= 0) {
+      const slot = this.slots[frame.slot]!;
       const stamp = <T extends PacerPassDescriptor | undefined>(descriptor: T): T => {
         if (descriptor?.timestampWrites) return descriptor;
-        const writes = frame.stamped ? rest : start;
+        const writes = frame.stamped ? slot.restWrites : slot.startWrites;
         frame.stamped = true;
         return { ...(descriptor ?? {}), timestampWrites: writes } as T;
       };
@@ -271,9 +327,9 @@ export class GpuFramePacer {
   submitted(frame: GpuFrame, at: number = this.now()): void {
     if (this.disposed) return;
     const startedAt = this.now();
-    this.outstandingSince.set(frame.epoch, at);
+    this.trackOutstanding(frame.epoch, at);
     const settle = (failed: boolean) => {
-      this.outstandingSince.delete(frame.epoch);
+      this.removeOutstanding(frame.epoch);
       if (frame.epoch <= this.retiredThrough || this.disposed) return;
       if (failed) {
         this.onFailure?.(frame.epoch);
@@ -316,15 +372,41 @@ export class GpuFramePacer {
    */
   retire(): void {
     this.retiredThrough = this.epochCounter - 1;
-    this.outstandingSince.clear();
+    this.outCount = 0;
     this.average = 0;
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.outstandingSince.clear();
+    this.outCount = 0;
     this.releaseTimestamps();
+  }
+
+  private trackOutstanding(epoch: number, at: number): void {
+    for (let i = 0; i < this.outCount; i++) {
+      if (this.outEpochs[i] === epoch) {
+        this.outSince[i] = at;
+        return;
+      }
+    }
+    if (this.outCount < this.outEpochs.length) {
+      this.outEpochs[this.outCount] = epoch;
+      this.outSince[this.outCount] = at;
+      this.outCount += 1;
+    }
+  }
+
+  private removeOutstanding(epoch: number): void {
+    for (let i = 0; i < this.outCount; i++) {
+      if (this.outEpochs[i] === epoch) {
+        const last = this.outCount - 1;
+        this.outEpochs[i] = this.outEpochs[last]!;
+        this.outSince[i] = this.outSince[last]!;
+        this.outCount = last;
+        return;
+      }
+    }
   }
 
   [DISPOSE_SYMBOL](): void {

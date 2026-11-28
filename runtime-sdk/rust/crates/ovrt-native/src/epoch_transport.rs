@@ -28,8 +28,9 @@ use std::sync::Arc;
 
 use ovrt_core::epoch::{self, WaitError, WaitPolicy};
 use ovrt_core::{
-    SharedMapping, BUFFER_TOTAL_BYTES, EPOCH_SLOT_BYTES, IDX_INPUT_WRITTEN, IDX_KERNEL_READY,
-    IDX_OUTPUT_WRITTEN, OFFSET_EPOCHS, OFFSET_ROUTE_BYTES, ROUTE_MAX_BYTES,
+    SharedMapping, BUFFER_TOTAL_BYTES, EPOCH_SLOT_BYTES, IDX_HOST_WAITING, IDX_INPUT_WRITTEN,
+    IDX_KERNEL_READY, IDX_KERNEL_WAITING, IDX_OUTPUT_WRITTEN, OFFSET_EPOCHS, OFFSET_ROUTE_BYTES,
+    ROUTE_MAX_BYTES,
 };
 
 use crate::stdio::process_runtime_buffer_unpublished;
@@ -56,6 +57,13 @@ pub fn read_route(raw: &[u8]) -> Result<&str, String> {
         return Err("exchange carries no route; the host published without a unit id".to_string());
     }
     std::str::from_utf8(&region[..length]).map_err(|error| format!("route is not utf-8: {error}"))
+}
+
+fn read_route_into(raw: &[u8], out: &mut [u8; ROUTE_MAX_BYTES as usize]) -> Result<usize, String> {
+    let route = read_route(raw)?;
+    let bytes = route.as_bytes();
+    out[..bytes.len()].copy_from_slice(bytes);
+    Ok(bytes.len())
 }
 
 fn ring_host_doorbell() {
@@ -96,13 +104,22 @@ pub fn serve_epoch_loop(
     // Published last, after the mapping is validated and the units are
     // registered. A host that sees READY and finds no units would report an
     // empty kernel rather than a kernel that had not finished starting.
+    // Announced before READY, so the host never sees a ready kernel without it.
+    epoch::announce_waiter_support(mapping.atomic_u32(slot_offset(IDX_KERNEL_WAITING))?);
     let ready = mapping.atomic_u32(slot_offset(IDX_KERNEL_READY))?;
     epoch::publish_next(ready);
     ring_host_doorbell();
 
     loop {
         let input_slot: &AtomicU32 = mapping.atomic_u32(slot_offset(IDX_INPUT_WRITTEN))?;
-        match epoch::wait_for_change(input_slot, last_input, policy, &mut host_alive) {
+        let kernel_waiting: &AtomicU32 = mapping.atomic_u32(slot_offset(IDX_KERNEL_WAITING))?;
+        match epoch::wait_for_change_with_waiter(
+            input_slot,
+            Some(kernel_waiting),
+            last_input,
+            policy,
+            &mut host_alive,
+        ) {
             Ok(observed) => last_input = observed,
             // Both are orderly shutdowns from this side: a host that exited is
             // not an error to report to nobody, and a timeout with no host
@@ -121,7 +138,10 @@ pub fn serve_epoch_loop(
         // race with the host writing it.
         {
             let raw = mapping.as_mut_slice();
-            let route = read_route(raw)?.to_string();
+            let mut route_buf = [0_u8; ROUTE_MAX_BYTES as usize];
+            let route_len = read_route_into(raw, &mut route_buf)?;
+            let route = std::str::from_utf8(&route_buf[..route_len])
+                .map_err(|error| format!("route is not utf-8: {error}"))?;
             // The outcome is deliberately not branched on. It distinguishes a
             // unit that produced output from one that failed, which matters to
             // the stdio path's epoch bookkeeping and not at all here: either way
@@ -129,12 +149,15 @@ pub fn serve_epoch_loop(
             // result or a status code and diagnostics — is already in the
             // buffer. Withholding the epoch on failure would leave the caller
             // waiting out its timeout for an answer that exists.
-            let _ = process_runtime_buffer_unpublished(runtime, &route, raw)?;
+            let _ = process_runtime_buffer_unpublished(runtime, route, raw)?;
         }
 
         let output_slot = mapping.atomic_u32(slot_offset(IDX_OUTPUT_WRITTEN))?;
-        epoch::publish_next(output_slot);
-        ring_host_doorbell();
+        let host_waiting = mapping.atomic_u32(slot_offset(IDX_HOST_WAITING))?;
+        let (_, should_wake) = epoch::publish_next_and_should_wake(output_slot, Some(host_waiting));
+        if should_wake {
+            ring_host_doorbell();
+        }
     }
 }
 

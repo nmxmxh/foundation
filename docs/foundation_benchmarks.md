@@ -753,6 +753,59 @@ copies at build time. nginx serves them through `brotli_static` and
 The root shell drops from 6,985 B to 6,131 B. A clients-only-gzip request,
 common for crawlers, gets the gzip 9 copy as a file read.
 
+## GPU Host, Wasmtime, and Native Rust Pass (2026-11-27)
+
+Measured on Apple M1 Pro (`darwin/arm64`, Rust `1.92.0`, Go `1.26.6`, Node `v24.1.0`).
+Each "Before" is HEAD `0680577` and each "After" is this change, run in the same session.
+The same benchmark, fixture, and transport mode are on both sides of each row.
+
+| Lane / Benchmark | Before | After | Key Change |
+| --- | --- | --- | --- |
+| `ovrt-wasm-host` warm exchange (`parity_bench`) | ~1,500 ns/op | ~510 ns/op | In-place 4 KiB buffer reuse and borrowed slice snapshot (about `2.9x`) |
+| `ovrt-wasm-host` one-shot (`parity_bench`) | ~57 ms/op | ~43 ms/op | Watchdog wake gating; this number is noisy |
+| `BenchmarkTransportServiceTimeSweep/0us/shm-epoch-8` | ~6.0 us/op | ~2.9 us/op | Waiter-state slots skip the doorbell syscall, partial buffer copy (about `2x`) |
+| `BenchmarkTransportServiceTimeSweep/10us/shm-epoch-8` | ~19.5 us/op | ~16.3 us/op | Same change; about 3 us saved for each exchange |
+| `BenchmarkTransportServiceTimeSweep/100us+/shm-epoch-8` | no change | no change | The host parks, so the doorbell still rings |
+| `runtime_layers` `dispatch/snapshot/32` | ~490 ns | ~435 ns | `DispatchBlock::decide` reads lanes in place, with no table copies |
+| `runtime_layers` `native/queued/1024` | 6.0 allocs/op (2,890 B) | 2.0 allocs/op (2,048 B) | Bounded `ResponseSlotPool` replaces the per-call channel |
+| `SoABTree` `u64` hit (`native_bench`) | ~28.5 ns | ~20.6 ns | Branchless exact-prefix scan (`PREFIX_IS_EXACT`) |
+| `SoABTree` string hit `N=1000` (`native_bench`) | ~88.7 ns | ~88.1 ns | No change; `BTreeMap` is ~80-86 ns on the same run |
+
+NOTE: The `parity_bench` guest is now a release build. Before 2026-11-27 it was a
+debug build. The switch alone moved the warm exchange from ~3,700 to ~1,500 ns/op,
+and one-shot from ~115 to ~57 ms/op. Do not compare results across the switch.
+
+NOTE: The `shm-epoch` rows use the echo kernel at 0 and 10 us service time.
+An echo kernel shows the best case for spinning. The 100 us and longer rows show
+that the gain is only in the spin range.
+
+NOTE: The `dispatch` `ns_bench` percentiles are multiples of the Apple timer tick (about 42 ns).
+Changes of one tick are at the limit of what that clock can measure, so they are not recorded here.
+
+### Frontend Lab Real-GPU Metal and SSR Pass (2026-11-27)
+
+Measured in headless Chromium (`ANGLE Metal`, Apple M1 Pro) and Node `v24.1.0`.
+
+| Lane / Benchmark | Before | After | Key Change |
+| --- | --- | --- | --- |
+| `frontend-lab` `--project dom` | Failed (CSS import) | 1.94 s (11/11) | Virtual CSS stub and isolated `wyw` broker cleanup |
+| `frontend-lab` `dom + ssr + browser` | 14.90 s + 10 s hang | 7.78 s (50/50) | Per-project `wyw` instances and no shutdown hang |
+| `cascadeSnapshot` on 2,304 cases | 2,230 ms | 179 ms | Rarest-class selector index; output identical on all 2,304 cases |
+| `gl-a load=40` (WebGL2 Metal, `n=237`) | 199.3 ms p95, tier 0 | 19.5 ms p95, tier 1 | Fence-backed `settled()` lets the ladder see GPU backpressure and demote |
+| `gpu-paced` (`timestamp-query` duty `0.25`, `n=140`) | — | 2.8 ms p50 / 6.6 ms p95, tier 1 | Hardware timestamp demotion while cadence stays at 40 Hz |
+| `gpu-pipelined` (`framesInFlight=2`, `n=111`) | — | 4.5 ms p50 / 7.3 ms p95, tier 0 | 2-frame pipelining without false demotion under budget |
+| `compute-batch` (64 KiB `u32`, 3 passes, `n=100`) | 0.5 ms p50 / 1.2 ms p95 | 0.5 ms p50 / 1.1 ms p95 | Single `queue.submit()`; no measured gain at this size |
+
+NOTE: The `gl-a` p95 drop includes the tier change. Tier 1 draws less work than tier 0.
+The fix is that the ladder now sees GPU backpressure. The p95 is not a speedup at equal quality.
+
+NOTE: `buildKit.mjs` now skips the kit build when a content hash of its inputs is unchanged.
+A warm `--project ssr` run is fast mostly because of that cache hit, not because the build is faster.
+
+NOTE: `cascade.ts` changed between the HEAD digest baseline and this change.
+The `MinimalAlert` and `MinimalImage` digests changed because of earlier `ui-minimal` drift.
+HEAD's own cascade code gives the same new digests, so the rewrite did not cause the change.
+
 ## Guardrails
 
 1. Same-process hot dispatch must stay allocation-free.

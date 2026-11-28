@@ -52,7 +52,7 @@ Primary performance companions:
 | **Projection Gateway** | `projectiongw` | HTTP read surface for Hermes-backed projection queries |
 | **Intelligence Signals** | `intelligence` | Registry-level intelligence signal extraction and graph hints |
 | **Financial Arithmetic** | `money` | Integer minor-unit arithmetic with checked operations |
-| **Kernel Lane** | `kernellane` | Native Rust/FFI/SHM compute dispatch and descriptor management |
+| **Kernel Lane** | `kernellane` | OS-kernel I/O lanes: reflink and `copy_file_range` copies, hole punching, MPTCP, `SO_REUSEPORT` |
 | **Worker Chains** | `chain` | Bounded multi-step job composition helpers |
 | **Service-Backed Harness** | `servicebacked` | Redis/Postgres pressure tests for Foundation substrate changes |
 | **Resilience Runtime** | `resilience` | Coordinated health, circuit, retry, and degradation across registered dependencies |
@@ -315,7 +315,7 @@ Handle transient failures:
 import "foundation/server-kit/go/retry"
 
 // Custom policy
-policy := retry.NewPolicy(retry.Config{
+retryPolicy := retry.NewPolicy(retry.Config{
     MaxAttempts:  3,
     InitialDelay: 100 * time.Millisecond,
     MaxDelay:     5 * time.Second,
@@ -323,7 +323,7 @@ policy := retry.NewPolicy(retry.Config{
     Jitter:       0.1,
 })
 
-err := policy.Do(ctx, func() error {
+err := retryPolicy.Do(ctx, func() error {
     return externalAPI.Call()
 })
 
@@ -422,7 +422,7 @@ import "foundation/server-kit/go/degradation"
 dm := degradation.NewManager()
 dm.Register("redis", degradation.Config{
     HealthCheck: func(ctx context.Context) error {
-        return redis.Ping(ctx).Err()
+        return rdb.Ping(ctx).Err()
     },
     CheckInterval:     10 * time.Second,
     FailureThreshold:  3,

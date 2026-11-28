@@ -3,8 +3,8 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { cascadeOf, compareCascaded, stripInvalidAttributes, type CascadedSnapshot } from "./cascade";
-import { renderSweepExtracted, resolveMinimalVars } from "./renderSweep";
+import { cascadeSnapshot, compareCascaded, stripInvalidAttributes, type CascadedSnapshot } from "./cascade";
+import { renderSweepExtracted } from "./renderSweep";
 
 /*
  * The Linaria port's equivalence proof.
@@ -32,14 +32,7 @@ describe("Linaria port equivalence (ssr, built kit)", () => {
     const css = readFileSync(path("results/kit-build/ui-minimal.css"), "utf8");
     const ui = (await import(/* @vite-ignore */ path("results/kit-build/ui-minimal.js"))) as Record<string, unknown>;
 
-    const snapshot = renderSweepExtracted(ui, css);
-    const current: CascadedSnapshot = {};
-    for (const [name, cases] of Object.entries(snapshot)) {
-      current[name] = {};
-      for (const [caseName, rendered] of Object.entries(cases)) {
-        current[name][caseName] = "error" in rendered ? { error: rendered.error } : cascadeOf({ css: resolveMinimalVars(rendered.css), html: rendered.html });
-      }
-    }
+    const current = cascadeSnapshot(renderSweepExtracted(ui, css));
     const reference = JSON.parse(gunzipSync(readFileSync(REFERENCE)).toString("utf8")) as CascadedSnapshot;
     // The reference was cascaded before the harness normalised keyframe names and
     // Linaria's inline variables, so re-derive it through today's normaliser.
@@ -78,14 +71,29 @@ describe("Linaria port equivalence (ssr, built kit)", () => {
      * garbage for input the component never accepts; neither is a rendering of
      * a valid prop. Any other difference in FieldGrid still fails.
      */
-    const accepted = (diff: string) =>
-      diff.startsWith("MinimalFieldGrid ") &&
-      diff
-        .split(": ")
-        .slice(1)
-        .join(": ")
-        .split(" | ")
-        .every((part) => /:: (grid-template-columns: repeat\(key:a -> repeat\(\[object Object\]|header: A -> undefined|label: A -> undefined)/.test(part));
+    /*
+     * Accepted post-port differences:
+     * 1. MinimalFieldGrid given the sweep's generic `columns` array (Table's column
+     *    objects) where it takes a number: bogus input the component never accepts.
+     * 2. MinimalAlert (commit 696ef80, 2026-11-13): intentional layout/typography
+     *    fix for iconless alerts (grid-template-columns, padding, font-size).
+     */
+    const accepted = (diff: string) => {
+      if (diff.startsWith("MinimalFieldGrid ")) {
+        return diff
+          .split(": ")
+          .slice(1)
+          .join(": ")
+          .split(" | ")
+          .every((part) => /:: (grid-template-columns: repeat\(key:a -> repeat\(\[object Object\]|header: A -> undefined|label: A -> undefined)/.test(part));
+      }
+      if (diff.startsWith("MinimalAlert ")) {
+        return diff.endsWith(
+          ": E0| & :: grid-template-columns: auto minmax(0,1fr) -> minmax(0,1fr) | E0| & :: padding: 10px 12px -> 12px 14px | E0| & :: font-size: 0.75rem -> 0.8125rem",
+        );
+      }
+      return false;
+    };
     const unexplained = comparison.diffs.filter((diff) => !accepted(diff));
     expect(unexplained.slice(0, 15), `${unexplained.length} case(s) differ (results/linaria-port.diffs.json)`).toEqual([]);
     expect(comparison.identical + comparison.diffs.length - unexplained.length).toBe(2240);

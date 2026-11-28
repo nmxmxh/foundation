@@ -2,7 +2,10 @@ import { commands } from "vitest/browser";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createRenderSurfaceHost,
+  PASSTHROUGH_U32_SHADER,
   prewarmRenderSurface,
+  RuntimeSharedArena,
+  RuntimeWebGpuHost,
   type RenderSurfaceDiagnostics,
   type RenderSurfaceHost,
   type RenderSurfaceQualityTier,
@@ -30,6 +33,8 @@ type SurfaceStats = {
   gaps: number[];
   drawMs: number[];
   gpuMs: number[];
+  hardwareGpuMs: number[];
+  gpuTimingSources: string[];
   gpuWaitFailures: number;
   inFlightAtDraw: number[];
   tiers: number[];
@@ -119,14 +124,14 @@ describe("render surface lane on the real GPU", () => {
       tiers: LOAD_TIERS, startingTier: 3, size: 120,
       initialState: { load: 0.05, timeGpu: true },
     });
-    const deadline = performance.now() + 5000;
+    const deadline = performance.now() + 10_000;
     let observed = (await query(worker)).stats["gl-a"];
-    while ((!observed || observed.gpuMs.length < 2) && performance.now() < deadline) {
+    while ((!observed || observed.gpuMs.length < 100) && performance.now() < deadline) {
       await sleep(50);
       observed = (await query(worker)).stats["gl-a"];
     }
     expect(failures).toEqual([]);
-    expect(observed?.gpuMs.length, "WebGL2 fence produced no completion evidence").toBeGreaterThanOrEqual(2);
+    expect(observed?.gpuMs.length, "WebGL2 fence produced fewer than 100 completion samples").toBeGreaterThanOrEqual(100);
     host.dispose();
     await sleep(100);
     const stopped = (await query(worker)).stats["gl-a"]!;
@@ -269,7 +274,8 @@ describe("render surface lane on the real GPU", () => {
     // The driver's own word that the memory went back, not just our counter.
     expect(afterWindow.counters.lost).toEqual(["destroyed"]);
     // Registrations are for the worker's life; only the device went.
-    expect(afterWindow.counters.served).toBe(3);
+    expect(live.counters.served).toBe(5);
+    expect(afterWindow.counters.served).toBe(live.counters.served);
   });
 
   it("measures time to first frame cold and prewarmed, on a real pipeline compile", async () => {
@@ -314,5 +320,184 @@ describe("render surface lane on the real GPU", () => {
       `${JSON.stringify({ note: "round 0 discarded as warm-up; ms from host creation", cold: by("cold"), warm: by("warm"), rows }, null, 2)}\n`,
     );
     expect(rows.every((r) => r.firstFrameMs !== null)).toBe(true);
+  });
+
+  it("demotes via hardware timestamp-query gpuDutyBudgetRatio while cadence stays on budget", async () => {
+    const worker = spawn();
+    workers.push(worker);
+    const { host, diagnostics, failures } = mount({
+      surface: "gpu-paced",
+      createWorker: () => worker,
+      ownsWorker: false,
+      tiers: LOAD_TIERS,
+      startingTier: 0,
+      maxRatio: 1,
+      initialState: { load: 4, timeGpu: true },
+    });
+    await waitFor(() => diagnostics.some((d) => d.lane === "webgpu") || failures.length > 0, "gpu-paced READY");
+    expect(failures).toEqual([]);
+    await sleep(3500);
+    const { stats } = await query(worker);
+    const s = stats["gpu-paced"]!;
+    const finalTier = s.tiers.at(-1) ?? 0;
+    const sources = [...new Set(s.gpuTimingSources)];
+    await commands.writeFile(
+      "results/gpu/pacer-duty-ratio.json",
+      `${JSON.stringify({
+        measuredAt: new Date().toISOString(),
+        draws: s.draws,
+        hardwareGpuMs: summary(s.hardwareGpuMs),
+        sources,
+        finalTier,
+        tiers: [...new Set(s.tiers)],
+      }, null, 2)}\n`,
+    );
+    host.dispose();
+    expect(s.hardwareGpuMs.length).toBeGreaterThan(0);
+    expect(sources).toContain("timestamp");
+    expect(finalTier, "hardware GPU duty ratio did not demote the surface").toBeGreaterThan(0);
+  });
+
+  it("pipelines framesInFlight=2 with hardware timestamps without false demotion under budget", async () => {
+    const worker = spawn();
+    workers.push(worker);
+    const { host, diagnostics, failures } = mount({
+      surface: "gpu-pipelined",
+      createWorker: () => worker,
+      ownsWorker: false,
+      tiers: LOAD_TIERS,
+      startingTier: 0,
+      maxRatio: 1,
+      initialState: { load: 4, timeGpu: true },
+    });
+    await waitFor(() => diagnostics.some((d) => d.lane === "webgpu") || failures.length > 0, "gpu-pipelined READY");
+    expect(failures).toEqual([]);
+    await sleep(2800);
+    const { stats } = await query(worker);
+    const s = stats["gpu-pipelined"]!;
+    const finalTier = s.tiers.at(-1) ?? -1;
+    await commands.writeFile(
+      "results/gpu/frames-in-flight.json",
+      `${JSON.stringify({
+        measuredAt: new Date().toISOString(),
+        draws: s.draws,
+        hardwareGpuMs: summary(s.hardwareGpuMs),
+        sources: [...new Set(s.gpuTimingSources)],
+        finalTier,
+      }, null, 2)}\n`,
+    );
+    host.dispose();
+    expect(s.draws).toBeGreaterThanOrEqual(40);
+    expect(s.hardwareGpuMs.length).toBeGreaterThan(0);
+    expect(finalTier).toBe(0);
+  });
+
+  it("batches 3 compute passes into one queue.submit on real Metal and matches sequential output", async () => {
+    const host = await RuntimeWebGpuHost.create({ powerPreference: "low-power" });
+    try {
+      const arena = RuntimeSharedArena.create({ arenaProfile: "interactive" });
+      const count = 16_384; // 64 KiB u32 payload
+      const payload = new Uint8Array(count * 4);
+      const inputView = new Uint32Array(payload.buffer);
+      for (let i = 0; i < count; i += 1) inputView[i] = i;
+      const descriptor = arena.allocate(payload.byteLength);
+      arena.writeSlabReady(descriptor.id, payload);
+      /*
+       * Not the passthrough shader: identity passes give the same output in any
+       * order, any count, or with no passes at all. Each pass computes 3x + 1,
+       * so three passes give 27i + 13 (mod 2^32), and only the full chain matches.
+       */
+      const kernel = {
+        shader: PASSTHROUGH_U32_SHADER.replace("output[index] = input[index];", "output[index] = input[index] * 3u + 1u;"),
+        workgroupSize: 64,
+      };
+      expect(kernel.shader, "step shader substitution failed").toContain("* 3u + 1u");
+      const expected = new Uint32Array(count);
+      for (let i = 0; i < count; i += 1) expected[i] = (Math.imul(i, 27) + 13) >>> 0;
+      /** Index of the first element that differs from `expected`, or -1. */
+      const firstMismatch = (out: Uint32Array) => {
+        if (out.length !== expected.length) return Math.min(out.length, expected.length);
+        for (let i = 0; i < expected.length; i += 1) if (out[i] !== expected[i]) return i;
+        return -1;
+      };
+      await host.prewarmKernel(kernel);
+
+      const runSequential = async () => {
+        const t0 = performance.now();
+        const d1 = await host.dispatchArenaBatch(arena, [descriptor.id], { ...kernel, dataPolicy: "gpu-resident" });
+        const d2 = await host.dispatchResidentBatch(d1.resources.output!.id, kernel);
+        const d3 = await host.dispatchResidentBatch(d2.resources.output!.id, kernel);
+        await host.materializeResourceToArena(arena, d3.resources.output!.id, [descriptor.id]);
+        await host.waitForSubmittedWork();
+        const elapsed = performance.now() - t0;
+        const out = new Uint32Array(arena.readSlabView(descriptor.id).slice().buffer);
+        host.destroyResource(d1.resources.output!.id);
+        host.destroyResource(d2.resources.output!.id);
+        host.destroyResource(d3.resources.output!.id);
+        return { elapsed, out };
+      };
+
+      const runBatched = async () => {
+        const t0 = performance.now();
+        const batch = host.beginComputeBatch({ label: "lab-3pass" });
+        const r1 = await batch.recordArenaPass(arena, [descriptor.id], { ...kernel, dataPolicy: "gpu-resident" });
+        const r2 = await batch.recordResidentPass(r1.id, kernel);
+        const r3 = await batch.recordResidentPass(r2.id, kernel);
+        batch.submit();
+        await host.materializeResourceToArena(arena, r3.id, [descriptor.id]);
+        await host.waitForSubmittedWork();
+        const elapsed = performance.now() - t0;
+        const out = new Uint32Array(arena.readSlabView(descriptor.id).slice().buffer);
+        host.destroyResource(r1.id);
+        host.destroyResource(r2.id);
+        host.destroyResource(r3.id);
+        return { elapsed, out };
+      };
+
+      for (let w = 0; w < 3; w += 1) {
+        arena.writeSlabReady(descriptor.id, payload);
+        await runSequential();
+        arena.writeSlabReady(descriptor.id, payload);
+        await runBatched();
+      }
+
+      const seqMs: number[] = [];
+      const batchMs: number[] = [];
+      for (let i = 0; i < 100; i += 1) {
+        if (i % 2 === 0) {
+          arena.writeSlabReady(descriptor.id, payload);
+          const s = await runSequential();
+          arena.writeSlabReady(descriptor.id, payload);
+          const b = await runBatched();
+          expect(firstMismatch(s.out), "sequential chain output").toBe(-1);
+          expect(firstMismatch(b.out), "batched chain output").toBe(-1);
+          seqMs.push(s.elapsed);
+          batchMs.push(b.elapsed);
+        } else {
+          arena.writeSlabReady(descriptor.id, payload);
+          const b = await runBatched();
+          arena.writeSlabReady(descriptor.id, payload);
+          const s = await runSequential();
+          expect(firstMismatch(s.out), "sequential chain output").toBe(-1);
+          expect(firstMismatch(b.out), "batched chain output").toBe(-1);
+          seqMs.push(s.elapsed);
+          batchMs.push(b.elapsed);
+        }
+      }
+
+      await commands.writeFile(
+        "results/gpu/compute-batch.json",
+        `${JSON.stringify({
+          measuredAt: new Date().toISOString(),
+          payloadBytes: payload.byteLength,
+          sequentialMs: summary(seqMs),
+          batchedMs: summary(batchMs),
+        }, null, 2)}\n`,
+      );
+      expect(seqMs.length).toBe(100);
+      expect(batchMs.length).toBe(100);
+    } finally {
+      host.dispose();
+    }
   });
 });

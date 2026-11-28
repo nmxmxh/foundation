@@ -893,7 +893,7 @@ move semantics across the launch boundary (`E0382`).
 3. cuda-oxide requires a pinned nightly toolchain. Track only. Revisit when
    it ships on stable Rust.
 4. A CUDA Rust kernel is a candidate `RuntimeUnit` under `rust/crates/`. It
-   would integrate through the `kernellane` descriptor model and the
+   would integrate through `runtimehost` and the
    `RuntimeUnitDescriptor` registry. The capability planner would select PTX
    alongside WASM, FFI, and SHM based on workload shape, hardware presence,
    and fallback requirements.

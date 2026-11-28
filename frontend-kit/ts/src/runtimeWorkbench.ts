@@ -185,6 +185,17 @@ export type LiveProjectionBindingOptions<TRecord extends Record<string, unknown>
   limit?: number;
   autoConnect?: boolean;
   ingest?: LiveProjectionIngestOptions;
+  /** Snapshot retry for transient refusals (429, 408, 5xx, network). `false` disables it. */
+  retry?: LiveProjectionRetryOptions | false;
+};
+
+export type LiveProjectionRetryOptions = {
+  /** Attempts after the first failure. Default 6. */
+  maxAttempts?: number;
+  /** First backoff; doubles per attempt. Default 1000 ms. */
+  baseDelayMs?: number;
+  /** Backoff ceiling, also applied to a server Retry-After. Default 30000 ms. */
+  maxDelayMs?: number;
 };
 
 export type LiveProjectionIngestOptions = {
@@ -639,6 +650,23 @@ const nowIso = (): string => new Date().toISOString();
 
 const messageFromError = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
+
+/**
+ * Whether a failed snapshot load is worth retrying. A rate-limit or server
+ * refusal is transient; an auth refusal is not, and an abort is the caller's
+ * own doing. Errors are read structurally (`status`, `retryAfterMs`) so any
+ * adapter can opt in; one without a status is treated as a network failure.
+ */
+const transientLoadError = (error: unknown): { retryAfterMs?: number } | undefined => {
+  if (error instanceof Error && error.name === "AbortError") return undefined;
+  const fields = asRecord(error);
+  const status = typeof fields?.status === "number" ? fields.status : undefined;
+  if (status !== undefined && !(status === 408 || status === 425 || status === 429 || status >= 500)) {
+    return undefined;
+  }
+  const retryAfterMs = typeof fields?.retryAfterMs === "number" ? fields.retryAfterMs : undefined;
+  return { retryAfterMs };
+};
 
 const asRecord = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
@@ -1204,7 +1232,24 @@ export const createLiveProjectionBinding = <TRecord extends Record<string, unkno
     setStatus({ queuedMutations: 0 });
   };
 
+  // A single refused snapshot used to leave its store empty for the whole
+  // session: a burst of scope loads tripped an edge rate limit and the operator
+  // console rendered "no kitchens" until a lucky reload. Transient refusals
+  // now reconnect with bounded backoff.
+  const retryOptions = options.retry === false ? undefined : options.retry ?? {};
+  const retryMaxAttempts = Math.max(0, retryOptions?.maxAttempts ?? 6);
+  const retryBaseDelayMs = Math.max(0, retryOptions?.baseDelayMs ?? 1000);
+  const retryMaxDelayMs = Math.max(retryBaseDelayMs, retryOptions?.maxDelayMs ?? 30000);
+  let retryAttempt = 0;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearRetry = () => {
+    if (retryTimer !== undefined) clearTimeout(retryTimer);
+    retryTimer = undefined;
+  };
+
   const disconnect = () => {
+    clearRetry();
+    retryAttempt = 0;
     connectionEpoch += 1;
     abortController?.abort();
     abortController = undefined;
@@ -1228,6 +1273,7 @@ export const createLiveProjectionBinding = <TRecord extends Record<string, unkno
       return;
     }
 
+    clearRetry();
     connectionEpoch += 1;
     const activeEpoch = connectionEpoch;
     unsubscribeProjection?.();
@@ -1262,6 +1308,7 @@ export const createLiveProjectionBinding = <TRecord extends Record<string, unkno
         });
       }
       if (activeEpoch !== connectionEpoch) return;
+      retryAttempt = 0;
       setStatus({
         connectedAt: nowIso(),
         loading: false,
@@ -1276,6 +1323,18 @@ export const createLiveProjectionBinding = <TRecord extends Record<string, unkno
         loading: false,
         status: "error",
       });
+      const transient = retryOptions ? transientLoadError(error) : undefined;
+      if (transient && retryAttempt < retryMaxAttempts) {
+        retryAttempt += 1;
+        const backoff = retryBaseDelayMs * 2 ** (retryAttempt - 1);
+        // Jitter spreads a burst of scopes that failed together.
+        const jittered = backoff + Math.random() * retryBaseDelayMs;
+        const delay = Math.min(retryMaxDelayMs, transient.retryAfterMs ?? jittered);
+        retryTimer = setTimeout(() => {
+          retryTimer = undefined;
+          if (activeEpoch === connectionEpoch) void connect();
+        }, delay);
+      }
     }
   };
 

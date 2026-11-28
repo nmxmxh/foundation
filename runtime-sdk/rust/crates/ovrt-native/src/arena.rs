@@ -112,10 +112,22 @@ impl<'a> ColumnarBatchView<'a> {
 
     /// Finds a column by its field ID without heap allocation.
     pub fn find_field(&self, field_id: u32) -> Result<Option<ColumnarField>, String> {
+        let base = COLUMNAR_BATCH_HEADER_BYTES as usize;
+        let stride = COLUMNAR_FIELD_DESCRIPTOR_BYTES as usize;
+        let field_id_offset = (COLUMNAR_FIELD_IDX_FIELD_ID * 4) as usize;
         for col in 0..self.column_count {
-            let f = self.field_at(col)?;
-            if f.field_id == field_id {
-                return Ok(Some(f));
+            let at = base + col as usize * stride + field_id_offset;
+            if at + 4 > self.slab.len() {
+                return Err(format!("column descriptor {col} exceeds batch slab"));
+            }
+            let current_id = u32::from_le_bytes([
+                self.slab[at],
+                self.slab[at + 1],
+                self.slab[at + 2],
+                self.slab[at + 3],
+            ]);
+            if current_id == field_id {
+                return self.field_at(col).map(Some);
             }
         }
         Ok(None)
@@ -153,8 +165,28 @@ impl Arena {
     pub fn output_for(&self, input_id: u32, output_id: u32) -> Result<ArenaOutput<'_>, String> {
         let input = self.descriptor(input_id)?;
         let output = self.descriptor(output_id)?;
-        self.slab(input_id)?;
-        self.slab(output_id)?;
+        for (id, desc) in [(input_id, &input), (output_id, &output)] {
+            if desc.state != ARENA_DESCRIPTOR_STATE_READY {
+                return Err(format!(
+                    "arena descriptor {id} is in state {}, not READY; the producer has not published it",
+                    desc.state
+                ));
+            }
+            if desc.offset < ARENA_OFFSET_PAGES {
+                return Err(format!(
+                    "arena descriptor {id} points at {} inside the control region",
+                    desc.offset
+                ));
+            }
+            let end = u64::from(desc.offset) + u64::from(desc.length);
+            if self.capacity > 0 && end > u64::from(self.capacity) {
+                return Err(format!(
+                    "arena descriptor {id} addresses [{}, {end}) past the {} byte arena",
+                    desc.offset, self.capacity
+                ));
+            }
+            let _ = self.bytes_at(u64::from(desc.offset), desc.length as usize)?;
+        }
         let input_end = u64::from(input.offset) + u64::from(input.length);
         let output_end = u64::from(output.offset) + u64::from(output.length);
         if u64::from(input.offset) < output_end && u64::from(output.offset) < input_end {
@@ -431,8 +463,72 @@ impl Arena {
         if dest.len() < count {
             return Err(format!("destination slice too small: {} < {}", dest.len(), count));
         }
-        for (i, chunk) in slab[..want].chunks_exact(4).enumerate() {
-            dest[i] = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for (slot, chunk) in dest[..count].iter_mut().zip(slab[..want].chunks_exact(4)) {
+            *slot = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        }
+        Ok(count)
+    }
+
+    /// Reads a uint32 column into a caller-supplied slice without allocating.
+    pub fn u32_column_into(
+        &self,
+        field: &ColumnarField,
+        dest: &mut [u32],
+    ) -> Result<usize, String> {
+        if field.logical_type != COLUMNAR_LOGICAL_TYPE_UINT || field.byte_width != 4 {
+            return Err(format!(
+                "column {} is logical type {} width {}, not uint32",
+                field.field_id, field.logical_type, field.byte_width
+            ));
+        }
+        let slab = self.slab(field.values_descriptor_id)?;
+        let count = field.length as usize;
+        let want = count * 4;
+        if slab.len() < want {
+            return Err(format!(
+                "uint32 column {} slab is {} bytes, want {want}",
+                field.field_id,
+                slab.len()
+            ));
+        }
+        if dest.len() < count {
+            return Err(format!("destination slice too small: {} < {}", dest.len(), count));
+        }
+        for (slot, chunk) in dest[..count].iter_mut().zip(slab[..want].chunks_exact(4)) {
+            *slot = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        }
+        Ok(count)
+    }
+
+    /// Reads a float64 column into a caller-supplied slice without allocating.
+    pub fn f64_column_into(
+        &self,
+        field: &ColumnarField,
+        dest: &mut [f64],
+    ) -> Result<usize, String> {
+        if field.logical_type != COLUMNAR_LOGICAL_TYPE_FLOAT || field.byte_width != 8 {
+            return Err(format!(
+                "column {} is logical type {} width {}, not float64",
+                field.field_id, field.logical_type, field.byte_width
+            ));
+        }
+        let slab = self.slab(field.values_descriptor_id)?;
+        let count = field.length as usize;
+        let want = count * 8;
+        if slab.len() < want {
+            return Err(format!(
+                "float64 column {} slab is {} bytes, want {want}",
+                field.field_id,
+                slab.len()
+            ));
+        }
+        if dest.len() < count {
+            return Err(format!("destination slice too small: {} < {}", dest.len(), count));
+        }
+        for (slot, chunk) in dest[..count].iter_mut().zip(slab[..want].chunks_exact(8)) {
+            *slot = f64::from_le_bytes([
+                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+            ]);
         }
         Ok(count)
     }

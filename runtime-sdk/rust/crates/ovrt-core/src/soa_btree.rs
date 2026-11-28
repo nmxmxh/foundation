@@ -86,6 +86,7 @@ impl<const N: usize> SnapshotCodec for [u8; N] {
 
 /// InlineKey extracts an 8-byte big-endian prefix for fast comparisons.
 pub trait InlineKey: Ord + Clone + Debug {
+    const PREFIX_IS_EXACT: bool = false;
     fn inline_prefix(&self) -> u64;
 }
 
@@ -112,6 +113,8 @@ impl InlineKey for &str {
 }
 
 impl InlineKey for u64 {
+    const PREFIX_IS_EXACT: bool = true;
+
     #[inline]
     fn inline_prefix(&self) -> u64 {
         *self
@@ -119,6 +122,8 @@ impl InlineKey for u64 {
 }
 
 impl InlineKey for i64 {
+    const PREFIX_IS_EXACT: bool = true;
+
     #[inline]
     fn inline_prefix(&self) -> u64 {
         // Toggle sign bit for correct two's complement ordering in unsigned space
@@ -154,6 +159,13 @@ impl<K: InlineKey, V> LeafNode<K, V> {
     #[inline]
     pub fn search(&self, key: &K, prefix: u64) -> Result<usize, usize> {
         let len = self.keys.len();
+        if K::PREFIX_IS_EXACT {
+            let mut idx = 0;
+            for &p in &self.prefixes[..len] {
+                idx += usize::from(p < prefix);
+            }
+            return if idx < len && self.prefixes[idx] == prefix { Ok(idx) } else { Err(idx) };
+        }
         let mut idx = 0;
         while idx < len {
             let p = self.prefixes[idx];
@@ -255,6 +267,13 @@ impl<K: InlineKey, V> InternalNode<K, V> {
     #[inline]
     pub fn search_child(&self, key: &K, prefix: u64) -> usize {
         let count = self.keys.len();
+        if K::PREFIX_IS_EXACT {
+            let mut idx = 0;
+            for &p in &self.prefixes[..count] {
+                idx += usize::from(p <= prefix);
+            }
+            return idx;
+        }
         let mut idx = 0;
         while idx < count {
             let p = self.prefixes[idx];
@@ -313,27 +332,33 @@ pub enum Node<K, V> {
 
 impl<K: InlineKey, V> Node<K, V> {
     pub fn get(&self, key: &K, prefix: u64) -> Option<&V> {
-        match self {
-            Node::Leaf(leaf) => match leaf.search(key, prefix) {
-                Ok(idx) => Some(&leaf.values[idx]),
-                Err(_) => None,
-            },
-            Node::Internal(internal) => {
-                let child_idx = internal.search_child(key, prefix);
-                internal.children[child_idx].get(key, prefix)
+        let mut curr = self;
+        loop {
+            match curr {
+                Node::Leaf(leaf) => match leaf.search(key, prefix) {
+                    Ok(idx) => return Some(&leaf.values[idx]),
+                    Err(_) => return None,
+                },
+                Node::Internal(internal) => {
+                    let child_idx = internal.search_child(key, prefix);
+                    curr = &internal.children[child_idx];
+                }
             }
         }
     }
 
     pub fn get_mut(&mut self, key: &K, prefix: u64) -> Option<&mut V> {
-        match self {
-            Node::Leaf(leaf) => match leaf.search(key, prefix) {
-                Ok(idx) => Some(&mut leaf.values[idx]),
-                Err(_) => None,
-            },
-            Node::Internal(internal) => {
-                let child_idx = internal.search_child(key, prefix);
-                internal.children[child_idx].get_mut(key, prefix)
+        let mut curr = self;
+        loop {
+            match curr {
+                Node::Leaf(leaf) => match leaf.search(key, prefix) {
+                    Ok(idx) => return Some(&mut leaf.values[idx]),
+                    Err(_) => return None,
+                },
+                Node::Internal(internal) => {
+                    let child_idx = internal.search_child(key, prefix);
+                    curr = &mut internal.children[child_idx];
+                }
             }
         }
     }
@@ -465,8 +490,16 @@ impl<K, V> ArenaLeafNode<K, V> {
     where
         K: InlineKey,
     {
+        let len = self.len;
+        if K::PREFIX_IS_EXACT {
+            let mut idx = 0;
+            for &p in &self.prefixes[..len] {
+                idx += usize::from(p < prefix);
+            }
+            return if idx < len && self.prefixes[idx] == prefix { Ok(idx) } else { Err(idx) };
+        }
         let mut idx = 0;
-        while idx < self.len {
+        while idx < len {
             let p = self.prefixes[idx];
             if p > prefix {
                 return Err(idx);
@@ -482,7 +515,7 @@ impl<K, V> ArenaLeafNode<K, V> {
             }
             idx += 1;
         }
-        Err(self.len)
+        Err(len)
     }
 }
 
@@ -516,8 +549,16 @@ impl<K> ArenaInternalNode<K> {
     where
         K: InlineKey,
     {
+        let len = self.len;
+        if K::PREFIX_IS_EXACT {
+            let mut idx = 0;
+            for &p in &self.prefixes[..len] {
+                idx += usize::from(p <= prefix);
+            }
+            return idx;
+        }
         let mut idx = 0;
-        while idx < self.len {
+        while idx < len {
             let p = self.prefixes[idx];
             if prefix < p {
                 return idx;
@@ -535,18 +576,35 @@ impl<K> ArenaInternalNode<K> {
     }
 }
 
-#[derive(Clone, Debug)]
-pub enum ArenaNode<K, V> {
-    Leaf(ArenaLeafNode<K, V>),
-    Internal(ArenaInternalNode<K>),
+const INTERNAL_NODE_FLAG: u32 = 1 << 31;
+
+#[inline]
+const fn encode_leaf_id(index: usize) -> u32 {
+    index as u32
 }
 
-/// ArenaSoABTreeMap allocates tree nodes from a contiguous arena.
-/// Indexing uses 32-bit integer handles instead of heap pointers.
+#[inline]
+const fn encode_internal_id(index: usize) -> u32 {
+    (index as u32) | INTERNAL_NODE_FLAG
+}
+
+#[inline]
+const fn is_internal_id(id: u32) -> bool {
+    (id & INTERNAL_NODE_FLAG) != 0
+}
+
+#[inline]
+const fn decode_node_index(id: u32) -> usize {
+    (id & !INTERNAL_NODE_FLAG) as usize
+}
+
+/// ArenaSoABTreeMap allocates tree nodes from contiguous typed arenas.
+/// Indexing uses 32-bit tagged integer handles instead of heap pointers.
 /// Resetting the tree completes in O(1) time without deallocations.
 #[derive(Clone, Debug)]
 pub struct ArenaSoABTreeMap<K, V> {
-    nodes: Vec<ArenaNode<K, V>>,
+    leaves: Vec<ArenaLeafNode<K, V>>,
+    internals: Vec<ArenaInternalNode<K>>,
     root: u32,
     len: usize,
 }
@@ -563,9 +621,9 @@ impl<K: InlineKey, V> ArenaSoABTreeMap<K, V> {
     }
 
     pub fn with_capacity(node_capacity: usize) -> Self {
-        let mut nodes = Vec::with_capacity(node_capacity.max(1));
-        nodes.push(ArenaNode::Leaf(ArenaLeafNode::new()));
-        Self { nodes, root: 0, len: 0 }
+        let mut leaves = Vec::with_capacity(node_capacity.max(1));
+        leaves.push(ArenaLeafNode::new());
+        Self { leaves, internals: Vec::new(), root: encode_leaf_id(0), len: 0 }
     }
 
     #[inline]
@@ -580,14 +638,15 @@ impl<K: InlineKey, V> ArenaSoABTreeMap<K, V> {
 
     #[inline]
     pub fn node_count(&self) -> usize {
-        self.nodes.len()
+        self.leaves.len() + self.internals.len()
     }
 
     /// Clears the tree in O(1) time while keeping allocated node memory.
     pub fn clear(&mut self) {
-        self.nodes.clear();
-        self.nodes.push(ArenaNode::Leaf(ArenaLeafNode::new()));
-        self.root = 0;
+        self.leaves.clear();
+        self.internals.clear();
+        self.leaves.push(ArenaLeafNode::new());
+        self.root = encode_leaf_id(0);
         self.len = 0;
     }
 
@@ -595,17 +654,15 @@ impl<K: InlineKey, V> ArenaSoABTreeMap<K, V> {
     pub fn get(&self, key: &K) -> Option<&V> {
         let prefix = key.inline_prefix();
         let mut curr = self.root;
-        loop {
-            match &self.nodes[curr as usize] {
-                ArenaNode::Leaf(leaf) => match leaf.search(key, prefix) {
-                    Ok(idx) => return leaf.values[idx].as_ref(),
-                    Err(_) => return None,
-                },
-                ArenaNode::Internal(internal) => {
-                    let child_idx = internal.search_child(key, prefix);
-                    curr = internal.children[child_idx];
-                }
-            }
+        while is_internal_id(curr) {
+            let internal = &self.internals[decode_node_index(curr)];
+            let child_idx = internal.search_child(key, prefix);
+            curr = internal.children[child_idx];
+        }
+        let leaf = &self.leaves[decode_node_index(curr)];
+        match leaf.search(key, prefix) {
+            Ok(idx) => leaf.values[idx].as_ref(),
+            Err(_) => None,
         }
     }
 
@@ -628,8 +685,8 @@ impl<K: InlineKey, V> ArenaSoABTreeMap<K, V> {
             new_root.children[0] = self.root;
             new_root.children[1] = right_child;
             new_root.len = 1;
-            let root_id = self.nodes.len() as u32;
-            self.nodes.push(ArenaNode::Internal(new_root));
+            let root_id = encode_internal_id(self.internals.len());
+            self.internals.push(new_root);
             self.root = root_id;
         }
 
@@ -643,146 +700,148 @@ impl<K: InlineKey, V> ArenaSoABTreeMap<K, V> {
         value: V,
         prefix: u64,
     ) -> (Option<V>, Option<(u64, K, u32)>) {
-        match &mut self.nodes[node_id as usize] {
-            ArenaNode::Leaf(leaf) => match leaf.search(&key, prefix) {
-                Ok(idx) => (leaf.values[idx].replace(value), None),
+        if !is_internal_id(node_id) {
+            let leaf_idx = decode_node_index(node_id);
+            let leaf = &mut self.leaves[leaf_idx];
+            match leaf.search(&key, prefix) {
+                Ok(idx) => return (leaf.values[idx].replace(value), None),
                 Err(idx) => {
                     if leaf.len < SOA_NODE_CAPACITY {
-                        for i in (idx..leaf.len).rev() {
-                            leaf.prefixes[i + 1] = leaf.prefixes[i];
-                            leaf.keys[i + 1] = leaf.keys[i].take();
-                            leaf.values[i + 1] = leaf.values[i].take();
+                        let len = leaf.len;
+                        if idx < len {
+                            leaf.prefixes.copy_within(idx..len, idx + 1);
+                            leaf.keys[idx..=len].rotate_right(1);
+                            leaf.values[idx..=len].rotate_right(1);
                         }
                         leaf.prefixes[idx] = prefix;
                         leaf.keys[idx] = Some(key);
                         leaf.values[idx] = Some(value);
-                        leaf.len += 1;
-                        (None, None)
-                    } else {
-                        let mid = SOA_NODE_CAPACITY / 2;
-                        let mut right = ArenaLeafNode::new();
-                        let mut r_len = 0;
-                        for i in mid..SOA_NODE_CAPACITY {
-                            right.prefixes[r_len] = leaf.prefixes[i];
-                            right.keys[r_len] = leaf.keys[i].take();
-                            right.values[r_len] = leaf.values[i].take();
-                            r_len += 1;
-                        }
-                        right.len = r_len;
-                        leaf.len = mid;
-
-                        if idx < mid {
-                            for i in (idx..leaf.len).rev() {
-                                leaf.prefixes[i + 1] = leaf.prefixes[i];
-                                leaf.keys[i + 1] = leaf.keys[i].take();
-                                leaf.values[i + 1] = leaf.values[i].take();
-                            }
-                            leaf.prefixes[idx] = prefix;
-                            leaf.keys[idx] = Some(key);
-                            leaf.values[idx] = Some(value);
-                            leaf.len += 1;
-                        } else {
-                            let r_idx = idx - mid;
-                            for i in (r_idx..right.len).rev() {
-                                right.prefixes[i + 1] = right.prefixes[i];
-                                right.keys[i + 1] = right.keys[i].take();
-                                right.values[i + 1] = right.values[i].take();
-                            }
-                            right.prefixes[r_idx] = prefix;
-                            right.keys[r_idx] = Some(key);
-                            right.values[r_idx] = Some(value);
-                            right.len += 1;
-                        }
-
-                        let split_prefix = right.prefixes[0];
-                        // A split right leaf always holds at least one key. A silent return here
-                        // would drop the moved half of the leaf, so fail loudly instead.
-                        let Some(split_key) = right.keys[0].clone() else {
-                            unreachable!("soa_btree: split right leaf has no first key");
-                        };
-                        let right_id = self.nodes.len() as u32;
-                        self.nodes.push(ArenaNode::Leaf(right));
-                        (None, Some((split_prefix, split_key, right_id)))
+                        leaf.len = len + 1;
+                        return (None, None);
                     }
-                }
-            },
-            ArenaNode::Internal(internal) => {
-                let child_idx = internal.search_child(&key, prefix);
-                let child_id = internal.children[child_idx];
-                let (replaced, split) = self.insert_into_node(child_id, key, value, prefix);
+                    let mid = SOA_NODE_CAPACITY / 2;
+                    let mut right = ArenaLeafNode::new();
+                    let r_len = SOA_NODE_CAPACITY - mid;
+                    right.prefixes[..r_len].copy_from_slice(&leaf.prefixes[mid..SOA_NODE_CAPACITY]);
+                    for (r_i, i) in (mid..SOA_NODE_CAPACITY).enumerate() {
+                        right.keys[r_i] = leaf.keys[i].take();
+                        right.values[r_i] = leaf.values[i].take();
+                    }
+                    right.len = r_len;
+                    leaf.len = mid;
 
-                if let Some((split_prefix, split_key, right_child)) = split {
-                    let internal = match &mut self.nodes[node_id as usize] {
-                        ArenaNode::Internal(node) => node,
-                        _ => unreachable!(),
+                    if idx < mid {
+                        leaf.prefixes.copy_within(idx..mid, idx + 1);
+                        leaf.keys[idx..=mid].rotate_right(1);
+                        leaf.values[idx..=mid].rotate_right(1);
+                        leaf.prefixes[idx] = prefix;
+                        leaf.keys[idx] = Some(key);
+                        leaf.values[idx] = Some(value);
+                        leaf.len = mid + 1;
+                    } else {
+                        let r_idx = idx - mid;
+                        if r_idx < r_len {
+                            right.prefixes.copy_within(r_idx..r_len, r_idx + 1);
+                            right.keys[r_idx..=r_len].rotate_right(1);
+                            right.values[r_idx..=r_len].rotate_right(1);
+                        }
+                        right.prefixes[r_idx] = prefix;
+                        right.keys[r_idx] = Some(key);
+                        right.values[r_idx] = Some(value);
+                        right.len = r_len + 1;
+                    }
+
+                    let split_prefix = right.prefixes[0];
+                    // A split right leaf always holds at least one key. A silent return here
+                    // would drop the moved half of the leaf, so fail loudly instead.
+                    let Some(split_key) = right.keys[0].clone() else {
+                        unreachable!("soa_btree: split right leaf has no first key");
                     };
-
-                    if internal.len < SOA_NODE_CAPACITY {
-                        for i in (child_idx..internal.len).rev() {
-                            internal.prefixes[i + 1] = internal.prefixes[i];
-                            internal.keys[i + 1] = internal.keys[i].take();
-                            internal.children[i + 2] = internal.children[i + 1];
-                        }
-                        internal.prefixes[child_idx] = split_prefix;
-                        internal.keys[child_idx] = Some(split_key);
-                        internal.children[child_idx + 1] = right_child;
-                        internal.len += 1;
-                        (replaced, None)
-                    } else {
-                        let mut all_prefixes = [0u64; SOA_NODE_CAPACITY + 1];
-                        let mut all_keys: [Option<K>; SOA_NODE_CAPACITY + 1] = Default::default();
-                        let mut all_children = [NULL_NODE; SOA_NODE_CAPACITY + 2];
-
-                        for i in 0..child_idx {
-                            all_prefixes[i] = internal.prefixes[i];
-                            all_keys[i] = internal.keys[i].take();
-                            all_children[i] = internal.children[i];
-                        }
-                        all_children[child_idx] = internal.children[child_idx];
-
-                        all_prefixes[child_idx] = split_prefix;
-                        all_keys[child_idx] = Some(split_key);
-                        all_children[child_idx + 1] = right_child;
-
-                        for i in child_idx..SOA_NODE_CAPACITY {
-                            all_prefixes[i + 1] = internal.prefixes[i];
-                            all_keys[i + 1] = internal.keys[i].take();
-                            all_children[i + 2] = internal.children[i + 1];
-                        }
-
-                        let mid = SOA_NODE_CAPACITY / 2;
-                        let promoted_prefix = all_prefixes[mid];
-                        let Some(promoted_key) = all_keys[mid].take() else {
-                            unreachable!("soa_btree: full internal node has no middle key");
-                        };
-
-                        for i in 0..mid {
-                            internal.prefixes[i] = all_prefixes[i];
-                            internal.keys[i] = all_keys[i].take();
-                            internal.children[i] = all_children[i];
-                        }
-                        internal.children[mid] = all_children[mid];
-                        internal.len = mid;
-
-                        let mut right = ArenaInternalNode::new();
-                        let mut r_idx = 0;
-                        for i in (mid + 1)..=SOA_NODE_CAPACITY {
-                            right.prefixes[r_idx] = all_prefixes[i];
-                            right.keys[r_idx] = all_keys[i].take();
-                            right.children[r_idx] = all_children[i];
-                            r_idx += 1;
-                        }
-                        right.children[r_idx] = all_children[SOA_NODE_CAPACITY + 1];
-                        right.len = r_idx;
-
-                        let right_id = self.nodes.len() as u32;
-                        self.nodes.push(ArenaNode::Internal(right));
-                        (replaced, Some((promoted_prefix, promoted_key, right_id)))
-                    }
-                } else {
-                    (replaced, None)
+                    let right_id = encode_leaf_id(self.leaves.len());
+                    self.leaves.push(right);
+                    return (None, Some((split_prefix, split_key, right_id)));
                 }
             }
+        }
+
+        let internal_idx = decode_node_index(node_id);
+        let (child_idx, child_id) = {
+            let internal = &self.internals[internal_idx];
+            let child_idx = internal.search_child(&key, prefix);
+            (child_idx, internal.children[child_idx])
+        };
+        let (replaced, split) = self.insert_into_node(child_id, key, value, prefix);
+
+        if let Some((split_prefix, split_key, right_child)) = split {
+            let internal = &mut self.internals[internal_idx];
+            if internal.len < SOA_NODE_CAPACITY {
+                let len = internal.len;
+                if child_idx < len {
+                    internal.prefixes.copy_within(child_idx..len, child_idx + 1);
+                    internal.keys[child_idx..=len].rotate_right(1);
+                    internal.children.copy_within((child_idx + 1)..=len, child_idx + 2);
+                }
+                internal.prefixes[child_idx] = split_prefix;
+                internal.keys[child_idx] = Some(split_key);
+                internal.children[child_idx + 1] = right_child;
+                internal.len = len + 1;
+                (replaced, None)
+            } else {
+                let mut all_prefixes = [0u64; SOA_NODE_CAPACITY + 1];
+                let mut all_keys: [Option<K>; SOA_NODE_CAPACITY + 1] = Default::default();
+                let mut all_children = [NULL_NODE; SOA_NODE_CAPACITY + 2];
+
+                all_prefixes[..child_idx].copy_from_slice(&internal.prefixes[..child_idx]);
+                for (dst, src) in all_keys.iter_mut().zip(internal.keys.iter_mut()).take(child_idx)
+                {
+                    *dst = src.take();
+                }
+                all_children[..=child_idx].copy_from_slice(&internal.children[..=child_idx]);
+
+                all_prefixes[child_idx] = split_prefix;
+                all_keys[child_idx] = Some(split_key);
+                all_children[child_idx + 1] = right_child;
+
+                let tail = SOA_NODE_CAPACITY - child_idx;
+                all_prefixes[child_idx + 1..=SOA_NODE_CAPACITY]
+                    .copy_from_slice(&internal.prefixes[child_idx..SOA_NODE_CAPACITY]);
+                for (dst, src) in
+                    all_keys[1..].iter_mut().zip(internal.keys.iter_mut()).skip(child_idx)
+                {
+                    *dst = src.take();
+                }
+                all_children[child_idx + 2..child_idx + 2 + tail]
+                    .copy_from_slice(&internal.children[child_idx + 1..=SOA_NODE_CAPACITY]);
+
+                let mid = SOA_NODE_CAPACITY / 2;
+                let promoted_prefix = all_prefixes[mid];
+                let Some(promoted_key) = all_keys[mid].take() else {
+                    unreachable!("soa_btree: full internal node has no middle key");
+                };
+
+                internal.prefixes[..mid].copy_from_slice(&all_prefixes[..mid]);
+                for (dst, src) in internal.keys.iter_mut().zip(all_keys.iter_mut()).take(mid) {
+                    *dst = src.take();
+                }
+                internal.children[..=mid].copy_from_slice(&all_children[..=mid]);
+                internal.len = mid;
+
+                let mut right = ArenaInternalNode::new();
+                let r_idx = SOA_NODE_CAPACITY - mid;
+                right.prefixes[..r_idx].copy_from_slice(&all_prefixes[mid + 1..=SOA_NODE_CAPACITY]);
+                for (dst, i) in ((mid + 1)..=SOA_NODE_CAPACITY).enumerate() {
+                    right.keys[dst] = all_keys[i].take();
+                }
+                right.children[..=r_idx]
+                    .copy_from_slice(&all_children[mid + 1..=SOA_NODE_CAPACITY + 1]);
+                right.len = r_idx;
+
+                let right_id = encode_internal_id(self.internals.len());
+                self.internals.push(right);
+                (replaced, Some((promoted_prefix, promoted_key, right_id)))
+            }
+        } else {
+            (replaced, None)
         }
     }
 }
@@ -795,31 +854,42 @@ const MAX_SNAPSHOT_PREALLOC_NODES: usize = 1 << 16;
 /// the leaves must hold exactly `item_count` entries. A corrupt snapshot
 /// otherwise panics on an index or loops forever in traversal.
 fn validate_snapshot_topology<K, V>(
-    nodes: &[ArenaNode<K, V>],
+    leaves: &[ArenaLeafNode<K, V>],
+    internals: &[ArenaInternalNode<K>],
     root: u32,
     item_count: usize,
 ) -> Result<(), String> {
-    let node_count = nodes.len();
-    if root as usize >= node_count {
-        return Err(format!("snapshot root {root} out of range ({node_count} nodes)"));
-    }
-    let mut visited = vec![false; node_count];
+    let total_nodes = leaves.len() + internals.len();
+    let check_id = |id: u32, label: &str| -> Result<usize, String> {
+        let idx = decode_node_index(id);
+        if is_internal_id(id) {
+            if idx >= internals.len() {
+                return Err(format!("snapshot {label} {id} out of range ({total_nodes} nodes)"));
+            }
+            Ok(leaves.len() + idx)
+        } else {
+            if idx >= leaves.len() {
+                return Err(format!("snapshot {label} {id} out of range ({total_nodes} nodes)"));
+            }
+            Ok(idx)
+        }
+    };
+
+    let _ = check_id(root, "root")?;
+    let mut visited = vec![false; total_nodes];
     let mut stack = vec![root];
     let mut leaf_items = 0usize;
     while let Some(id) = stack.pop() {
-        let idx = id as usize;
-        if idx >= node_count {
-            return Err(format!("snapshot child {id} out of range ({node_count} nodes)"));
-        }
-        if visited[idx] {
+        let flat_idx = check_id(id, "child")?;
+        if visited[flat_idx] {
             return Err(format!("snapshot node {id} is reachable twice (cycle or shared child)"));
         }
-        visited[idx] = true;
-        match &nodes[idx] {
-            ArenaNode::Leaf(leaf) => leaf_items += leaf.len,
-            ArenaNode::Internal(internal) => {
-                stack.extend_from_slice(&internal.children[..=internal.len]);
-            }
+        visited[flat_idx] = true;
+        if is_internal_id(id) {
+            let internal = &internals[decode_node_index(id)];
+            stack.extend_from_slice(&internal.children[..=internal.len]);
+        } else {
+            leaf_items += leaves[decode_node_index(id)].len;
         }
     }
     if leaf_items != item_count {
@@ -831,53 +901,62 @@ fn validate_snapshot_topology<K, V>(
 impl<K: InlineKey + SnapshotCodec, V: SnapshotCodec> ArenaSoABTreeMap<K, V> {
     /// Saves the B-tree to a writer as a binary snapshot.
     pub fn save_snapshot<W: Write>(&self, writer: &mut W) -> io::Result<()> {
+        let leaf_count = self.leaves.len();
+        let total_nodes = leaf_count + self.internals.len();
+        let export_id = |id: u32| -> u32 {
+            let idx = decode_node_index(id);
+            if is_internal_id(id) {
+                (leaf_count + idx) as u32
+            } else {
+                idx as u32
+            }
+        };
+
         writer.write_all(&BTREE_SNAPSHOT_MAGIC.to_le_bytes())?;
         writer.write_all(&BTREE_SNAPSHOT_VERSION.to_le_bytes())?;
-        writer.write_all(&self.root.to_le_bytes())?;
+        writer.write_all(&export_id(self.root).to_le_bytes())?;
         writer.write_all(&(self.len as u64).to_le_bytes())?;
-        writer.write_all(&(self.nodes.len() as u32).to_le_bytes())?;
+        writer.write_all(&(total_nodes as u32).to_le_bytes())?;
         writer.write_all(&[0u8; 8])?;
 
-        for node in &self.nodes {
-            match node {
-                ArenaNode::Leaf(leaf) => {
-                    writer.write_all(&[0u8])?;
-                    writer.write_all(&[leaf.len as u8])?;
-                    for p in &leaf.prefixes {
-                        writer.write_all(&p.to_le_bytes())?;
-                    }
-                    // The header already recorded leaf.len. Skipping an entry would
-                    // desynchronise the reader, so a hole is an error, not a skip.
-                    for (k, v) in leaf.keys.iter().zip(leaf.values.iter()).take(leaf.len) {
-                        let (Some(k), Some(v)) = (k.as_ref(), v.as_ref()) else {
-                            return Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                "soa_btree snapshot: leaf entry missing inside len",
-                            ));
-                        };
-                        k.write_snapshot(writer)?;
-                        v.write_snapshot(writer)?;
-                    }
-                }
-                ArenaNode::Internal(internal) => {
-                    writer.write_all(&[1u8])?;
-                    writer.write_all(&[internal.len as u8])?;
-                    for p in &internal.prefixes {
-                        writer.write_all(&p.to_le_bytes())?;
-                    }
-                    for c in &internal.children {
-                        writer.write_all(&c.to_le_bytes())?;
-                    }
-                    for k in internal.keys.iter().take(internal.len) {
-                        let Some(k) = k.as_ref() else {
-                            return Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                "soa_btree snapshot: internal key missing inside len",
-                            ));
-                        };
-                        k.write_snapshot(writer)?;
-                    }
-                }
+        for leaf in &self.leaves {
+            writer.write_all(&[0u8])?;
+            writer.write_all(&[leaf.len as u8])?;
+            for p in &leaf.prefixes {
+                writer.write_all(&p.to_le_bytes())?;
+            }
+            // The header already recorded leaf.len. Skipping an entry would
+            // desynchronise the reader, so a hole is an error, not a skip.
+            for (k, v) in leaf.keys.iter().zip(leaf.values.iter()).take(leaf.len) {
+                let (Some(k), Some(v)) = (k.as_ref(), v.as_ref()) else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "soa_btree snapshot: leaf entry missing inside len",
+                    ));
+                };
+                k.write_snapshot(writer)?;
+                v.write_snapshot(writer)?;
+            }
+        }
+        for internal in &self.internals {
+            writer.write_all(&[1u8])?;
+            writer.write_all(&[internal.len as u8])?;
+            for p in &internal.prefixes {
+                writer.write_all(&p.to_le_bytes())?;
+            }
+            for (pos, &c) in internal.children.iter().enumerate() {
+                let exported =
+                    if pos <= internal.len && c != NULL_NODE { export_id(c) } else { NULL_NODE };
+                writer.write_all(&exported.to_le_bytes())?;
+            }
+            for k in internal.keys.iter().take(internal.len) {
+                let Some(k) = k.as_ref() else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "soa_btree snapshot: internal key missing inside len",
+                    ));
+                };
+                k.write_snapshot(writer)?;
             }
         }
         Ok(())
@@ -905,7 +984,7 @@ impl<K: InlineKey + SnapshotCodec, V: SnapshotCodec> ArenaSoABTreeMap<K, V> {
 
         let mut root_buf = [0u8; 4];
         reader.read_exact(&mut root_buf).map_err(|e| format!("read snapshot root: {e}"))?;
-        let root = u32::from_le_bytes(root_buf);
+        let raw_root = u32::from_le_bytes(root_buf);
 
         let mut len_buf = [0u8; 8];
         reader.read_exact(&mut len_buf).map_err(|e| format!("read snapshot length: {e}"))?;
@@ -924,7 +1003,10 @@ impl<K: InlineKey + SnapshotCodec, V: SnapshotCodec> ArenaSoABTreeMap<K, V> {
             return Err("snapshot has no nodes".to_string());
         }
         // node_count is untrusted input. Bound the up-front reservation; the Vec grows as nodes really arrive.
-        let mut nodes = Vec::with_capacity(node_count.min(MAX_SNAPSHOT_PREALLOC_NODES));
+        let prealloc = node_count.min(MAX_SNAPSHOT_PREALLOC_NODES);
+        let mut id_map = Vec::with_capacity(prealloc);
+        let mut leaves = Vec::with_capacity(prealloc);
+        let mut internals = Vec::new();
         for idx in 0..node_count {
             let mut kind_buf = [0u8; 1];
             reader.read_exact(&mut kind_buf).map_err(|e| format!("read node {idx} kind: {e}"))?;
@@ -942,12 +1024,15 @@ impl<K: InlineKey + SnapshotCodec, V: SnapshotCodec> ArenaSoABTreeMap<K, V> {
                     }
 
                     let mut prefixes = [0u64; SOA_NODE_CAPACITY];
-                    for p in &mut prefixes {
-                        let mut p_buf = [0u8; 8];
-                        reader
-                            .read_exact(&mut p_buf)
-                            .map_err(|e| format!("read leaf prefix: {e}"))?;
-                        *p = u64::from_le_bytes(p_buf);
+                    let mut p_bytes = [0u8; SOA_NODE_CAPACITY * 8];
+                    reader
+                        .read_exact(&mut p_bytes)
+                        .map_err(|e| format!("read leaf prefix: {e}"))?;
+                    for (p, chunk) in prefixes.iter_mut().zip(p_bytes.chunks_exact(8)) {
+                        *p = u64::from_le_bytes([
+                            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6],
+                            chunk[7],
+                        ]);
                     }
 
                     let mut keys: [Option<K>; SOA_NODE_CAPACITY] = Default::default();
@@ -963,12 +1048,8 @@ impl<K: InlineKey + SnapshotCodec, V: SnapshotCodec> ArenaSoABTreeMap<K, V> {
                         *val_slot = Some(val);
                     }
 
-                    nodes.push(ArenaNode::Leaf(ArenaLeafNode {
-                        prefixes,
-                        keys,
-                        values,
-                        len: leaf_len,
-                    }));
+                    id_map.push(encode_leaf_id(leaves.len()));
+                    leaves.push(ArenaLeafNode { prefixes, keys, values, len: leaf_len });
                 }
                 1 => {
                     let mut len_byte = [0u8; 1];
@@ -983,21 +1064,24 @@ impl<K: InlineKey + SnapshotCodec, V: SnapshotCodec> ArenaSoABTreeMap<K, V> {
                     }
 
                     let mut prefixes = [0u64; SOA_NODE_CAPACITY];
-                    for p in &mut prefixes {
-                        let mut p_buf = [0u8; 8];
-                        reader
-                            .read_exact(&mut p_buf)
-                            .map_err(|e| format!("read internal prefix: {e}"))?;
-                        *p = u64::from_le_bytes(p_buf);
+                    let mut p_bytes = [0u8; SOA_NODE_CAPACITY * 8];
+                    reader
+                        .read_exact(&mut p_bytes)
+                        .map_err(|e| format!("read internal prefix: {e}"))?;
+                    for (p, chunk) in prefixes.iter_mut().zip(p_bytes.chunks_exact(8)) {
+                        *p = u64::from_le_bytes([
+                            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6],
+                            chunk[7],
+                        ]);
                     }
 
                     let mut children = [NULL_NODE; SOA_NODE_CAPACITY + 1];
-                    for c in &mut children {
-                        let mut c_buf = [0u8; 4];
-                        reader
-                            .read_exact(&mut c_buf)
-                            .map_err(|e| format!("read internal child: {e}"))?;
-                        *c = u32::from_le_bytes(c_buf);
+                    let mut c_bytes = [0u8; (SOA_NODE_CAPACITY + 1) * 4];
+                    reader
+                        .read_exact(&mut c_bytes)
+                        .map_err(|e| format!("read internal child: {e}"))?;
+                    for (c, chunk) in children.iter_mut().zip(c_bytes.chunks_exact(4)) {
+                        *c = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
                     }
 
                     let mut keys: [Option<K>; SOA_NODE_CAPACITY] = Default::default();
@@ -1007,19 +1091,33 @@ impl<K: InlineKey + SnapshotCodec, V: SnapshotCodec> ArenaSoABTreeMap<K, V> {
                         *key_slot = Some(key);
                     }
 
-                    nodes.push(ArenaNode::Internal(ArenaInternalNode {
+                    id_map.push(encode_internal_id(internals.len()));
+                    internals.push(ArenaInternalNode {
                         prefixes,
                         keys,
                         children,
                         len: internal_len,
-                    }));
+                    });
                 }
                 other => return Err(format!("unknown node kind {other} at node index {idx}")),
             }
         }
 
-        validate_snapshot_topology(&nodes, root, item_count)?;
-        Ok(Self { nodes, root, len: item_count })
+        let root = *id_map
+            .get(raw_root as usize)
+            .ok_or_else(|| format!("snapshot root {raw_root} out of range ({node_count} nodes)"))?;
+        for internal in &mut internals {
+            for pos in 0..=internal.len {
+                let raw_child = internal.children[pos];
+                let mapped = *id_map.get(raw_child as usize).ok_or_else(|| {
+                    format!("snapshot child {raw_child} out of range ({node_count} nodes)")
+                })?;
+                internal.children[pos] = mapped;
+            }
+        }
+
+        validate_snapshot_topology(&leaves, &internals, root, item_count)?;
+        Ok(Self { leaves, internals, root, len: item_count })
     }
 
     /// Saves the snapshot to a file path.

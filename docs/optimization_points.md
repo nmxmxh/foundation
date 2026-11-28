@@ -335,6 +335,58 @@ This document tracks the deliberate performance and architecture carryovers fold
     Tuning (2026-11-01): frames use gzip level 6; hosts that end browser TCP set
     `tcp_slow_start_after_idle = 0` and BBR. See the frame tuning entry in
     `foundation_benchmarks.md`.
+105. GPU Host, Wasmtime, and Native Rust Performance Pass (2026-11-27):
+    - **GPU Host and Surface Pacing**: `RuntimeWebGpuHost` adds a 128-entry bind-group LRU
+      cache, a 4 MiB staging scratch cap, and `beginComputeBatch()` for multi-pass chains.
+      `GpuFramePacer` uses pre-allocated `timestampWrites` descriptors and `sampleStride`.
+      `renderSurfaceClient.ts` adds optional epoch-deduplicated `gpuMs / frameBudgetMs`
+      demotion with `0.75x` promotion hysteresis and ignores `"completion"` IPC timestamps.
+      `renderSurfaceWorker.ts` forwards `framesInFlight` and `warm()` state to `build()`.
+    - **Wasmtime and Browser Guest**: `ovrt-wasm-host` reuses the 4 KiB control buffer in
+      place (`~1,500 -> ~510 ns/op`, same release guest), borrows slice snapshots, and gates
+      watchdog wakes. The bench guest is now a release build; see `foundation_benchmarks.md`.
+      `ovrt-browser` uses `with_bytes`, coalesces 8 header writes, and uses a 64-slot array.
+    - **Native Rust, Dispatch, and `SoABTree`**: `ovrt-dispatch` uses a `u64` latency fast
+      path, single tick load, and active-lane `DispatchBlock::decide`. `ovrt-native` uses
+      a stack `[u8; 64]` route buffer and a bounded `ResponseSlotPool` (`5.98 -> 2.00`
+      allocations). `SoABTreeMap` uses iterative lookup, `PREFIX_IS_EXACT`, and split arenas.
+      Only the `u64` lookup is faster (`~28.5 -> ~20.6 ns`); string lookups did not change.
+    - **Declined lever**: `NativeGpuSlot` kept its `RwLock` owner and every
+      `owner_scope.validate()` call. The proposed `ArcSwapOption` and 128-byte alignment
+      saved about 3 ns, within noise. They removed a Tier 1 check and added a dependency.
+    - **Cross-Language `shm-epoch` Waiter Gating**: Claimed Cap'n Proto slots `8`
+      (`idxHostWaiting`) and `9` (`idxKernelWaiting`) in `runtime_buffer.capnp`. Each slot
+      holds `waiterUnknown` (0), `waiterParked` (1), or `waiterActive` (2). A waker skips
+      the doorbell only for `waiterActive`. A peer built before these slots leaves 0, so it
+      always gets the doorbell and never waits for the 5 ms fallback.
+      Echo kernel, 0 us service time: `~6.0 -> ~2.9 us/op`. At 100 us or more: no change.
+    - **Evidence for the waiter slots**: A loom model proves the store-fence-load pattern,
+      and it fails when the producer fence is removed. Go tests cover the doorbell for
+      unknown, active, and parked kernels, and fail if the unknown case is skipped.
+      The epoch transport tests with the real kernel run only when `OVRT_REFERENCE_KERNEL`
+      names a release `reference_kernel`.
+      CAUTION: `go test -race` does not instrument mmap memory, so it is not evidence
+      for these slots.
+106. Frontend Lab Process, SSR, and Real-GPU Metal Pass (2026-11-27):
+    - **Vitest Isolation and Shutdown**: `frontend-lab/vitest.config.ts` instantiates one
+      `wyw` plugin per project, stubs virtual CSS imports in `dom`, and closes `wyw`
+      eval brokers when `server.httpServer` is absent (`dom + ssr + browser` drops from
+      14.90 s + 10 s hang to 7.78 s).
+    - **SSR Cascade and Critical CSS**: `src/ssr/cascade.ts` indexes parsed selectors by
+      rarest required class (`2,230 -> 179 ms`, identical output on 2,304 cases).
+      `buildKit.mjs` skips a rebuild only when a content hash of every build input is
+      unchanged: kit sources, both lockfiles, tool versions, and the Node version.
+      `frontend-kit/ts/vite/criticalCss.ts` runs one pass.
+    - **Real-GPU Metal and WebGL2 Backpressure**: `labSurfaces.worker.ts` requests
+      `timestamp-query`, compiles one shared WGSL module per cold surface, adds
+      `gpu-paced` and `gpu-pipelined` surfaces, and binds WebGL2 fence `settled()`.
+      `surfaceLane.gpu.test.ts` verifies hardware duty demotion, 2-frame pipelining,
+      and 3-pass `beginComputeBatch()` parity on Apple M1 Pro Metal. The parity test
+      uses a `3x + 1` step shader and compares all 16,384 outputs, so a lost pass fails.
+    - **Profiling Harnesses**: `loadProfile.mjs` caches Brotli-11 responses,
+      `scrollProfile.mjs` stream-aggregates trace events, `cdp-trace.mjs` avoids
+      argument spread. `profile/feed.tsx` is not optimized: it is the measured fixture,
+      and a faster fixture would make later profile runs look faster with no product change.
 
 **Phase 2 Implementation (Binary-First & Zero-Copy)**:
 

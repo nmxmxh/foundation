@@ -198,6 +198,32 @@ export type HttpProjectionSourceConfig = {
   maxPages?: number;
 };
 
+/**
+ * A snapshot request the server refused. `status` and `retryAfterMs` let a
+ * caller tell a transient refusal (429, 5xx) from a final one (401, 403) and
+ * back off the way the server asked. The message is unchanged from the plain
+ * Error this replaced.
+ */
+export class ProjectionSnapshotError extends Error {
+  readonly status: number;
+  readonly retryAfterMs?: number;
+  constructor(status: number, retryAfterMs?: number) {
+    super(`projection snapshot failed: ${status}`);
+    this.name = "ProjectionSnapshotError";
+    this.status = status;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+/** Retry-After as delta-seconds or an HTTP date, in milliseconds; undefined when absent or unreadable. */
+const retryAfterMs = (raw: string | null): number | undefined => {
+  if (!raw) return undefined;
+  const seconds = Number(raw.trim());
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+  const at = Date.parse(raw);
+  return Number.isNaN(at) ? undefined : Math.max(0, at - Date.now());
+};
+
 const DEFAULT_MAX_PAGES = 1000;
 
 const joinUrl = (base: string, path: string): string => `${base.replace(/\/+$/, "")}/${path}`;
@@ -227,7 +253,7 @@ export const createHttpProjectionSource = (
       signal: request.signal,
     });
     if (!response.ok) {
-      throw new Error(`projection snapshot failed: ${response.status}`);
+      throw new ProjectionSnapshotError(response.status, retryAfterMs(response.headers.get("Retry-After")));
     }
     return codec.decodeSnapshot(new Uint8Array(await response.arrayBuffer()));
   };

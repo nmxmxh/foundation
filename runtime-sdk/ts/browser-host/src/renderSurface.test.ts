@@ -795,4 +795,131 @@ describe("render surface host diagnostics detail", () => {
     expect(init.diagnosticsIntervalMs).toBeUndefined();
     host.dispose();
   });
+
+  it("demotes on timestamp gpuDutyBudgetRatio and ignores completion source", async () => {
+    vi.useFakeTimers();
+    try {
+      const { serveRenderSurface } = await import("./renderSurfaceClient");
+      const listeners: Array<(event: MessageEvent) => void> = [];
+      const emitted: Array<{ kind: string; diagnostics?: RenderSurfaceDiagnostics }> = [];
+      const scope = {
+        postMessage: (msg: unknown) => emitted.push(msg as { kind: string; diagnostics?: RenderSurfaceDiagnostics }),
+        addEventListener: (_: string, h: (e: MessageEvent) => void) => listeners.push(h),
+        removeEventListener: vi.fn(),
+      };
+      let timing = { epoch: 0, gpuMs: 12, source: "completion" as "timestamp" | "completion" };
+      const stop = serveRenderSurface(
+        "gpu-duty",
+        {
+          build: () => ({
+            lane: "webgpu",
+            resize: vi.fn(),
+            draw: () => {
+              timing.epoch += 1;
+            },
+            gpuTiming: () => timing,
+            gpuDutyBudgetRatio: 0.8,
+            dispose: vi.fn(),
+          }),
+        },
+        scope,
+      );
+      listeners[0]!({
+        data: {
+          kind: "INIT",
+          surface: "gpu-duty",
+          canvas: {} as OffscreenCanvas,
+          tiers: [
+            { scale: 1, cadenceMs: 10 },
+            { scale: 0.5, cadenceMs: 10 },
+          ],
+          width: 100,
+          height: 100,
+          ratio: 1,
+          state: undefined,
+        },
+      } as MessageEvent);
+
+      await Promise.resolve();
+      // Completion source must not trigger duty-ratio demotion.
+      await vi.advanceTimersByTimeAsync(120);
+      expect(emitted.filter((e) => e.kind === "DIAGNOSTICS").at(-1)?.diagnostics?.tier ?? 0).toBe(0);
+
+      // Timestamp source over budget (12ms > 10ms * 0.8) must demote.
+      timing = { epoch: timing.epoch + 1, gpuMs: 12, source: "timestamp" };
+      await vi.advanceTimersByTimeAsync(120);
+      expect(emitted.filter((e) => e.kind === "DIAGNOSTICS").at(-1)?.diagnostics?.tier).toBe(1);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("forwards framesInFlight, hands warm() result to build(), and recovers from acquire failure", async () => {
+    vi.useRealTimers();
+    const { createRenderSurfaceWorker } = await import("./renderSurfaceWorker");
+    const listeners: Array<(event: MessageEvent) => void> = [];
+    const emitted: unknown[] = [];
+    const scope = {
+      postMessage: (msg: unknown) => emitted.push(msg),
+      addEventListener: (_: string, h: (e: MessageEvent) => void) => listeners.push(h),
+      removeEventListener: vi.fn(),
+    };
+    let acquireAttempts = 0;
+    const sharedWorker = createRenderSurfaceWorker<{ tag: string }>({
+      acquire: async () => {
+        acquireAttempts += 1;
+        if (acquireAttempts === 1) throw new Error("transient adapter error");
+        return { tag: "shared-device" };
+      },
+      scope,
+    });
+    let receivedWarmed: string | undefined;
+    let drawCalls = 0;
+    const stop = sharedWorker.serve<unknown, string>("surf-a", {
+      warm: async (shared) => `warmed:${shared.tag}`,
+      build: (_canvas, _shared, warmed) => {
+        receivedWarmed = warmed;
+        return {
+          lane: "webgpu",
+          framesInFlight: 2,
+          settled: () => new Promise(() => undefined),
+          resize: vi.fn(),
+          draw: () => {
+            drawCalls += 1;
+          },
+          dispose: vi.fn(),
+        };
+      },
+    });
+
+    const send = (data: unknown) => {
+      for (const h of listeners) h({ data } as MessageEvent);
+    };
+
+    // First WARM rejects acquire; worker must recover cleanly on retry.
+    send({ kind: "WARM", surface: "surf-a" });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(sharedWorker.acquired).toBe(false);
+
+    send({ kind: "WARM", surface: "surf-a" });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(sharedWorker.acquired).toBe(true);
+
+    send({
+      kind: "INIT",
+      surface: "surf-a",
+      canvas: {} as OffscreenCanvas,
+      tiers: [{ scale: 1, cadenceMs: 5 }],
+      width: 100,
+      height: 100,
+      ratio: 1,
+      state: undefined,
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(receivedWarmed).toBe("warmed:shared-device");
+    expect(drawCalls).toBe(2);
+    stop();
+    sharedWorker.dispose();
+  });
 });

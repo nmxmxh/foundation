@@ -199,6 +199,19 @@ test("RuntimeWebGpuHost resident dispatch policies", async ({ bench }) => {
       });
       residentHost.destroyResource(dispatch.resources.output?.id ?? -1);
     }),
+
+    bench("webgpu fake 3-pass batched compute chain 4KB x1", async () => {
+      const batch = residentHost.beginComputeBatch();
+      const o1 = await batch.recordArenaPass(residentArena, [residentDescriptor.id], {
+        shader: PASSTHROUGH_U32_SHADER,
+      });
+      const o2 = await batch.recordResidentPass(o1.id, { shader: PASSTHROUGH_U32_SHADER });
+      const o3 = await batch.recordResidentPass(o2.id, { shader: PASSTHROUGH_U32_SHADER });
+      batch.submit();
+      residentHost.releaseResource(o1.id);
+      residentHost.releaseResource(o2.id);
+      residentHost.releaseResource(o3.id);
+    }),
   );
 });
 

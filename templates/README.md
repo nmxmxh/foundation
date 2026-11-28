@@ -39,7 +39,7 @@ A Foundation project separates the shared platform layer from your own applicati
 
 Your scaffolded project inherits the following production-grade capabilities from day one:
 
-1. **Multi-Tenant Isolation**: Derives tenant context securely from JWT tokens (`auth.OrgIDFromContext(ctx)`) at the database gateway, ensuring strict tenant isolation.
+1. **Multi-Tenant Isolation**: Derives tenant context securely from JWT tokens (`security.GetOrganizationIDFromContext(ctx)`) at the database gateway, ensuring strict tenant isolation.
 2. **Event-Driven Nervous System**: Mutating actions propagate conforming events (`requested` -> `success` / `failed`) carrying a unique `CorrelationID` tracked across all logs and workers.
 3. **Hermes Hotplane Projections**: Bounded, node-local in-memory read models that tail Postgres/Redis mutation events and serve dashboard reads in nanoseconds.
 4. **Resumable Transfers**: Progress-tracking file upload and download streams with lifecycle hooks.

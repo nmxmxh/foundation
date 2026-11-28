@@ -81,6 +81,9 @@ const GPU_MAP_MODE_READ = 1;
 const DIRECT_ARENA_UPLOAD_MAX_REGIONS = 8;
 const DEFAULT_MAX_POOLED_GPU_BUFFERS = 32;
 const DEFAULT_MAX_POOLED_GPU_BYTES = 64 * 1024 * 1024;
+const DEFAULT_MAX_CACHED_BIND_GROUPS = 128;
+const DEFAULT_MAX_RETAINED_STAGING_BYTES = 4 * 1024 * 1024;
+const DEFAULT_MAX_BATCH_PASSES = 64;
 const DEFAULT_FRAME_SLAB_BYTES = 256 * 1024;
 const DEFAULT_FRAME_SLAB_ALIGNMENT = 256;
 const DISPOSE_SYMBOL: unique symbol = (
@@ -235,6 +238,37 @@ export type RuntimeWebGpuHostOptions = {
   forceFallbackAdapter?: boolean;
   maxPooledBuffers?: number;
   maxPooledBytes?: number;
+  maxBindGroups?: number;
+  maxRetainedStagingBytes?: number;
+};
+
+export type RuntimeWebGpuComputeBatchOptions = {
+  label?: string;
+  maxPasses?: number;
+};
+
+export type RuntimeWebGpuBatchSubmitResult = {
+  passCount: number;
+  elapsedMs: number;
+  resources: RuntimeWebGpuResourceDescriptor[];
+};
+
+export type RuntimeWebGpuComputeBatch = {
+  readonly passCount: number;
+  readonly submitted: boolean;
+  readonly disposed: boolean;
+  recordArenaPass(
+    arena: RuntimeSharedArena,
+    descriptorIds: readonly number[],
+    kernel: RuntimeWebGpuKernel
+  ): Promise<RuntimeWebGpuResourceDescriptor>;
+  recordResidentPass(
+    inputResourceId: number,
+    kernel: RuntimeWebGpuKernel
+  ): Promise<RuntimeWebGpuResourceDescriptor>;
+  submit(): RuntimeWebGpuBatchSubmitResult;
+  dispose(): void;
+  [DISPOSE_SYMBOL](): void;
 };
 
 export type RuntimeWebGpuMemoryStats = {
@@ -397,6 +431,16 @@ export class RuntimeWebGpuFrameSlab {
 export class RuntimeWebGpuHost {
   readonly device: RuntimeGpuDevice;
   private readonly pipelineCache = new Map<string, Promise<RuntimeGpuComputePipeline>>();
+  private kernelPipelineCache = new WeakMap<
+    RuntimeWebGpuKernel,
+    { entryPoint: string; shader: string; promise: Promise<RuntimeGpuComputePipeline> }
+  >();
+  private readonly objectIds = new WeakMap<object, number>();
+  private nextObjectId = 1;
+  private readonly bindGroupCache = new Map<
+    string,
+    { bindGroup: unknown; inputBuffer: RuntimeGpuBuffer; outputBuffer: RuntimeGpuBuffer }
+  >();
   private readonly bufferResources = new Map<number, RuntimeWebGpuBufferRecord>();
   private readonly bufferPool = new Map<string, RuntimeGpuBuffer[]>();
   private readonly bufferCapacities = new WeakMap<RuntimeGpuBuffer, number>();
@@ -404,6 +448,8 @@ export class RuntimeWebGpuHost {
   private readonly descriptorsScratch: RuntimeArenaDescriptor[] = [];
   private readonly maxPooledBuffers: number;
   private readonly maxPooledBytes: number;
+  private readonly maxBindGroups: number;
+  private readonly maxRetainedStagingBytes: number;
   private deviceLossStateValue: RuntimeWebGpuDeviceLossState = {
     lost: false,
     resourcesDropped: 0,
@@ -434,12 +480,17 @@ export class RuntimeWebGpuHost {
 
   private constructor(
     device: RuntimeGpuDevice,
-    options: Pick<RuntimeWebGpuHostOptions, "maxPooledBuffers" | "maxPooledBytes"> = {},
+    options: Pick<
+      RuntimeWebGpuHostOptions,
+      "maxPooledBuffers" | "maxPooledBytes" | "maxBindGroups" | "maxRetainedStagingBytes"
+    > = {},
     ownsDevice = true,
   ) {
     this.device = device;
     this.maxPooledBuffers = normalizePooledBufferLimit(options.maxPooledBuffers);
     this.maxPooledBytes = normalizePooledByteLimit(options.maxPooledBytes);
+    this.maxBindGroups = normalizeBindGroupLimit(options.maxBindGroups);
+    this.maxRetainedStagingBytes = normalizeStagingByteLimit(options.maxRetainedStagingBytes);
     this.ownsDevice = ownsDevice;
     this.observeDeviceLoss(device);
   }
@@ -448,7 +499,13 @@ export class RuntimeWebGpuHost {
     if (this.stagingScratch && this.stagingScratch.byteLength >= requiredBytes) {
       return this.stagingScratch;
     }
-    const nextCapacity = Math.max(requiredBytes, (this.stagingScratch?.byteLength ?? 65536) * 2);
+    if (requiredBytes > this.maxRetainedStagingBytes) {
+      return new Uint8Array(requiredBytes);
+    }
+    const nextCapacity = Math.min(
+      this.maxRetainedStagingBytes,
+      Math.max(requiredBytes, (this.stagingScratch?.byteLength ?? 65536) * 2),
+    );
     this.stagingScratch = new Uint8Array(nextCapacity);
     return this.stagingScratch;
   }
@@ -684,16 +741,14 @@ export class RuntimeWebGpuHost {
     const pipelineStarted = nowMs();
     const pipeline = await this.pipelineFor(kernel);
     const pipelineMs = nowMs() - pipelineStarted;
-    const bindGroup = this.device.createBindGroup({
-      label: "ovasabi-runtime-webgpu-bind-group",
-      layout: pipeline.getBindGroupLayout(0),
-      entries: [
-        // WARNING: pooled buffers can be larger than this batch. Bind the exact
-        // size, so a shader cannot read data from an earlier dispatch.
-        { binding: 0, resource: { buffer: inputBuffer, offset: 0, size: bufferSize } },
-        { binding: 1, resource: { buffer: outputBuffer, offset: 0, size: bufferSize } },
-      ],
-    });
+    const bindGroup = this.getOrCreateBindGroup(
+      pipeline,
+      inputBuffer,
+      bufferSize,
+      outputBuffer,
+      bufferSize,
+      "ovasabi-runtime-webgpu-bind-group",
+    );
 
     const dispatchStarted = nowMs();
     const encoder = this.device.createCommandEncoder({ label: "ovasabi-runtime-webgpu-dispatch" });
@@ -781,15 +836,16 @@ export class RuntimeWebGpuHost {
     const pipelineStarted = nowMs();
     const pipeline = await this.pipelineFor(kernel);
     const pipelineMs = nowMs() - pipelineStarted;
-    const bindGroup = this.device.createBindGroup({
-      label: "ovasabi-runtime-webgpu-resident-bind-group",
-      layout: pipeline.getBindGroupLayout(0),
-      entries: [
-        // WARNING: pooled buffers can be larger than this batch. Bind the exact size.
-        { binding: 0, resource: { buffer: inputRecord.buffer, offset: 0, size: Math.max(4, inputRecord.byteLength) } },
-        { binding: 1, resource: { buffer: outputBuffer, offset: 0, size: Math.max(4, layout.totalBytes) } },
-      ],
-    });
+    const inputSize = Math.max(4, inputRecord.byteLength);
+    const outputSize = Math.max(4, layout.totalBytes);
+    const bindGroup = this.getOrCreateBindGroup(
+      pipeline,
+      inputRecord.buffer,
+      inputSize,
+      outputBuffer,
+      outputSize,
+      "ovasabi-runtime-webgpu-resident-bind-group",
+    );
 
     const dispatchStarted = nowMs();
     const encoder = this.device.createCommandEncoder({ label: "ovasabi-runtime-webgpu-resident-dispatch" });
@@ -844,7 +900,7 @@ export class RuntimeWebGpuHost {
     const started = nowMs();
     const record = this.getBufferRecord(resourceId);
     const targetIds = descriptorIds ?? record.descriptorIds;
-    const descriptors = targetIds.map((id) => arena.readDescriptor(id));
+    const descriptors = this.readDescriptorsScratch(arena, targetIds);
     validateGpuLayoutForDescriptors(descriptors, record.layout);
     const bufferSize = Math.max(4, record.byteLength);
     const readbackUsage = GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST;
@@ -874,6 +930,209 @@ export class RuntimeWebGpuHost {
       elapsedMs: totalMs,
       timings: { readbackMs, writebackMs, totalMs },
     };
+  }
+
+  /**
+   * Create a bounded command-encoder batch for chained GPU-resident compute
+   * passes so multiple stages submit in one `queue.submit` call.
+   */
+  beginComputeBatch(options: RuntimeWebGpuComputeBatchOptions = {}): RuntimeWebGpuComputeBatch {
+    this.assertDeviceAvailable();
+    const maxPasses = normalizeBatchPassLimit(options.maxPasses);
+    const host = this;
+    const encoder = this.device.createCommandEncoder({
+      label: options.label ?? "ovasabi-runtime-webgpu-compute-batch",
+    });
+    const transientInputs: Array<{ buffer: RuntimeGpuBuffer; capacity: number; usage: number }> = [];
+    const outputResources: RuntimeWebGpuResourceDescriptor[] = [];
+    let submitted = false;
+    let disposed = false;
+
+    const assertMutable = () => {
+      host.assertDeviceAvailable();
+      if (disposed) {
+        throw new Error("runtime WebGPU compute batch is disposed");
+      }
+      if (submitted) {
+        throw new Error("runtime WebGPU compute batch is already submitted");
+      }
+      if (outputResources.length >= maxPasses) {
+        throw new Error(`runtime WebGPU compute batch exceeded maxPasses (${maxPasses})`);
+      }
+    };
+
+    const releaseTransientInputs = () => {
+      for (const item of transientInputs) {
+        host.releaseBuffer(item.buffer, item.capacity, item.usage);
+      }
+      transientInputs.length = 0;
+    };
+
+    const batch: RuntimeWebGpuComputeBatch = {
+      get passCount(): number {
+        return outputResources.length;
+      },
+      get submitted(): boolean {
+        return submitted;
+      },
+      get disposed(): boolean {
+        return disposed;
+      },
+      async recordArenaPass(arena, descriptorIds, kernel) {
+        assertMutable();
+        const descriptors = host.readDescriptorsScratch(arena, descriptorIds);
+        const layout = planRuntimeGpuBatchLayout(descriptors, {
+          alignment: kernel.alignment,
+          allowZeroByteRegions: kernel.allowZeroByteRegions,
+          dispatchItems: kernel.dispatchItems,
+          dispatchItemsFrom: kernel.dispatchItemsFrom ?? "u32",
+          maxTotalBytes: kernel.maxTotalBytes ?? maxGpuBufferBytes(host.device),
+          strict: true,
+          workgroupSize: kernel.workgroupSize,
+        });
+        validateGpuLayoutForDescriptors(descriptors, layout);
+        validateGpuDispatchLimits(host.device, layout);
+
+        const policy = kernel.dataPolicy ?? "gpu-resident";
+        const uploadMode = chooseUploadMode(policy, layout);
+        const input = uploadMode === "packed"
+          ? host.ensureStagingScratch(layout.totalBytes).subarray(0, layout.totalBytes)
+          : null;
+        if (input) {
+          packArenaDescriptorsIntoUnchecked(arena, descriptors, layout, input);
+        }
+        const bufferSize = Math.max(4, layout.totalBytes);
+        validateGpuBufferSize(host.device, bufferSize);
+
+        const inputUsage = GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_DST;
+        const outputUsage = GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC | GPU_BUFFER_USAGE.COPY_DST;
+        const inputAcquire = host.acquirePooledBuffer({
+          label: "ovasabi-runtime-webgpu-input",
+          size: bufferSize,
+          usage: inputUsage,
+        });
+        const outputAcquire = host.acquirePooledBuffer({
+          label: "ovasabi-runtime-webgpu-output",
+          size: bufferSize,
+          usage: outputUsage,
+        });
+        transientInputs.push({
+          buffer: inputAcquire.buffer,
+          capacity: inputAcquire.capacity,
+          usage: inputUsage,
+        });
+
+        if (input) {
+          host.device.queue.writeBuffer(inputAcquire.buffer, 0, input);
+        } else {
+          uploadArenaDescriptorsDirect(host.device, arena, descriptors, layout, inputAcquire.buffer);
+        }
+
+        const pipeline = await host.pipelineFor(kernel);
+        assertMutable();
+        const bindGroup = host.getOrCreateBindGroup(
+          pipeline,
+          inputAcquire.buffer,
+          bufferSize,
+          outputAcquire.buffer,
+          bufferSize,
+          "ovasabi-runtime-webgpu-bind-group",
+        );
+        const pass = encoder.beginComputePass({ label: "ovasabi-runtime-webgpu-compute" });
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, bindGroup);
+        pass.dispatchWorkgroups(layout.workgroupCount);
+        pass.end();
+
+        const outputResource = host.registerBufferResource(outputAcquire.buffer, {
+          label: "ovasabi-runtime-webgpu-output",
+          byteLength: layout.totalBytes,
+          capacityBytes: outputAcquire.capacity,
+          usage: outputUsage,
+          layout,
+          descriptorIds: [...descriptorIds],
+          schemaName: kernel.schemaName,
+          format: kernel.format,
+          stride: kernel.stride,
+        });
+        outputResources.push(outputResource);
+        return outputResource;
+      },
+      async recordResidentPass(inputResourceId, kernel) {
+        assertMutable();
+        const inputRecord = host.getBufferRecord(inputResourceId);
+        const layout = cloneGpuLayout(inputRecord.layout);
+        validateGpuDispatchLimits(host.device, layout);
+        const outputSize = Math.max(4, layout.totalBytes);
+        validateGpuBufferSize(host.device, outputSize);
+
+        const outputUsage = GPU_BUFFER_USAGE.STORAGE | GPU_BUFFER_USAGE.COPY_SRC | GPU_BUFFER_USAGE.COPY_DST;
+        const outputAcquire = host.acquirePooledBuffer({
+          label: "ovasabi-runtime-webgpu-output",
+          size: outputSize,
+          usage: outputUsage,
+        });
+        const pipeline = await host.pipelineFor(kernel);
+        assertMutable();
+        const inputSize = Math.max(4, inputRecord.byteLength);
+        const bindGroup = host.getOrCreateBindGroup(
+          pipeline,
+          inputRecord.buffer,
+          inputSize,
+          outputAcquire.buffer,
+          outputSize,
+          "ovasabi-runtime-webgpu-resident-bind-group",
+        );
+        const pass = encoder.beginComputePass({ label: "ovasabi-runtime-webgpu-resident-compute" });
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, bindGroup);
+        pass.dispatchWorkgroups(layout.workgroupCount);
+        pass.end();
+
+        const outputResource = host.registerBufferResource(outputAcquire.buffer, {
+          label: "ovasabi-runtime-webgpu-output",
+          byteLength: layout.totalBytes,
+          capacityBytes: outputAcquire.capacity,
+          usage: outputUsage,
+          layout,
+          descriptorIds: [...inputRecord.descriptorIds],
+          schemaName: kernel.schemaName ?? inputRecord.schemaName,
+          format: kernel.format ?? inputRecord.format,
+          stride: kernel.stride ?? inputRecord.stride,
+        });
+        outputResources.push(outputResource);
+        return outputResource;
+      },
+      submit() {
+        assertMutable();
+        const started = nowMs();
+        submitted = true;
+        host.device.queue.submit([encoder.finish()]);
+        releaseTransientInputs();
+        return {
+          passCount: outputResources.length,
+          elapsedMs: nowMs() - started,
+          resources: [...outputResources],
+        };
+      },
+      dispose() {
+        if (disposed) {
+          return;
+        }
+        disposed = true;
+        releaseTransientInputs();
+        if (!submitted) {
+          for (const res of outputResources) {
+            host.releaseResource(res.id);
+          }
+          outputResources.length = 0;
+        }
+      },
+      [DISPOSE_SYMBOL]() {
+        batch.dispose();
+      },
+    };
+    return batch;
   }
 
   getResource(resourceId: number): RuntimeWebGpuResourceDescriptor | undefined {
@@ -969,15 +1228,85 @@ export class RuntimeWebGpuHost {
 
     const pipelinesDropped = this.pipelineCache.size;
     this.pipelineCache.clear();
+    this.kernelPipelineCache = new WeakMap();
+    this.bindGroupCache.clear();
     return { resourcesDropped, pooledBuffersDropped, pipelinesDropped };
+  }
+
+  private objectId(obj: object): number {
+    let id = this.objectIds.get(obj);
+    if (id === undefined) {
+      id = this.nextObjectId;
+      this.nextObjectId += 1;
+      this.objectIds.set(obj, id);
+    }
+    return id;
+  }
+
+  private getOrCreateBindGroup(
+    pipeline: RuntimeGpuComputePipeline,
+    inputBuffer: RuntimeGpuBuffer,
+    inputSize: number,
+    outputBuffer: RuntimeGpuBuffer,
+    outputSize: number,
+    label: string,
+  ): unknown {
+    if (this.maxBindGroups <= 0) {
+      return this.device.createBindGroup({
+        label,
+        layout: pipeline.getBindGroupLayout(0),
+        entries: [
+          // WARNING: pooled buffers can be larger than this batch. Bind the exact size.
+          { binding: 0, resource: { buffer: inputBuffer, offset: 0, size: inputSize } },
+          { binding: 1, resource: { buffer: outputBuffer, offset: 0, size: outputSize } },
+        ],
+      });
+    }
+    const key = `${this.objectId(pipeline)}:${this.objectId(inputBuffer)}:${this.objectId(outputBuffer)}:${inputSize}:${outputSize}`;
+    const cached = this.bindGroupCache.get(key);
+    if (cached) {
+      this.bindGroupCache.delete(key);
+      this.bindGroupCache.set(key, cached);
+      return cached.bindGroup;
+    }
+    const bindGroup = this.device.createBindGroup({
+      label,
+      layout: pipeline.getBindGroupLayout(0),
+      entries: [
+        // WARNING: pooled buffers can be larger than this batch. Bind the exact size.
+        { binding: 0, resource: { buffer: inputBuffer, offset: 0, size: inputSize } },
+        { binding: 1, resource: { buffer: outputBuffer, offset: 0, size: outputSize } },
+      ],
+    });
+    if (this.bindGroupCache.size >= this.maxBindGroups) {
+      const oldestKey = this.bindGroupCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.bindGroupCache.delete(oldestKey);
+      }
+    }
+    this.bindGroupCache.set(key, { bindGroup, inputBuffer, outputBuffer });
+    return bindGroup;
+  }
+
+  private invalidateBindGroupsForBuffer(buffer: RuntimeGpuBuffer): void {
+    for (const [key, entry] of this.bindGroupCache.entries()) {
+      if (entry.inputBuffer === buffer || entry.outputBuffer === buffer) {
+        this.bindGroupCache.delete(key);
+      }
+    }
   }
 
   private pipelineFor(kernel: RuntimeWebGpuKernel): Promise<RuntimeGpuComputePipeline> {
     this.assertDeviceAvailable();
     const entryPoint = kernel.entryPoint ?? "main";
+    const weakCached = this.kernelPipelineCache.get(kernel);
+    if (weakCached && weakCached.entryPoint === entryPoint && weakCached.shader === kernel.shader) {
+      return weakCached.promise;
+    }
     const key = `${entryPoint}\n${kernel.shader}`;
     const cached = this.pipelineCache.get(key);
     if (cached) {
+      this.kernelPipelineCache.set(kernel, { entryPoint, shader: kernel.shader, promise: cached });
       return cached;
     }
     const pipeline = this.device.createComputePipelineAsync({
@@ -987,8 +1316,17 @@ export class RuntimeWebGpuHost {
         module: this.device.createShaderModule({ code: kernel.shader }),
         entryPoint,
       },
+    }).catch((error) => {
+      if (this.pipelineCache.get(key) === pipeline) {
+        this.pipelineCache.delete(key);
+      }
+      if (this.kernelPipelineCache.get(kernel)?.promise === pipeline) {
+        this.kernelPipelineCache.delete(kernel);
+      }
+      throw error;
     });
     this.pipelineCache.set(key, pipeline);
+    this.kernelPipelineCache.set(kernel, { entryPoint, shader: kernel.shader, promise: pipeline });
     return pipeline;
   }
 
@@ -1081,6 +1419,7 @@ export class RuntimeWebGpuHost {
       this.maxPooledBytes <= 0 ||
       capacity > this.maxPooledBytes
     ) {
+      this.invalidateBindGroupsForBuffer(buffer);
       buffer.destroy?.();
       return;
     }
@@ -1098,6 +1437,7 @@ export class RuntimeWebGpuHost {
 
   private returnToPool(buffer: RuntimeGpuBuffer, capacity: number, usage: number): void {
     if (this.maxPooledBuffers <= 0 || this.maxPooledBytes <= 0 || capacity > this.maxPooledBytes) {
+      this.invalidateBindGroupsForBuffer(buffer);
       buffer.destroy?.();
       return;
     }
@@ -1135,6 +1475,7 @@ export class RuntimeWebGpuHost {
       this.pooledBufferCount = Math.max(0, this.pooledBufferCount - 1);
       this.pooledBytesValue = Math.max(0, this.pooledBytesValue - capacity);
       this.poolEvictionsValue += 1;
+      this.invalidateBindGroupsForBuffer(evicted);
       evicted.destroy?.();
       return true;
     }
@@ -1243,67 +1584,71 @@ export const measureRuntimeWebGpuDeviceRoundTrip = async (
     device,
     maxPooledBuffers: options.maxPooledBuffers,
   });
-  const arena = RuntimeSharedArena.create({
-    arenaBytes: Math.max(1024 * 1024, payloadBytes + 256 * 1024),
-  });
-  const payload = new Uint8Array(payloadBytes);
-  for (let index = 0; index < payload.byteLength; index += 1) {
-    payload[index] = index & 0xff;
-  }
-  const descriptor = arena.allocate(payload.byteLength);
-  arena.writeSlabReady(descriptor.id, payload);
+  try {
+    const arena = RuntimeSharedArena.create({
+      arenaBytes: Math.max(1024 * 1024, payloadBytes + 256 * 1024),
+    });
+    const payload = new Uint8Array(payloadBytes);
+    for (let index = 0; index < payload.byteLength; index += 1) {
+      payload[index] = index & 0xff;
+    }
+    const descriptor = arena.allocate(payload.byteLength);
+    arena.writeSlabReady(descriptor.id, payload);
 
-  const shader = options.shader ?? PASSTHROUGH_U32_SHADER;
-  const prewarmStarted = nowMs();
-  await host.prewarmKernel({ shader });
-  const prewarmNs = msToNs(nowMs() - prewarmStarted);
+    const shader = options.shader ?? PASSTHROUGH_U32_SHADER;
+    const prewarmStarted = nowMs();
+    await host.prewarmKernel({ shader });
+    const prewarmNs = msToNs(nowMs() - prewarmStarted);
 
-  const dispatchStarted = nowMs();
-  const dispatch = await host.dispatchArenaBatch(arena, [descriptor.id], {
-    shader,
-    dataPolicy: options.dataPolicy ?? "gpu-resident",
-  });
-  const dispatchNs = msToNs(nowMs() - dispatchStarted);
+    const dispatchStarted = nowMs();
+    const dispatch = await host.dispatchArenaBatch(arena, [descriptor.id], {
+      shader,
+      dataPolicy: options.dataPolicy ?? "gpu-resident",
+    });
+    const dispatchNs = msToNs(nowMs() - dispatchStarted);
 
-  let queueDrainNs = 0;
-  if (options.waitForSubmittedWork === true) {
-    const drainStarted = nowMs();
-    await host.waitForSubmittedWork();
-    queueDrainNs = msToNs(nowMs() - drainStarted);
-  }
+    let queueDrainNs = 0;
+    if (options.waitForSubmittedWork === true) {
+      const drainStarted = nowMs();
+      await host.waitForSubmittedWork();
+      queueDrainNs = msToNs(nowMs() - drainStarted);
+    }
 
-  let materializeNs = 0;
-  let materializeTimingsNs: Pick<RuntimeWebGpuDispatchTimingsNs, "readbackNs" | "writebackNs" | "totalNs"> | undefined;
-  const resource = dispatch.resources.output;
-  if (resource && options.materialize !== false && !dispatch.materialized) {
-    const materializeStarted = nowMs();
-    const materialized = await host.materializeResourceToArena(arena, resource.id);
-    materializeNs = msToNs(nowMs() - materializeStarted);
-    materializeTimingsNs = {
-      readbackNs: msToNs(materialized.timings.readbackMs),
-      writebackNs: msToNs(materialized.timings.writebackMs),
-      totalNs: msToNs(materialized.timings.totalMs),
+    let materializeNs = 0;
+    let materializeTimingsNs: Pick<RuntimeWebGpuDispatchTimingsNs, "readbackNs" | "writebackNs" | "totalNs"> | undefined;
+    const resource = dispatch.resources.output;
+    if (resource && options.materialize !== false && !dispatch.materialized) {
+      const materializeStarted = nowMs();
+      const materialized = await host.materializeResourceToArena(arena, resource.id);
+      materializeNs = msToNs(nowMs() - materializeStarted);
+      materializeTimingsNs = {
+        readbackNs: msToNs(materialized.timings.readbackMs),
+        writebackNs: msToNs(materialized.timings.writebackMs),
+        totalNs: msToNs(materialized.timings.totalMs),
+      };
+    }
+    if (resource) {
+      host.destroyResource(resource.id);
+    }
+
+    return {
+      available: true,
+      adapterNs,
+      deviceNs,
+      prewarmNs,
+      dispatchNs,
+      queueDrainNs,
+      materializeNs,
+      totalNs: msToNs(nowMs() - totalStarted),
+      uploadMode: dispatch.uploadMode,
+      materialized: dispatch.materialized || materializeTimingsNs !== undefined,
+      dispatchTimingsNs: dispatchTimingsToNs(dispatch.timings),
+      materializeTimingsNs,
+      resource,
     };
+  } finally {
+    host.dispose();
   }
-  if (resource) {
-    host.destroyResource(resource.id);
-  }
-
-  return {
-    available: true,
-    adapterNs,
-    deviceNs,
-    prewarmNs,
-    dispatchNs,
-    queueDrainNs,
-    materializeNs,
-    totalNs: msToNs(nowMs() - totalStarted),
-    uploadMode: dispatch.uploadMode,
-    materialized: dispatch.materialized || materializeTimingsNs !== undefined,
-    dispatchTimingsNs: dispatchTimingsToNs(dispatch.timings),
-    materializeTimingsNs,
-    resource,
-  };
 };
 
 const writeGpuOutputToArenaUnchecked = (
@@ -1390,6 +1735,36 @@ const normalizePooledByteLimit = (value: number | undefined): number => {
   }
   if (!Number.isFinite(value) || value < 0) {
     throw new Error("runtime WebGPU max pooled bytes must be a non-negative finite number");
+  }
+  return Math.floor(value);
+};
+
+const normalizeBindGroupLimit = (value: number | undefined): number => {
+  if (value === undefined) {
+    return DEFAULT_MAX_CACHED_BIND_GROUPS;
+  }
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error("runtime WebGPU max bind groups must be a non-negative finite number");
+  }
+  return Math.floor(value);
+};
+
+const normalizeStagingByteLimit = (value: number | undefined): number => {
+  if (value === undefined) {
+    return DEFAULT_MAX_RETAINED_STAGING_BYTES;
+  }
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error("runtime WebGPU max retained staging bytes must be a non-negative finite number");
+  }
+  return Math.floor(value);
+};
+
+const normalizeBatchPassLimit = (value: number | undefined): number => {
+  if (value === undefined) {
+    return DEFAULT_MAX_BATCH_PASSES;
+  }
+  if (!Number.isFinite(value) || value < 1) {
+    throw new Error("runtime WebGPU batch maxPasses must be a positive finite number");
   }
   return Math.floor(value);
 };

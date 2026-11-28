@@ -17,7 +17,7 @@ Graduate out of Plane 3 only when measurements confirm one of these regimes:
 
 | Workload Regime | Target Plane | Primary Packages / Docs |
 | :--- | :--- | :--- |
-| CPU-heavy math, parsing, or signal scoring on backend | Plane 6 (Native Rust FFI / SHM) | `server-kit/go/kernellane`, [Rust Unit Guide](../rust_unit_guide.md), [Runtime Transport Optimization](../runtime_transport_optimization.md) |
+| CPU-heavy math, parsing, or signal scoring on backend | Plane 6 (Native Rust FFI / SHM) | `runtime-sdk/go/runtimehost`, `server-kit/go/placement`, [Rust Unit Guide](../rust_unit_guide.md), [Runtime Transport Optimization](../runtime_transport_optimization.md) |
 | High-frequency realtime world/room updates (20–60 Hz) or voice | Plane 2 (Binary realtime lane on `projectiongw`) | `server-kit/go/projectiongw`, [WebSocket Scaling](../websocket_scaling.md) |
 | Browser 60–120 FPS rendering, physics, or local heavy compute | Plane 7 (Browser Worker + WASM + SAB / WebGPU) | `@ovasabi/runtime-browser`, [Render Surface Lane](../render_surface_lane.md), [GPU Practices](../gpu_practices.md) |
 | Bounded contiguous numeric/byte Go loops | Measured Go SIMD (`GOEXPERIMENT=simd`) | Keep scalar fallback; never expose vector types in public APIs |

@@ -84,7 +84,7 @@ await runtime.dispatch("order:create:v1", { sku, quantity });
   `server-kit/go/httpapi/catalog.go`. The client never re-derives method/path.
 - Actor scope (auth, tenant, role) rides the transport headers, configured once,
   never per command. The backend derives tenant from the authenticated context
-  (`auth.OrgIDFromContext`), never from the payload.
+  (`security.GetOrganizationIDFromContext`), never from the payload.
 
 ## Events: the immutable record
 

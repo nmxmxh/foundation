@@ -137,8 +137,15 @@ const scrollPass = async (page) => {
 
 const traceSummary = async (context, page, run) => {
   const cdp = await context.newCDPSession(page);
-  const events = [];
-  cdp.on("Tracing.dataCollected", ({ value }) => events.push(...value));
+  let eventCount = 0;
+  const totals = {};
+  cdp.on("Tracing.dataCollected", ({ value }) => {
+    eventCount += value.length;
+    for (const event of value) {
+      if (event.ph !== "X" || typeof event.dur !== "number" || !SUMMARY_EVENTS.has(event.name)) continue;
+      totals[event.name] = (totals[event.name] ?? 0) + event.dur / 1000;
+    }
+  });
   const done = new Promise((resolve) => cdp.once("Tracing.tracingComplete", resolve));
   await cdp.send("Tracing.start", {
     transferMode: "ReportEvents",
@@ -148,13 +155,8 @@ const traceSummary = async (context, page, run) => {
   await cdp.send("Tracing.end");
   await done;
   await cdp.detach();
-  const totals = {};
-  for (const event of events) {
-    if (event.ph !== "X" || typeof event.dur !== "number" || !SUMMARY_EVENTS.has(event.name)) continue;
-    totals[event.name] = (totals[event.name] ?? 0) + event.dur / 1000;
-  }
   for (const key of Object.keys(totals)) totals[key] = Math.round(totals[key] * 10) / 10;
-  return { events: events.length, totalsMs: totals };
+  return { events: eventCount, totalsMs: totals };
 };
 
 const server = await createServer({

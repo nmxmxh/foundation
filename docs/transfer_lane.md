@@ -60,17 +60,22 @@ The shared correlation is what gives progress event-grade *capability*
 
 ## HTTP surface
 
-`httpapi.MakeTransferRoute` composes the byte plane and the lifecycle plane into
-a streaming upload route. Unlike `MakeEventRoute`, it never buffers the whole
-body: bytes flow from the request straight into the object store while progress
-is reported on the progress lane, bracketed by the durable bookends.
+`transferroute.New` (package `server-kit/go/httpapi/transferroute`) composes
+the byte plane and the lifecycle plane into a streaming upload route. Unlike
+`httpapi.MakeEventRoute`, it never buffers the whole body: bytes flow from the
+request straight into the object store while progress is reported on the
+progress lane, bracketed by the durable bookends.
+
+NOTE: The upload routes are a separate package so that `httpapi` does not import
+`transfer`, `bulk`, or `objectstore`. An app that does not import
+`transferroute` does not compile those packages.
 
 ```go
 m, _ := transfer.NewManager(transfer.Config{
     Domain: "media", Action: "upload", Version: "v1", Bus: bus,
 })
 
-route, _ := httpapi.MakeTransferRoute(httpapi.TransferRouteConfig{
+route, _ := transferroute.New(transferroute.Config{
     Method:    http.MethodPut,
     Path:      "/media/upload",
     EventType: "media:upload:v1:requested",
@@ -98,7 +103,7 @@ storage, **idempotent part replay**, manifests, and tenant/correlation scope —
 while the `transfer` Manager keeps owning progress and bookends. The two planes
 share only the transfer id and correlation thread.
 
-`httpapi.MakeResumableTransferRoutes` returns three routes (tus-inspired):
+`transferroute.NewResumable` returns three routes (tus-inspired):
 
 | Method / Path | Role |
 | :--- | :--- |

@@ -260,7 +260,7 @@ Open priorities include consumer compatibility, bounded diagnostics, and represe
      for GPU code. Promotion target: `gpu_practices.md` testing section.
    - **Inter-language interop**: NVIDIA plans CUDA Rust, CUDA C++, and CUDA
      Python interop so that the choice of kernel language does not lock out
-     other ecosystems. Track readiness for Foundation's `kernellane`
+     other ecosystems. Track readiness for Foundation's `runtimehost`
      descriptor model: a Go orchestrator dispatches to a Rust unit that
      launches a PTX kernel, with the same `RuntimeUnitDescriptor` registry
      and capability planner that today selects WASM, FFI, or SHM.

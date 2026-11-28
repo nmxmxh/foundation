@@ -72,6 +72,62 @@ impl BufferSnapshot {
             diagnostics: buffer.diagnostics_text(),
         })
     }
+
+    /// Captures the complete contract surface directly from a raw 4 KiB control buffer slice.
+    pub fn capture_slice(raw: &[u8]) -> Result<Self, String> {
+        use ovrt_core::{
+            BUFFER_TOTAL_BYTES, DIAGNOSTIC_MAX_BYTES, EPOCH_SLOT_BYTES, INPUT_MAX_BYTES,
+            OFFSET_DIAGNOSTIC_BYTES, OFFSET_EPOCHS, OFFSET_HEADER_INTS, OFFSET_INPUT_BYTES,
+            OFFSET_OUTPUT_BYTES, OUTPUT_MAX_BYTES,
+        };
+        if raw.len() < BUFFER_TOTAL_BYTES as usize {
+            return Err(format!(
+                "control buffer slice is {} bytes, want {BUFFER_TOTAL_BYTES}",
+                raw.len()
+            ));
+        }
+        let read_i32 = |offset: usize| -> i32 {
+            i32::from_le_bytes([raw[offset], raw[offset + 1], raw[offset + 2], raw[offset + 3]])
+        };
+        let mut header_ints = [0i32; HEADER_INT_COUNT as usize];
+        for (index, slot) in header_ints.iter_mut().enumerate() {
+            *slot = read_i32(OFFSET_HEADER_INTS as usize + index * 4);
+        }
+        let mut epochs = [0i32; EPOCH_SLOT_COUNT as usize];
+        for (index, slot) in epochs.iter_mut().enumerate() {
+            *slot = read_i32(OFFSET_EPOCHS as usize + index * EPOCH_SLOT_BYTES as usize);
+        }
+        let input_length = header_ints[INT_IDX_INPUT_LENGTH as usize];
+        let input_len_usize =
+            usize::try_from(input_length).map_err(|_| "negative input length".to_string())?;
+        if input_len_usize > INPUT_MAX_BYTES as usize {
+            return Err(format!("input length {input_len_usize} exceeds {INPUT_MAX_BYTES}"));
+        }
+        let output_length = header_ints[INT_IDX_OUTPUT_LENGTH as usize];
+        let output_len_usize =
+            usize::try_from(output_length).map_err(|_| "negative output length".to_string())?;
+        if output_len_usize > OUTPUT_MAX_BYTES as usize {
+            return Err(format!("output length {output_len_usize} exceeds {OUTPUT_MAX_BYTES}"));
+        }
+        let diag_start = OFFSET_DIAGNOSTIC_BYTES as usize;
+        let diag_slice = &raw[diag_start..diag_start + DIAGNOSTIC_MAX_BYTES as usize];
+        let diag_len = diag_slice.iter().position(|byte| *byte == 0).unwrap_or(diag_slice.len());
+        let diagnostics = String::from_utf8_lossy(&diag_slice[..diag_len]).into_owned();
+        let in_start = OFFSET_INPUT_BYTES as usize;
+        let out_start = OFFSET_OUTPUT_BYTES as usize;
+        Ok(Self {
+            schema_version: header_ints[INT_IDX_SCHEMA_VERSION as usize],
+            module_version: header_ints[INT_IDX_MODULE_VERSION as usize],
+            status_code: header_ints[INT_IDX_STATUS_CODE as usize],
+            input_length,
+            output_length,
+            header_ints,
+            epochs,
+            input: raw[in_start..in_start + input_len_usize].to_vec(),
+            output: raw[out_start..out_start + output_len_usize].to_vec(),
+            diagnostics,
+        })
+    }
 }
 
 /// Names fields a comparison may skip.

@@ -58,6 +58,7 @@ func run(ctx context.Context) error {
 		AllowedOrigins:              cfg.AllowedOrigins,
 		ProtectOperationalEndpoints: cfg.ProtectOperationalEndpoints,
 		EnableProfiling:             cfg.EnableProfiling,
+		ReusePort:                   cfg.ReusePort,
 	}, deps.Registry, deps.Handler)
 	srv.SetHTTPRoutes((&bootstrap.Services{}).HTTPRoutes())
 

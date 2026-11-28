@@ -1,12 +1,17 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.10
 
 # =============================================================================
 # Multi-stage Dockerfile for Ovasabi Foundation Go Projects
 # =============================================================================
 # Caching model:
 # - go.mod/go.sum and foundation module manifests are copied before source code.
-# - Named BuildKit caches are shared across all foundation projects by default.
-# - Source changes rebuild the binary, but do not re-download Go modules.
+# - Go modules download into an image layer (go-deps), not into a cache mount.
+#   CI layer caches (type=gha, type=registry) export layers but never cache
+#   mounts, so a mount-only download was repeated on every CI build.
+# - The Go builder copies Go inputs only. Frontend, Rust, and docs edits keep
+#   the Go layers cached.
+# - The compile cache is a named BuildKit mount, shared across foundation
+#   projects on one persistent builder.
 #
 # Build footprint:
 # - Compiler fan-out is bounded by default (GO_BUILD_PARALLELISM, NODE_HEAP_MB)
@@ -54,15 +59,13 @@ COPY foundation/config-contracts/go/go.mod ./foundation/config-contracts/go/
 COPY foundation/runtime-sdk/go/go.mod ./foundation/runtime-sdk/go/
 COPY foundation/runtime-sdk/go/go.sum ./foundation/runtime-sdk/go/
 
-RUN --mount=type=cache,id=${CACHE_NAMESPACE}-gomod,target=/go/pkg/mod,sharing=locked \
-    --mount=type=cache,id=${CACHE_NAMESPACE}-gobuild,target=/root/.cache/go-build,sharing=locked \
-    set -eux; \
-    go env GOMOD GOWORK GOPROXY; \
-    find . -path '*/go.mod' -maxdepth 5 -print | sort; \
-    touch /tmp/deps-ready
+# The download is a layer, so CI layer caches keep it until a go.mod or go.sum
+# changes. go.work is excluded from the context, so local and CI builds both
+# resolve through the replace directives in go.mod.
+RUN go mod download
 
 # --- Build Stage ---
-FROM go-base AS builder
+FROM go-deps AS builder
 
 ARG CACHE_NAMESPACE
 ARG VERSION=dev
@@ -74,16 +77,15 @@ ARG CGO_ENABLED=0
 ARG GO_BUILD_PARALLELISM=2
 ENV GOFLAGS="-p=${GO_BUILD_PARALLELISM}"
 
-COPY --from=go-deps /tmp/deps-ready /tmp/deps-ready
+# Copy Go inputs only, after dependency resolution. A frontend, Rust, or docs
+# edit then leaves this layer and the compile below cached. Go embeds stay
+# inside their package directories, so excluding these trees is safe.
+COPY --exclude=frontend --exclude=rust --exclude=docs --exclude=**/node_modules --exclude=**/target . .
 
-# Copy source code after dependency resolution so this layer is the normal
-# invalidation boundary for application changes.
-COPY . .
-
-# Build the application. The named caches are shared with go-deps and with other
+# Build the application. Modules come from the go-deps layer; a module cache
+# mount here would hide that layer. The compile cache is shared with other
 # foundation projects on the same Docker builder.
-RUN --mount=type=cache,id=${CACHE_NAMESPACE}-gomod,target=/go/pkg/mod,sharing=locked \
-    --mount=type=cache,id=${CACHE_NAMESPACE}-gobuild,target=/root/.cache/go-build,sharing=locked \
+RUN --mount=type=cache,id=${CACHE_NAMESPACE}-gobuild,target=/root/.cache/go-build,sharing=locked \
     go run ./cmd/docgen > /tmp/openapi.json && \
     CGO_ENABLED="${CGO_ENABLED:-0}" go build \
     -trimpath \
@@ -126,7 +128,7 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
 CMD ["./server"]
 
 # --- Frontend Builder ---
-FROM node:22-alpine AS frontend-builder
+FROM node:24-alpine AS frontend-builder
 
 ARG CACHE_NAMESPACE
 

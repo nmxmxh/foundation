@@ -1,4 +1,4 @@
-package httpapi
+package transferroute
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/bulk"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/domainerr"
 	apperrors "github.com/nmxmxh/ovasabi_foundation/server-kit/go/errors"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/httpapi"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/metadata"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/registry"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/security"
@@ -38,8 +39,8 @@ const (
 	headerChunkSHA256    = "X-Chunk-SHA256"
 )
 
-// ResumableTransferConfig parameterizes MakeResumableTransferRoutes.
-type ResumableTransferConfig struct {
+// ResumableConfig parameterizes NewResumable.
+type ResumableConfig struct {
 	// BasePath is the create endpoint, e.g. "/media/upload". The status/patch
 	// endpoints are mounted at BasePath + "/{transfer_id}". Required.
 	BasePath string
@@ -50,7 +51,7 @@ type ResumableTransferConfig struct {
 	Description string
 	// Manager owns the ephemeral progress lane and the durable bookends.
 	// Required.
-	Manager TransferManager
+	Manager Manager
 	// Bulk owns the durable byte/part plane. Required.
 	Bulk ResumableByteStore
 	// MaxChunkBytes hard-caps a single PATCH body (CP-02/CP-18). Required, > 0.
@@ -76,10 +77,10 @@ type ResumableManifestResponse struct {
 	ManifestKey string `json:"manifest_key"`
 }
 
-// MakeResumableTransferRoutes returns the create (POST), status (HEAD), and
+// NewResumable returns the create (POST), status (HEAD), and
 // chunk (PATCH) routes for a resumable upload. The byte plane is delegated to
 // bulk; the transfer Manager mirrors progress and emits the durable bookends.
-func MakeResumableTransferRoutes(cfg ResumableTransferConfig, opts ...RouteOption) ([]registry.HTTPRoute, error) {
+func NewResumable(cfg ResumableConfig, opts ...httpapi.RouteOption) ([]registry.HTTPRoute, error) {
 	if err := validateResumableConfig(&cfg); err != nil {
 		return nil, err
 	}
@@ -116,7 +117,7 @@ func MakeResumableTransferRoutes(cfg ResumableTransferConfig, opts ...RouteOptio
 	}, nil
 }
 
-func validateResumableConfig(cfg *ResumableTransferConfig) error {
+func validateResumableConfig(cfg *ResumableConfig) error {
 	if strings.TrimSpace(cfg.BasePath) == "" {
 		return fmt.Errorf("resumable transfer base path is required")
 	}
@@ -142,13 +143,13 @@ func validateResumableConfig(cfg *ResumableTransferConfig) error {
 }
 
 type resumableHandler struct {
-	cfg      ResumableTransferConfig
+	cfg      ResumableConfig
 	basePath string
 }
 
 // create initiates a durable bulk transfer and begins the progress lane.
 func (h *resumableHandler) create(w http.ResponseWriter, r *http.Request) {
-	ctx := ContextWithRequestMetadata(r)
+	ctx := httpapi.ContextWithRequestMetadata(r)
 	total, err := parseNonNegativeHeader(r, headerUploadLength)
 	if err != nil {
 		writeResumableValidation(w, "invalid_upload_length", "Upload-Length header must be a non-negative integer")
@@ -179,7 +180,7 @@ func (h *resumableHandler) create(w http.ResponseWriter, r *http.Request) {
 	location := h.basePath + "/" + transferID
 	w.Header().Set("Location", location)
 	w.Header().Set(headerChunkSize, strconv.FormatInt(plan.ChunkSize, 10))
-	WriteJSON(w, http.StatusCreated, CreateResumableResponse{
+	httpapi.WriteJSON(w, http.StatusCreated, CreateResumableResponse{
 		TransferID:    transferID,
 		CorrelationID: plan.CorrelationID,
 		ChunkSize:     plan.ChunkSize,
@@ -190,7 +191,7 @@ func (h *resumableHandler) create(w http.ResponseWriter, r *http.Request) {
 // status answers a HEAD probe with the current resume offset so a client can
 // continue from exactly where it left off.
 func (h *resumableHandler) status(w http.ResponseWriter, r *http.Request) {
-	ctx := ContextWithRequestMetadata(r)
+	ctx := httpapi.ContextWithRequestMetadata(r)
 	transferID := strings.TrimSpace(r.PathValue("transfer_id"))
 	st, err := h.cfg.Bulk.Status(ctx, transferID)
 	if err != nil {
@@ -211,7 +212,7 @@ func (h *resumableHandler) status(w http.ResponseWriter, r *http.Request) {
 // patch accepts one chunk at a declared offset, mirrors progress, and finalizes
 // the transfer once the byte plane reports full coverage.
 func (h *resumableHandler) patch(w http.ResponseWriter, r *http.Request) {
-	ctx := ContextWithRequestMetadata(r)
+	ctx := httpapi.ContextWithRequestMetadata(r)
 	transferID := strings.TrimSpace(r.PathValue("transfer_id"))
 	chunk, herr := h.parseChunk(r)
 	if herr != nil {
@@ -273,7 +274,7 @@ func (h *resumableHandler) respondAfterChunk(ctx context.Context, w http.Respons
 		return
 	}
 	w.Header().Set(headerUploadComplete, "?1")
-	WriteJSON(w, http.StatusOK, ResumableManifestResponse{
+	httpapi.WriteJSON(w, http.StatusOK, ResumableManifestResponse{
 		TransferID:  transferID,
 		RootSHA256:  manifest.RootSHA256,
 		TotalSize:   manifest.TotalSize,

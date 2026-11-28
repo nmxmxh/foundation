@@ -14,6 +14,19 @@ const idxPanicState :UInt32 = 4;
 const idxDiagnosticsWritten :UInt32 = 5;
 const idxRuntimeTick :UInt32 = 6;
 const idxVisibilityState :UInt32 = 7;
+const idxHostWaiting :UInt32 = 8;
+const idxKernelWaiting :UInt32 = 9;
+
+# A waiter slot (idxHostWaiting, idxKernelWaiting) holds one of three states.
+#
+# Each side writes waiterActive when it starts, waiterParked before it sleeps,
+# and waiterActive again when it wakes. A peer built before these slots existed
+# never writes them, so the slot stays at waiterUnknown. A waker that reads
+# waiterUnknown cannot tell an old peer from an idle one, so it always rings the
+# doorbell. Only waiterActive lets a waker skip the doorbell.
+const waiterUnknown :UInt32 = 0;
+const waiterParked :UInt32 = 1;
+const waiterActive :UInt32 = 2;
 
 # The route names the unit for an exchange that has no side channel to carry it.
 #

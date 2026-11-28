@@ -651,4 +651,73 @@ describe("releasing what the host holds", () => {
       }
     }
   });
+
+  it("reuses cached bind groups for identical pooled buffers and pipelines", async () => {
+    const device = createFakeGpuDevice() as any;
+    let bindGroupCount = 0;
+    const origCreateBindGroup = device.createBindGroup;
+    device.createBindGroup = (desc: any) => {
+      bindGroupCount += 1;
+      return origCreateBindGroup(desc);
+    };
+    const host = await RuntimeWebGpuHost.create({ device });
+    const arena = RuntimeSharedArena.create({ arenaBytes: 1024 * 1024 });
+    const d = arena.allocate(64);
+    arena.writeSlabReady(d.id, new Uint8Array(64).fill(7));
+    const kernel = { shader: PASSTHROUGH_U32_SHADER, dataPolicy: "gpu-resident" as const };
+
+    const r1 = await host.dispatchArenaBatch(arena, [d.id], kernel);
+    host.releaseResource(r1.resources.output!.id);
+    const r2 = await host.dispatchArenaBatch(arena, [d.id], kernel);
+    host.releaseResource(r2.resources.output!.id);
+
+    expect(bindGroupCount).toBe(1);
+    host.dispose();
+  });
+
+  it("batches chained arena and resident compute passes into one queue.submit", async () => {
+    const device = createFakeGpuDevice() as any;
+    let submits = 0;
+    const origSubmit = device.queue.submit;
+    device.queue.submit = (cmds: any[]) => {
+      submits += 1;
+      origSubmit(cmds);
+    };
+    const host = await RuntimeWebGpuHost.create({ device });
+    const arena = RuntimeSharedArena.create({ arenaBytes: 1024 * 1024 });
+    const d = arena.allocate(16);
+    arena.writeSlabReady(d.id, new Uint8Array([1, 2, 3, 4]));
+    const kernel = { shader: PASSTHROUGH_U32_SHADER };
+
+    const batch = host.beginComputeBatch();
+    const out1 = await batch.recordArenaPass(arena, [d.id], kernel);
+    const out2 = await batch.recordResidentPass(out1.id, kernel);
+    const out3 = await batch.recordResidentPass(out2.id, kernel);
+    expect(submits).toBe(0);
+
+    const submitted = batch.submit();
+    expect(submits).toBe(1);
+    expect(submitted.passCount).toBe(3);
+
+    const materialized = await host.materializeResourceToArena(arena, out3.id);
+    expect(materialized.descriptors).toHaveLength(1);
+    expect([...arena.readSlabView(d.id)]).toEqual([1, 2, 3, 4]);
+    host.dispose();
+  });
+
+  it("evicts rejected pipeline promises so subsequent compiles recover", async () => {
+    const device = createFakeGpuDevice() as any;
+    let attempts = 0;
+    device.createComputePipelineAsync = async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("transient compile failure");
+      return { getBindGroupLayout: () => ({}) };
+    };
+    const host = await RuntimeWebGpuHost.create({ device });
+    const kernel = { shader: PASSTHROUGH_U32_SHADER };
+    await expect(host.prewarmKernel(kernel)).rejects.toThrow(/transient/);
+    await expect(host.prewarmKernel(kernel)).resolves.toBeUndefined();
+    expect(attempts).toBe(2);
+    host.dispose();
+  });
 });

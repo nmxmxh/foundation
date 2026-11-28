@@ -19,7 +19,7 @@ pre-answered questions without scanning multiple files.
 | **Bulk** | `server-kit/go/bulk` — bounded large-payload and resumable multipart upload helpers with idempotent part replay. | `transfer_lane.md` |
 | **Cap'n Proto** | Zero-copy serialization format used for runtime contracts: SAB layouts, syscalls, compute capsules, and chunk descriptors. | `runtime_sab_capnp_contracts.md` |
 | **Capability planner** | Runtime decision layer that selects an eligible execution lane from workload shape, trust, locality, platform capability, deadline, budgets, and fallback requirements while preserving the visible contract. | `runtime_foundation.md` |
-| **Chain** | `server-kit/go/chain` — worker chain helpers for bounded multi-step job composition. | `coding_practices.md` |
+| **Chain** | `server-kit/go/chain` — bounded parallel fan-out of operations with critical-failure checks. No fleet app uses it yet. | `coding_practices.md` |
 | **Circuit breaker** | `server-kit/go/circuitbreaker` — fault tolerance pattern that stops calling a failing dependency after a threshold, auto-recovering after a timeout. | `foundation_guide.md` |
 | **ColumnarTable** | `server-kit/go/hermes.ColumnarTable` — contiguous Arrow-style columnar serving table (Go heap vectors) with indexed primary key lookup and zero-copy `ColumnarRowView` accessors. The cache is scoped per tenant and table shape. | `hermes_read_modes.md` |
 | **Command bus** | `createCommandBus` in `@ovasabi/runtime-transport` — resolves an event type to a route and dispatches it over HTTP or WebSocket. | `frontend_command_registry.md` |
@@ -50,7 +50,7 @@ pre-answered questions without scanning multiple files.
 | **Idempotency key** | Token carried on mutating commands ensuring retries and duplicate deliveries do not duplicate durable side effects. | `foundation_nervous_system.md` |
 | **Intelligence** | `server-kit/go/intelligence` — registry-level signal extraction: keyword hints, graph edges, entity references, and relevance vectors. | `ai_practices.md` |
 | **Lexicographical timestamp trap** | The ordering defect where ASCII space (32) sorts before 'T' (84), causing space-delimited timestamps to sort before ISO-8601 timestamps on the same date. | `database_practices.md` |
-| **Kernellane** | `server-kit/go/kernellane` — native Rust/FFI/SHM compute lane dispatch with descriptor management and schema validation. | `runtime_foundation.md` |
+| **Kernellane** | `server-kit/go/kernellane` — OS-kernel I/O lanes with portable fallbacks: reflink and `copy_file_range` copies, hole punching, MPTCP, `SO_REUSEPORT`. Native compute dispatch is `runtime-sdk/go/runtimehost`, not this package. | `performance_practices.md` |
 | **Lifecycle manifest** | Machine-readable JSON at `docs/references/lifecycle/lifecycle_contract.json` derived from protobuf request/response pairs. | `foundation_nervous_system.md` |
 | **Managed scaffold** | Files generated and synchronized from `templates/scaffold.manifest.tsv` — Makefile, CI, Docker, config, checks, and baseline wiring. | `foundation_architecture_contract.md` |
 | **Maplet** | `server-kit/go/metadata` — approximate cuckoo-hashed key-value tables (`WideMaplet`, `CountingMaplet`, `LatticeMaplet`). Absent keys can match and stored keys can alias. Never use one for authorization, rate limits, routing, or deduplication. | `coding_practices.md` 20c |
@@ -107,28 +107,28 @@ pre-answered questions without scanning multiple files.
 
 | Package | What | Why | Contract / Invariant | Key Types | Practice Rules |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `auth` | RBAC and JWT context | Derive tenant/user from trusted claims | Tenant never from client | `OrgIDFromContext` | CP-20 |
+| `auth` | JWT issue and validation | Trusted claims | Tenant comes from `security`, never from the client | `JWTManager`, `ParseBearerToken` | CP-20 |
 | `bulk` | Resumable multipart uploads | Survive dropped connections | Idempotent part replay | `Manager`, `Plan` | CP-02, CP-18 |
 | `cache` | Cache-aside with TTL | Reduce DB pressure | Tag-based invalidation | `GetOrSet`, `Invalidator` | CP-07 |
-| `chain` | Worker job composition | Bounded multi-step workflows | Each step bounded | `Chain`, `Step` | CP-02, CP-24 |
+| `chain` | Parallel fan-out | Run independent operations together | Bounded by the operation count; caller-owned results | `RunParallel`, `RunParallelInto`, `HasCriticalFailure` | CP-02, CP-24 |
 | `circuitbreaker` | Fault tolerance | Stop cascading failures | Half-open recovery | `Execute`, `ExecuteWithFallback` | CP-02 |
-| `compress` | Response compression | Reduce bandwidth | Disabled with secrets | `Middleware` | CP-33 |
+| `compress` | Codecs and response compression | Reduce bandwidth | Decode size is always bounded | `HTTPMiddleware`, `NewStreamingCompressor` | CP-33 |
 | `contracttest` | Lifecycle verification | Prove event contracts | Requested before terminal | `VerifyCommandLifecycle` | TE-10 |
-| `database` | PostgreSQL helpers | Timeouts, pools, tx discipline | Source of truth | `Executor` | CP-04 |
+| `database` | PostgreSQL helpers | Timeouts, pools, tx discipline | Source of truth | `Connect`, `BeginTx`, `Classify` | CP-04 |
 | `degradation` | Graceful fallback | Handle dependency loss | Auto state transitions | `Manager`, `Sentinel` | CP-02 |
-| `domainerr` | Domain error helpers | Typed business errors | Maps to HTTP status | `DomainError` | CP-04 |
+| `domainerr` | Domain error helpers | Typed business errors | Maps to HTTP status | `New`, `KindOf`, `WriteHTTP` | CP-04 |
 | `errors` | Error taxonomy | Categorized error codes | HTTP mapping | `New`, `CodeNotFound` | CP-04 |
-| `eventlog` | Lifecycle evidence | Append-only audit | Never mutable | `Append`, `Query` | CP-12 |
+| `eventlog` | Durable fact outbox | Postgres to Redis Streams delivery | Unique event ID; settled rows are archived | `Append`, `FetchPending`, `Maintain` | CP-12 |
 | `events` | Event bus | Decoupled communication | Pattern matching | `Bus`, `Envelope` | CP-10 |
 | `extension` | Typed payloads | Zero-copy event data | Direct struct serialization | `Value`, `Object` | CP-07 |
 | `featureflags` | Feature toggles | Safe rollouts | Percentage + targeting | `IsEnabled` | CP-22 |
-| `graceful` | Response formatting | Consistent envelopes | Context cancellation aware | `Handler`, `Emit` | CP-04 |
+| `graceful` | Response formatting | Consistent envelopes | Context cancellation aware | `Handler`, `EmitEvent` | CP-04 |
 | `healthcheck` | Health probes | Dependency readiness | Concurrent checks | `AddCheck`, `Handler` | CP-22 |
-| `hermes` | Hot projection reads | Reduce DB load | Bounded, falls back to PG | `Store`, `Partition` | CP-02 |
+| `hermes` | Hot projection reads | Reduce DB load | Bounded, falls back to PG | `Store`, `ApplyEnvelope`, `AddCommitSource` | CP-02 |
 | `httpapi` | Route generation | Event→HTTP mapping | Route catalog projection | `MakeEventRoute` | CP-18 |
 | `intelligence` | Signal extraction | Graph/relevance hints | Bounded, drop under pressure | `Signal` | CP-02 |
-| `kernellane` | Native compute dispatch | Rust/FFI/SHM | Descriptor validation | `Dispatch` | CP-09 |
-| `metadata` | Request context | Identity propagation | Survives all lanes | `WithCorrelationID` | CP-12 |
+| `kernellane` | OS-kernel I/O lanes | Copy, reclaim, and listen without extra userspace work | Every lane has a byte-identical portable fallback | `CloneFile`, `CopyFile`, `PunchHole`, `NewReclaimer`, `ReusePortListenConfig` | CP-09 |
+| `metadata` | Request context | Identity propagation | Survives all lanes | `FromContext`, `IntoContext`, `EnsureCorrelation` | CP-12 |
 | `money` | Financial arithmetic | Integer minor units | No floats for money | `Amount`, `Add` | CP-05 |
 | `objectstore` | Object storage | Tenant-scoped keys | Streaming put/get | `PutStream`, `GetRange` | CP-23 |
 | `observability` | Metrics/traces | System inspection | Bounded ring collector | `RecordTrace` | CP-34 |
@@ -136,14 +136,14 @@ pre-answered questions without scanning multiple files.
 | `projectiongw` | Projection HTTP gateway | Read surface for Hermes | Tenant-scoped queries | `Handler` | CP-20 |
 | `redis` | Redis client | Coordination/cache | Not durable truth | `Client` | TE-13 |
 | `registry` | Route dispatch | Central HTTP routing | Validates method/path/event | `Register`, `HTTPRoute` | CP-18 |
-| `resilience` | Dependency coordination | Unified health model | All deps registered | `Register`, `Status` | CP-22 |
+| `resilience` | Dependency coordination | Unified health model | All deps registered | `New`, `Execute`, `HealthHandler` | CP-22 |
 | `retry` | Retry policies | Handle transients | Bounded attempts + jitter | `Do`, `NewPolicy` | CP-02 |
-| `security` | Auth middleware | Trust boundaries | PQ TLS helpers | `ApplyPostQuantumTLS` | CP-20, CP-33 |
+| `security` | Auth middleware | Trust boundaries | Tenant only from verified context | `GetOrganizationIDFromContext`, `GetUserIDFromContext`, `ApplyPostQuantumTLS` | CP-20, CP-33 |
 | `transfer` | Transfer lifecycle | Progress + bookends | Monotonic, bounded | `Tracker`, `Manager` | CP-02, CP-10 |
 | `versioning` | API versioning | Backward compat | Deprecation headers | `HandleVersion` | CP-12 |
 | `worker` | Background jobs | Bounded async work | River-backed, correlation | `Register`, `Enqueue` | CP-02, CP-35 |
 | `wsmetrics` | WebSocket metrics | Socket observability | Bounded counters | `Collector` | CP-34 |
-| `wsrouting` | WebSocket routing | Topic-based fanout | Exact/prefix topics | `Route`, `Fanout` | CP-17 |
+| `wsrouting` | WebSocket routing across instances | Deliver to the node that holds a socket | Exact, bounded route caches; opt-in through `httpserver` `WithRouter` | `Router`, `SecureRouteMaplet` | CP-17 |
 
 ### Frontend packages (TypeScript)
 
@@ -212,7 +212,7 @@ Check `templates/scaffold.manifest.tsv`. If the file has mode `overwrite` or `fo
 `<domain>:<action>[:vN]:requested`, `<domain>:<action>[:vN]:success`, `<domain>:<action>[:vN]:failed`. The versioned form (`:vN:`) is preferred for new contracts. See `foundation_nervous_system.md`.
 
 **Q: Where does tenant scope come from?**
-From authenticated context via `auth.OrgIDFromContext(ctx)`. Never from client-supplied `organization_id`. The scope must remain stable through request → worker → event → projection. See invariant #2 `TenantScopeStable`.
+From authenticated context via `security.GetOrganizationIDFromContext(ctx)`. Never from client-supplied `organization_id`. The scope must remain stable through request → worker → event → projection. See invariant #2 `TenantScopeStable`.
 
 **Q: When should I use Hermes vs direct DB?**
 Hermes is for hot operational reads where bounded staleness is acceptable (dashboards, fanout, repeated lookups). Direct DB is for durable truth, writes, and reads requiring strict consistency. Hermes falls back to DB when stale. **WARNING**: Do NOT use Hermes for writes, strict transaction consistency, or financial reconciliation. Writes must go directly to the relational database. See `hermes_hotplane.md` and `hermes_read_modes.md`.
@@ -232,7 +232,7 @@ Create `server-kit/go/<package>/` with implementation and tests. Add to `go.mod`
 Create a crate under the project's `rust/crates/` implementing `ovrt_unit::RuntimeUnit` (a validated `RuntimeUnitDescriptor` plus `run`). Expose the lanes: a stdio bin via `ovrt_native::serve_stdio`, FFI via `ovrt_ffi::export_runtime_ffi!`, WASM via `make build-rust-wasm` + `wasm-manifest`. Integrate from Go through `runtimehost.NewProcessPool`/`NewFFIPool` and add a runtimehost integration test for at least one native lane. Full walkthrough: `rust_unit_guide.md`.
 
 **Q: How do I add a new transfer/upload route?**
-Use `httpapi.MakeTransferRoute` for simple streaming uploads or `httpapi.MakeResumableTransferRoutes` for resumable multipart. Both require a `transfer.Manager` and `objectstore.Store`. See `transfer_lane.md`.
+Use `transferroute.New` (package `server-kit/go/httpapi/transferroute`) for simple streaming uploads. Use `transferroute.NewResumable` for resumable multipart uploads. Both require a `transfer.Manager`. `New` also requires an `objectstore.Store`, and `NewResumable` requires a `bulk.Manager`. See `transfer_lane.md`.
 
 **Q: How do I generate the frontend route registry?**
 Run `make communication-contracts` in the app or `make generate-contracts` in Foundation core. This runs `docgen route-catalog` → `generate_frontend_commands.mjs` → `runtimeRoutes.ts`. See `frontend_command_registry.md`.

@@ -90,10 +90,19 @@ impl DispatchRequest {
         if stats.ewma_ns == 0 {
             return None;
         }
+        if stats.inflight == 0 {
+            return Some(stats.ewma_ns);
+        }
         let concurrency = match stats.max_concurrency.max(descriptor.max_concurrency) {
             0 => 1,
             value => value,
         };
+        let c64 = u64::from(concurrency);
+        if let Some(scale) = c64.checked_add(u64::from(stats.inflight)) {
+            if let Some(num) = stats.ewma_ns.checked_mul(scale) {
+                return Some(num / c64);
+            }
+        }
         let c = u128::from(concurrency);
         let num = u128::from(stats.ewma_ns).saturating_mul(c + u128::from(stats.inflight));
         let expected = num / c;
@@ -569,5 +578,39 @@ mod tests {
 
         // Verify absent key
         assert_eq!(maplet.lookup(999999), None, "absent key must return None");
+    }
+
+    #[test]
+    fn expected_latency_fast_path_matches_u128_reference() {
+        let req = request(u64::MAX);
+        for &ewma_ns in &[0u64, 1, 1_000, u64::MAX / 2, u64::MAX] {
+            for &inflight in &[0u32, 1, 7, u32::MAX] {
+                for &max_c in &[0u32, 1, 4, u32::MAX] {
+                    let s = DispatchLaneStats {
+                        ewma_ns,
+                        inflight,
+                        max_concurrency: max_c,
+                        last_tick_seen: TICK,
+                    };
+                    let d = lane(0);
+                    let got = req.expected_latency_ns(&s, &d);
+                    let expected = if ewma_ns == 0 {
+                        None
+                    } else {
+                        let c = u128::from(if max_c.max(d.max_concurrency) == 0 {
+                            1
+                        } else {
+                            max_c.max(d.max_concurrency)
+                        });
+                        let num = u128::from(ewma_ns).saturating_mul(c + u128::from(inflight));
+                        Some((num / c).min(u128::from(u64::MAX)) as u64)
+                    };
+                    assert_eq!(
+                        got, expected,
+                        "mismatch for ewma={ewma_ns}, inflight={inflight}, max_c={max_c}"
+                    );
+                }
+            }
+        }
     }
 }

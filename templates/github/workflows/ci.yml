@@ -17,6 +17,10 @@ env:
   # below cannot read this — the env context is unavailable there — so its
   # image tag is pinned separately; the consistency check keeps them equal.
   POSTGRES_VERSION: "18"
+  # Pinned tools. "latest" made two runs of the same commit lint differently.
+  # GOLANGCI_LINT_VERSION must match the "version: 2" config in .golangci.yml.
+  GOLANGCI_LINT_VERSION: "v2.12.2"
+  MIGRATE_VERSION: "v4.17.0"
   # Customize these for your project
   PROJECT_NAME: "{{PROJECT_NAME}}"
   TEST_DB_NAME: "{{PROJECT_NAME}}_test"
@@ -92,7 +96,7 @@ jobs:
       #   run: make proto
 
       - name: Install migration tool
-        run: go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
+        run: go install -tags 'postgres' "github.com/golang-migrate/migrate/v4/cmd/migrate@${MIGRATE_VERSION}"
 
       - name: Run database migrations
         env:
@@ -129,9 +133,9 @@ jobs:
           fail_ci_if_error: false
 
       - name: Run linter
-        uses: golangci/golangci-lint-action@v6
+        uses: golangci/golangci-lint-action@v8
         with:
-          version: latest
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
           args: --timeout=10m
 
       - name: Capture delivery metrics event
@@ -146,45 +150,32 @@ jobs:
           path: delivery-metrics/ci-event.json
           retention-days: 30
 
-  build:
-    name: Build
-    runs-on: ubuntu-latest
-    needs: test
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v5
-
-      - name: Set up Go
-        uses: actions/setup-go@v6
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-
-      - name: Build binary
-        run: |
-          CGO_ENABLED=0 go build -ldflags="-s -w" -o ./bin/server ./cmd/server
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v5
-        with:
-          name: server-binary
-          path: ./bin/server
-          retention-days: 7
-
-  # Publishes the service image to GHCR so deployment hosts pull a prebuilt
-  # image instead of compiling on the box that runs it. A host-side build runs
-  # Go, Rust, and Vite concurrently next to the live instance and OOM-kills
+  # Publishes the service images to GHCR so deployment hosts pull prebuilt
+  # images instead of compiling on the box that runs them. A host-side build
+  # runs Go, Rust, and Vite concurrently next to the live instance and OOM-kills
   # deploys on small machines. See docs/foundation_tooling.md, "Deployment
   # lane: host-build footprint".
+  #
+  # One image per Dockerfile target. Without an explicit target, buildx builds
+  # the last stage, which is the nginx frontend, so the server image was never
+  # published. There is no separate binary job: the image build is the build.
   docker:
-    name: Docker Build and Publish
+    name: Docker Build and Publish (${{ matrix.target }})
     runs-on: ubuntu-latest
     needs: test
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
     permissions:
       contents: read
       packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # `final` runs both ./server and ./worker.
+          - target: final
+            image_suffix: ""
+          - target: frontend
+            image_suffix: "-frontend"
 
     steps:
       - name: Checkout code
@@ -205,7 +196,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ github.repository }}
+          images: ghcr.io/${{ github.repository }}${{ matrix.image_suffix }}
           tags: |
             type=sha,format=long
             type=ref,event=branch
@@ -214,8 +205,10 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
+          target: ${{ matrix.target }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # One cache scope per target, so the two builds do not evict each other.
+          cache-from: type=gha,scope=${{ matrix.target }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target }}

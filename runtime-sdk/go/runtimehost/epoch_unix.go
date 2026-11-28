@@ -153,11 +153,23 @@ func observeEpoch(slot *uint32) uint32 {
 const epochFallbackWake = 5 * time.Millisecond
 
 func waitForEpochChange(slot *uint32, previous uint32, policy epochWaitPolicy, peerAlive func() bool, doorbell <-chan struct{}) (uint32, error) {
+	return waitForEpochChangeWithWaiter(slot, nil, previous, policy, peerAlive, doorbell)
+}
+
+func waitForEpochChangeWithWaiter(slot *uint32, waiterSlot *uint32, previous uint32, policy epochWaitPolicy, peerAlive func() bool, doorbell <-chan struct{}) (uint32, error) {
 	for i := 0; i < policy.spinIterations; i++ {
 		if current := observeEpoch(slot); current != previous {
 			return current, nil
 		}
 		runtime.Gosched()
+	}
+
+	// Parked only for the sleep phase. On exit the slot goes back to
+	// WAITER_ACTIVE, never to WAITER_UNKNOWN: unknown makes the peer ring the
+	// doorbell on every publish, as it must for a peer built before these slots.
+	if waiterSlot != nil {
+		atomic.StoreUint32(waiterSlot, generated.WAITER_PARKED)
+		defer atomic.StoreUint32(waiterSlot, generated.WAITER_ACTIVE)
 	}
 
 	deadline := time.Now().Add(policy.timeout)
@@ -241,6 +253,13 @@ func waitForKernelReady(raw []byte, policy epochWaitPolicy, peerAlive func() boo
 	if err != nil {
 		return err
 	}
+	// Announce waiter-slot support before the first exchange. A kernel that
+	// reads WAITER_UNKNOWN here rings the doorbell on every reply.
+	hostWaiting, err := epochSlot(raw, generated.IDX_HOST_WAITING)
+	if err != nil {
+		return err
+	}
+	atomic.StoreUint32(hostWaiting, generated.WAITER_ACTIVE)
 	// Against zero rather than a snapshot: the host created this mapping zeroed,
 	// so any non-zero value is the kernel having announced itself.
 	if _, err := waitForEpochChange(slot, 0, policy, peerAlive, doorbell); err != nil {

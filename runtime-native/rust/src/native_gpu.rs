@@ -1198,4 +1198,65 @@ mod tests {
             registry.acquire_slot(handle, &owner()).expect_err("retired handle must stay expired");
         }
     }
+
+    #[test]
+    fn slot_hot_path_concurrent_acquire_signal_release_and_tenant_rejection() {
+        use std::sync::Arc;
+        use std::thread;
+
+        let registry = Arc::new(NativeGpuHandleRegistry::new(8));
+        let mut handles = Vec::new();
+        for idx in 0..4 {
+            let mut desc = descriptor();
+            desc.id = format!("frame-concurrent-{idx}");
+            let scope = NativeGpuOwnerScope::new(format!("tenant-{idx}"), "camera-plugin", "gpu-0")
+                .expect("scope");
+            registry.register_stub(desc.clone(), scope.clone(), idx as u64 + 1, 10).expect("reg");
+            handles.push((registry.slot_handle(&desc.id).expect("handle"), scope));
+        }
+
+        let mut threads = Vec::new();
+        for (idx, (handle, scope)) in handles.iter().cloned().enumerate() {
+            let reg = Arc::clone(&registry);
+            let wrong =
+                NativeGpuOwnerScope::new("tenant-other", "camera-plugin", "gpu-0").expect("wrong");
+            threads.push(thread::spawn(move || {
+                for step in 0..200u64 {
+                    assert_eq!(reg.acquire_slot(handle, &scope).expect("acq"), 2);
+                    let snap = reg.signal_fence_slot(handle, &scope, step + 1).expect("sig");
+                    assert_eq!(snap.fence_id, idx as u64 + 1);
+                    let err = reg.acquire_slot(handle, &wrong).expect_err("wrong tenant");
+                    assert_eq!(err.code, NativeErrorCode::NativeGpuUnauthorized);
+                    let rel = reg.release_slot(handle, &scope).expect("rel");
+                    assert!(!rel.removed);
+                    assert_eq!(rel.remaining_refs, 1);
+                }
+            }));
+        }
+        for t in threads {
+            t.join().expect("worker");
+        }
+        for (handle, scope) in handles {
+            let rel = registry.release_slot(handle, &scope).expect("final release");
+            assert!(rel.removed);
+        }
+    }
+
+    #[test]
+    fn lookups_reject_a_malformed_owner_scope_before_the_owner_compare() {
+        // Defense in depth: the public constructor validates, so only this module
+        // can build an invalid scope. Lookups must still refuse it as malformed.
+        let registry = NativeGpuHandleRegistry::new(4);
+        registry.register_stub(descriptor(), owner(), 1, 0).expect("register");
+        let handle = registry.slot_handle("frame-1").expect("handle");
+        let malformed = NativeGpuOwnerScope {
+            tenant_id: String::new(),
+            producer: "camera-plugin".to_string(),
+            device_id: "gpu-0".to_string(),
+        };
+        let slot_error = registry.acquire_slot(handle, &malformed).expect_err("malformed slot scope");
+        assert_eq!(slot_error.code, NativeErrorCode::MalformedFrame);
+        let record_error = registry.acquire("frame-1", &malformed).expect_err("malformed record scope");
+        assert_eq!(record_error.code, NativeErrorCode::MalformedFrame);
+    }
 }

@@ -28,6 +28,11 @@ type Config struct {
 	// ENABLE_PPROF=true flips it on without a rebuild.
 	EnableProfiling bool
 
+	// ReusePort binds the HTTP listener with SO_REUSEPORT, so a new process
+	// can bind before the old one drains. HTTP_REUSE_PORT=true turns it on.
+	// It helps only when both processes share a network namespace.
+	ReusePort bool
+
 	// Database
 	DatabaseURL         string
 	StateStore          string
@@ -130,6 +135,7 @@ func Load() (*Config, error) {
 		RequireAuth:                         getEnvBool("REQUIRE_AUTH", env == "production"),
 		ProtectOperationalEndpoints:         getEnvBool("PROTECT_OPERATIONAL_ENDPOINTS", env == "production"),
 		EnableProfiling:                     getEnvBool("ENABLE_PPROF", false),
+		ReusePort:                           getEnvBool("HTTP_REUSE_PORT", false),
 		DatabaseURL:                         getEnv("DATABASE_URL", ""),
 		StateStore:                          getEnv("STATE_STORE_DRIVER", "postgres"),
 		DBHost:                              getEnv("DB_HOST", ""),

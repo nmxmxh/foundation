@@ -71,8 +71,7 @@ impl RuntimeUnit for SampledUnit {
 
         // Every completion issues its own click so heartbeats track real
         // work; reading without advancing would stamp the stale sentinel.
-        let _ = self.block.advance_tick()?;
-        let tick = self.block.tick_now()?;
+        let tick = self.block.advance_tick()?.wrapping_add(1);
         claim.0.record_completion(sample_ns, tick);
         result
     }

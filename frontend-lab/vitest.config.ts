@@ -16,6 +16,56 @@ const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
  * styled-components splits the theme context. `dedupe` pins them to this lab's
  * single copy.
  */
+const createWywPlugin = () => {
+  const plugin = wyw({
+    include: ["**/ui-minimal/ts/src/**/*.{ts,tsx}", "**/frontend-lab/linaria/**/*.{ts,tsx}"],
+    prefixer: false,
+  });
+  const origConfigureServer = plugin.configureServer;
+  if (typeof origConfigureServer === "function") {
+    plugin.configureServer = function (server) {
+      if (!server.httpServer) {
+        // Vitest's jsdom/node Vite servers have no httpServer, so wyw's
+        // `httpServer.once("close", disposeEvalBrokers)` never fires.
+        const closeListeners: Array<() => void> = [];
+        const proxyServer = new Proxy(server, {
+          get(target, prop, receiver) {
+            if (prop === "httpServer") {
+              return {
+                once(event: string, fn: () => void) {
+                  if (event === "close") closeListeners.push(fn);
+                },
+              };
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        });
+        const origClose = server.close.bind(server);
+        server.close = async () => {
+          for (const fn of closeListeners) fn();
+          return origClose();
+        };
+        return origConfigureServer.call(this, proxyServer);
+      }
+      return origConfigureServer.call(this, server);
+    };
+  }
+  return plugin;
+};
+
+const domWywVirtualCssStubPlugin = () => ({
+  name: "lab:dom-wyw-css-stub",
+  enforce: "pre" as const,
+  resolveId(id: string) {
+    if (/\.wyw-in-js\.css(?:\?.*)?$/.test(id)) return `\0wyw-css-stub:${id}`;
+    return undefined;
+  },
+  load(id: string) {
+    if (id.startsWith("\0wyw-css-stub:")) return "export default '';";
+    return undefined;
+  },
+});
+
 const shared = {
   /*
    * ui-minimal's styles are extracted at build time by Linaria (research doc
@@ -23,13 +73,12 @@ const shared = {
    * `styled` throws if it ever runs untransformed. Vendor prefixes are off —
    * every engine the products target reads unprefixed properties, and the
    * prefixes were pure bytes.
+   *
+   * Vitest projects instantiate their own wyw plugin so each project's Vite
+   * server and eval broker stay isolated; non-Vitest Vite callers (profile
+   * scripts) use the root plugin below.
    */
-  plugins: [
-    wyw({
-      include: ["**/ui-minimal/ts/src/**/*.{ts,tsx}", "**/frontend-lab/linaria/**/*.{ts,tsx}"],
-      prefixer: false,
-    }),
-  ],
+  plugins: process.env.VITEST ? [] : [createWywPlugin()],
   resolve: {
     // Exact matches: a prefix alias for the package would swallow its sub-entries.
     alias: [
@@ -61,6 +110,8 @@ export default defineConfig({
   test: {
     projects: [
       {
+        resolve: shared.resolve,
+        plugins: [],
         test: {
           name: "ssr",
           environment: "node",
@@ -73,6 +124,9 @@ export default defineConfig({
         },
       },
       {
+        resolve: shared.resolve,
+        server: shared.server,
+        plugins: [domWywVirtualCssStubPlugin(), createWywPlugin()],
         test: {
           name: "dom",
           environment: "jsdom",
@@ -80,6 +134,9 @@ export default defineConfig({
         },
       },
       {
+        resolve: shared.resolve,
+        server: shared.server,
+        plugins: [createWywPlugin()],
         test: {
           name: "browser",
           include: ["src/browser/**/*.test.{ts,tsx}"],
@@ -92,6 +149,9 @@ export default defineConfig({
         },
       },
       {
+        resolve: shared.resolve,
+        server: shared.server,
+        plugins: [createWywPlugin()],
         test: {
           name: "gpu",
           include: ["src/gpu/**/*.test.{ts,tsx}"],

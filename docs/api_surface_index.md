@@ -16,21 +16,22 @@ Import prefix: `github.com/nmxmxh/ovasabi_foundation/server-kit/go/<pkg>`
 
 | Package | Purpose | Primary Entrypoints |
 | :--- | :--- | :--- |
-| `auth` | Verified tenant and principal extraction | `auth.OrgIDFromContext`, `auth.UserIDFromContext` |
+| `auth` | JWT issue and validation | `auth.JWTManager`, `auth.NewJWTManager`, `auth.ParseBearerToken` |
+| `security` | Verified tenant and principal extraction, capability masks | `security.GetOrganizationIDFromContext`, `security.GetUserIDFromContext`, `security.CapabilityMaskFor` |
 | `bootstrap` | Typed protobuf handler registration | `bootstrap.ProtoHandler`, `bootstrap.TypedServiceHandlers`, `bootstrap.ServiceHandlers` |
 | `contracttest` | Event lifecycle contract verification | `contracttest.NewLifecycleRecorder`, `contracttest.VerifyCommandLifecycle` |
 | `database` | PostgreSQL executors and atomic transactions | `database.DBTX`, `database.QueryOne`, `database.QueryAll`, `database.ExecCommand`, `database.ExecRowsAffected`, `database.AtomicLane`, `database.StateStore` |
 | `domainerr` | Typed domain errors with HTTP mapping | `domainerr.New`, `domainerr.NotFound`, `domainerr.Conflict`, `domainerr.Forbidden` |
-| `errors` | Categorized Foundation error taxonomy | `errors.New`, `errors.Wrap`, `errors.CodeInvalidArgument`, `errors.CodeNotFound` |
-| `events` | Domain event bus and envelopes | `events.EventEmitter`, `events.Envelope`, `events.Bus` |
+| `errors` | Categorized Foundation error taxonomy | `errors.New`, `errors.Wrap`, `errors.CodeValidation`, `errors.CodeNotFound` |
+| `events` | Domain event bus and envelopes | `events.Envelope`, `events.Bus`, `events.NewRedisBus`, `graceful.EventEmitter` |
 | `httpapi` | Declarative HTTP route definitions | `httpapi.MakeEventRoute`, `httpapi.RoutesFromHandlerMap` |
 | `logger` | Redacting context-aware logger | `logger.Logger`, `logger.Install`, `logger.RuntimeConfig` |
-| `metadata` | Correlation, tenant, and request context | `metadata.WithCorrelationID`, `metadata.FromContext`, `metadata.IntoContext` |
-| `money` | Checked minor-unit financial arithmetic (Tier 1) | `money.Money`, `money.Add`, `money.Subtract`, `money.Allocate` |
+| `metadata` | Correlation, tenant, and request context | `httpapi.WithCorrelationMetadata`, `metadata.FromContext`, `metadata.IntoContext` |
+| `money` | Checked minor-unit financial arithmetic (Tier 1) | `money.Money`, `money.Add`, `money.Sub`, `money.Allocate` |
 | `policy` | Object-level authorization rules (Tier 1) | `policy.Evaluate`, `policy.Request` |
 | `projectiongw` | Hermes projection audience and HTTP gateway | `projectiongw.AudienceConfig`, `projectiongw.AudiencePolicy`, `projectiongw.AudiencePerRecord`, `projectiongw.AudienceTenant` |
 | `redis` | Pool-configured Redis client and ranked windows | `redis.ConnectWithOptions`, `redis.BumpRanked`, `redis.TrimRankedWindow`, `redis.Field` |
-| `registry` | Route catalogue and handler dispatch | `registry.HTTPRoute`, `registry.Registry`, `registry.ErrDuplicateEventType` |
+| `registry` | Route catalogue and handler dispatch | `registry.HTTPRoute`, `registry.ServiceRegistry`, `registry.New`, `registry.ErrDuplicateEventType` |
 | `worker` | River job engine and bounded contexts | `worker.Job`, `worker.DetachedContextWithTimeout` |
 
 ---
@@ -44,7 +45,8 @@ Consult [Foundation Glossary](foundation_glossary.md) before importing any packa
 - **Projections and event evidence**: `eventlog`, `extension`, `hermes`, `hermessnapshot`
 - **Resilience, scheduling, and delivery**: `adapter`, `bulk`, `cache`, `chain`, `circuitbreaker`, `connector`, `degradation`, `featureflags`, `healthcheck`, `objectstore`, `resilience`, `retry`, `scaling`, `startup`, `transfer`
 - **Observability, testing, and profiling**: `appbench`, `chaos`, `dst`, `intelligence`, `metrics`, `observability`, `profiling`, `slo`, `tracing`
-- **Compute, memory, and placement (Tier 1)**: `kernellane`, `placement`, `scratch`, `vectorstr`
+- **Compute, memory, and placement (Tier 1)**: `placement`, `scratch`, `vectorstr`. Native compute dispatch is `runtime-sdk/go/runtimehost`.
+- **OS-kernel I/O lanes**: `kernellane` (file clone and copy, hole punching, MPTCP, `SO_REUSEPORT`)
 
 ---
 

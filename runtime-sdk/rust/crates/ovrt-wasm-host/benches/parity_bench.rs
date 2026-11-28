@@ -59,6 +59,11 @@ mod parity_bench {
     }
 
     /// Builds the fixture guest once; exits quietly when the target is absent.
+    ///
+    /// The guest is a release build, because production guests are release builds.
+    /// NOTE: Results before 2026-11-27 used a debug guest. Do not compare across
+    /// that change. On an M1 Pro the switch alone moved the warm exchange from
+    /// about 3,700 to 1,500 ns/op, and one-shot from about 115 to 57 ms/op.
     pub fn guest_artifact() -> Option<Vec<u8>> {
         static ARTIFACT: OnceLock<Option<Vec<u8>>> = OnceLock::new();
         ARTIFACT
@@ -74,13 +79,21 @@ mod parity_bench {
                 }
                 let root = workspace_root();
                 let status = Command::new("cargo")
-                    .args(["build", "-p", "ovrt-parity-fixture", "--lib", "--target", TARGET])
+                    .args([
+                        "build",
+                        "-p",
+                        "ovrt-parity-fixture",
+                        "--lib",
+                        "--release",
+                        "--target",
+                        TARGET,
+                    ])
                     .current_dir(&root)
                     .status()
                     .expect("cargo must be runnable");
                 assert!(status.success(), "fixture wasm build failed");
                 let path =
-                    root.join("target").join(TARGET).join("debug").join("parity_fixture.wasm");
+                    root.join("target").join(TARGET).join("release").join("parity_fixture.wasm");
                 Some(std::fs::read(path).expect("artifact readable"))
             })
             .clone()

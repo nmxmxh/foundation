@@ -2,7 +2,7 @@
 	check-scaffold-manifest check-init-project check-update-project check-scaffold-smoke check-scaffold-idempotency check-scaffold-seed-drift check-migration-seed-policy check-lifecycle-contract-generator check-frontend-prototype-generator check-frontend-commands-generator check-agent-change \
 	check-core-validation-contract check-contract-drift check-runtime-contract-field-drift check-perfect-hash check-tsconfig-base check-agent-contract check-practice-controls check-runtime-performance-contracts check-frontend-runtime-workbench check-formal-methods check-spec-conformance check-operational-excellence check-go-fix check-go-static-analysis check-rust-static-analysis check-ts-static-analysis check-coding-practices check-testing-practices check-go-concurrency-practices \
 	check-rust-runtime-practices check-logging-practices check-metadata-practices check-dynamic-payload-practices check-database-practices check-atomic-lane-purity check-redis-practices check-river-practices check-migration-structure check-directory-ownership check-enforcement-integrity check-foundation-assets check-server-kit-module-contract check-server-kit-usage \
-	check-doc-references check-markdown-frontmatter check-ovasabi-cli check-package-licenses check-benchmark-evidence check-server-kit-module-parity bench-zerocopy-linux bench-holepunch-linux bench-ws-netlab bench-ws-netlab-tuning \
+	check-doc-references check-doc-api-references check-markdown-frontmatter check-ovasabi-cli check-package-licenses check-benchmark-evidence check-server-kit-module-parity bench-zerocopy-linux bench-holepunch-linux bench-ws-netlab bench-ws-netlab-tuning \
 	check-lifecycle-manifest check-app-security-profile check-coverage-ratchet check-benchmark-ratchet check-transport-ladder check-system-profiling lifecycle-manifest check-fleet check-fast
 
 .DEFAULT_GOAL := help
@@ -31,6 +31,7 @@ FOUNDATION_LINT_CHECKS := \
 	check-version-consistency \
 	check-managed-patch-hygiene \
 	check-doc-references \
+	check-doc-api-references \
 	check-markdown-frontmatter \
 	check-agent-contract \
 	check-practice-controls \
@@ -312,6 +313,8 @@ check-fleet:
 check-scaffold-idempotency:
 	@tests/scaffold_idempotency_test.sh
 	@tests/nginx_edge_patch_test.sh
+	@tests/nginx_client_identity_patch_test.sh
+	@tests/docker_build_cache_patch_test.sh
 	@tests/compose_tcp_idle_patch_test.sh
 	@tests/static_precompress_patch_test.sh
 	@tests/service_worker_push_patch_test.sh
@@ -368,6 +371,11 @@ check-runtime-contract-field-drift:
 
 check-doc-references:
 	@node tooling/scripts/docs_reference_check.mjs .
+
+# Agent-facing docs must name server-kit identifiers that exist. A renamed or
+# never-built name sends agents to an API that is not there.
+check-doc-api-references:
+	@node tooling/scripts/doc_api_reference_check.mjs .
 
 check-markdown-frontmatter:
 	@node tooling/scripts/markdown_frontmatter_check.mjs .
@@ -632,6 +640,7 @@ help:
 	@echo "  make docker-up/down      Start/stop core service-backed test stack"
 	@echo "  make check-agent-contract  Run the agent workflow/documentation contract check"
 	@echo "  make check-doc-references  Validate local Markdown links and portable docs paths"
+	@echo "  make check-doc-api-references  Validate server-kit identifiers named in agent-facing docs"
 	@echo "  make check-markdown-frontmatter  Validate YAML frontmatter blocks in Markdown files"
 	@echo "  make check-lifecycle-manifest  Validate proto-derived lifecycle manifest and guide"
 	@echo "  make check-app-security-profile  Validate the app-owned security profile contract"

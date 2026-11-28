@@ -56,7 +56,7 @@ export const DEFAULT_RELEASE_WHEN_IDLE_MS = 10_000;
  */
 
 /** A surface that draws on a device it did not create. */
-export type SharedRenderSurfaceDefinition<TState, TShared> = {
+export type SharedRenderSurfaceDefinition<TState, TShared, TWarm = unknown> = {
   /**
    * Canvas-independent setup *for this surface*, on the shared resource.
    *
@@ -65,11 +65,12 @@ export type SharedRenderSurfaceDefinition<TState, TShared> = {
    * whatever is per-surface and still canvas-independent: a pipeline, a bind
    * group layout, a shader module particular to this figure.
    */
-  warm?: (shared: TShared) => Promise<unknown> | unknown;
-  /** Build the pass, on the shared resource. */
+  warm?: (shared: TShared) => Promise<TWarm> | TWarm;
+  /** Build the pass, on the shared resource and any prewarmed value. */
   build: (
     canvas: OffscreenCanvas,
     shared: TShared,
+    warmed?: TWarm,
   ) => Promise<RenderSurfacePass<TState> | null> | RenderSurfacePass<TState> | null;
 };
 
@@ -116,9 +117,9 @@ export type RenderSurfaceWorker<TShared> = {
    *
    * Disposing the last served surface releases the shared resource.
    */
-  serve: <TState>(
+  serve: <TState, TWarm = unknown>(
     surface: string,
-    definition: SharedRenderSurfaceDefinition<TState, TShared>,
+    definition: SharedRenderSurfaceDefinition<TState, TShared, TWarm>,
   ) => () => void;
   /** How many surfaces are currently served. */
   readonly size: number;
@@ -134,6 +135,7 @@ export const createRenderSurfaceWorker = <TShared>(
   const scope = options.scope ?? (globalThis as unknown as RenderSurfaceScope);
   const handlers = new Map<string, (event: MessageEvent) => void>();
   const stoppers = new Map<string, () => void>();
+  const warmedBySurface = new Map<string, unknown>();
 
   let sharing: Promise<TShared> | null = null;
   let acquiredValue: TShared | undefined;
@@ -165,11 +167,24 @@ export const createRenderSurfaceWorker = <TShared>(
    * them requesting its own device is the bug this module exists to remove.
    */
   const share = (): Promise<TShared> => {
-    sharing ??= Promise.resolve(options.acquire()).then((value) => {
-      acquiredValue = value;
-      settled = true;
-      return value;
-    });
+    if (!sharing) {
+      const pending = Promise.resolve(options.acquire()).then(
+        (value) => {
+          acquiredValue = value;
+          settled = true;
+          return value;
+        },
+        (error) => {
+          if (sharing === pending) {
+            sharing = null;
+            acquiredValue = undefined;
+            settled = false;
+          }
+          throw error;
+        },
+      );
+      sharing = pending;
+    }
     return sharing;
   };
 
@@ -198,6 +213,7 @@ export const createRenderSurfaceWorker = <TShared>(
 
   const releaseShared = () => {
     cancelIdle();
+    warmedBySurface.clear();
     const pending = sharing;
     if (!pending) return;
     const value = acquiredValue;
@@ -242,7 +258,10 @@ export const createRenderSurfaceWorker = <TShared>(
           // this warm is about to compile against.
           cancelIdle();
           const shared = await share();
-          await definition.warm?.(shared);
+          if (definition.warm) {
+            const warmed = await definition.warm(shared);
+            warmedBySurface.set(surface, warmed);
+          }
           return shared;
         },
         build: async (canvas) => {
@@ -253,7 +272,8 @@ export const createRenderSurfaceWorker = <TShared>(
             // `share()` rather than the warm result: a surface can be built
             // without ever being warmed, and it must still land on the one device.
             const shared = await share();
-            built = (await definition.build(canvas, shared)) as RenderSurfacePass<unknown> | null;
+            const warmed = warmedBySurface.get(surface) as never;
+            built = (await definition.build(canvas, shared, warmed)) as RenderSurfacePass<unknown> | null;
           } catch (error) {
             live -= 1;
             scheduleIdleRelease();
@@ -269,6 +289,9 @@ export const createRenderSurfaceWorker = <TShared>(
           // A wrapper, not a patched `dispose`: the pass is the caller's object.
           return {
             lane: pass.lane,
+            framesInFlight: pass.framesInFlight,
+            gpuTiming: pass.gpuTiming ? () => pass.gpuTiming!() : undefined,
+            gpuDutyBudgetRatio: pass.gpuDutyBudgetRatio,
             resize: (width: number, height: number) => pass.resize(width, height),
             draw: (state: unknown, frame: RenderSurfaceFrame) => pass.draw(state, frame),
             // Forwarded, or a shared surface loses GPU backpressure without a sound.
@@ -299,6 +322,7 @@ export const createRenderSurfaceWorker = <TShared>(
         stop();
         handlers.delete(surface);
         stoppers.delete(surface);
+        warmedBySurface.delete(surface);
         releaseIfEmpty();
       };
     },

@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nmxmxh/ovasabi_foundation/runtime-sdk/go/runtimehost/generated"
 )
 
 // measureParkChurn returns TotalAlloc growth across one parked wait of the
@@ -143,5 +145,42 @@ func TestWaitForEpochChangeDoorbellCloseIsPeerLost(t *testing.T) {
 	}
 	if current != 1 {
 		t.Fatalf("current = %d want unchanged", current)
+	}
+}
+
+func TestWaitForEpochChangeWithWaiterFlagLifecycle(t *testing.T) {
+	var slot uint32 = 1
+	var waiter uint32
+	doorbell := make(chan struct{}, 1)
+
+	// Spin-satisfied wait leaves waiter flag untouched at 0.
+	spinPolicy := epochWaitPolicy{spinIterations: 4, maxSleep: time.Millisecond, timeout: time.Second}
+	slot = 2
+	got, err := waitForEpochChangeWithWaiter(&slot, &waiter, 1, spinPolicy, func() bool { return true }, doorbell)
+	if err != nil || got != 2 {
+		t.Fatalf("spin wait got (%d, %v), want (2, nil)", got, err)
+	}
+	if atomic.LoadUint32(&waiter) != 0 {
+		t.Fatalf("waiter = %d after spin hit, want 0", atomic.LoadUint32(&waiter))
+	}
+
+	// Parked wait sets waiter=1 while sleeping and resets to 0 on wakeup.
+	parkPolicy := epochWaitPolicy{spinIterations: 0, maxSleep: time.Millisecond, timeout: 2 * time.Second}
+	seenOne := make(chan struct{})
+	go func() {
+		for atomic.LoadUint32(&waiter) == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		close(seenOne)
+		atomic.StoreUint32(&slot, 3)
+		doorbell <- struct{}{}
+	}()
+	got, err = waitForEpochChangeWithWaiter(&slot, &waiter, 2, parkPolicy, func() bool { return true }, doorbell)
+	<-seenOne
+	if err != nil || got != 3 {
+		t.Fatalf("park wait got (%d, %v), want (3, nil)", got, err)
+	}
+	if atomic.LoadUint32(&waiter) != generated.WAITER_ACTIVE {
+		t.Fatalf("waiter = %d after park exit, want WAITER_ACTIVE", atomic.LoadUint32(&waiter))
 	}
 }
