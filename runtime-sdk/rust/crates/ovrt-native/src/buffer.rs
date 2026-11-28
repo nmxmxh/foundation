@@ -3,10 +3,10 @@ use ovrt_core::layout::{
     validate_output_length, validate_region,
 };
 use ovrt_core::{
-    BUFFER_SCHEMA_VERSION, DIAGNOSTIC_MAX_BYTES, EPOCH_SLOT_BYTES, EPOCH_SLOT_COUNT,
-    INT_IDX_CONTEXT_HASH, INT_IDX_INPUT_LENGTH, INT_IDX_MODULE_VERSION, INT_IDX_OUTPUT_LENGTH,
-    INT_IDX_RESERVED0, INT_IDX_RESERVED1, INT_IDX_SCHEMA_VERSION, INT_IDX_STATUS_CODE,
-    OFFSET_DIAGNOSTIC_BYTES, OFFSET_EPOCHS, OFFSET_INPUT_BYTES, OFFSET_OUTPUT_BYTES,
+    BUFFER_SCHEMA_VERSION, DIAGNOSTIC_MAX_BYTES, EPOCH_SLOT_COUNT, INT_IDX_CONTEXT_HASH,
+    INT_IDX_INPUT_LENGTH, INT_IDX_MODULE_VERSION, INT_IDX_OUTPUT_LENGTH, INT_IDX_RESERVED0,
+    INT_IDX_RESERVED1, INT_IDX_SCHEMA_VERSION, INT_IDX_STATUS_CODE, OFFSET_DIAGNOSTIC_BYTES,
+    OFFSET_INPUT_BYTES, OFFSET_OUTPUT_BYTES,
 };
 
 #[derive(Debug, Clone)]
@@ -148,7 +148,7 @@ impl NativeBuffer {
         if index >= EPOCH_SLOT_COUNT {
             return 0;
         }
-        let offset = (OFFSET_EPOCHS + index * EPOCH_SLOT_BYTES) as usize;
+        let offset = ovrt_core::epoch_byte_offset(index) as usize;
         match self.raw.get(offset..offset + 4) {
             Some(bytes) => i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
             None => 0,
@@ -159,7 +159,7 @@ impl NativeBuffer {
         if index >= EPOCH_SLOT_COUNT {
             return Err(format!("invalid epoch index: {index}"));
         }
-        let offset = (OFFSET_EPOCHS + index * EPOCH_SLOT_BYTES) as usize;
+        let offset = ovrt_core::epoch_byte_offset(index) as usize;
         self.raw[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
         Ok(())
     }

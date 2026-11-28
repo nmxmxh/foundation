@@ -132,8 +132,7 @@ fn unit_and_ffi() {
         black_box(host.dispatch("bench.echo", vec![42; 1_024]).expect("dispatch"));
     });
     let mut raw = vec![0; ovrt_core::BUFFER_TOTAL_BYTES as usize];
-    let input_length =
-        (ovrt_core::OFFSET_HEADER_INTS + ovrt_core::INT_IDX_INPUT_LENGTH * 4) as usize;
+    let input_length = ovrt_core::header_byte_offset(ovrt_core::INT_IDX_INPUT_LENGTH) as usize;
     raw[input_length..input_length + 4].copy_from_slice(&1_024_i32.to_le_bytes());
     let mut error = [0_i8; 4_096];
     let mut handle = std::ptr::null_mut();

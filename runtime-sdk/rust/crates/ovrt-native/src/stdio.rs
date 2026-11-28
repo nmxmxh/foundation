@@ -2,11 +2,10 @@ use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use ovrt_core::{
-    BUFFER_TOTAL_BYTES, DIAGNOSTIC_MAX_BYTES, EPOCH_SLOT_BYTES, EPOCH_SLOT_COUNT, HEADER_INT_COUNT,
+    BUFFER_TOTAL_BYTES, DIAGNOSTIC_MAX_BYTES, EPOCH_SLOT_COUNT, HEADER_INT_COUNT,
     IDX_DIAGNOSTICS_WRITTEN, IDX_OUTPUT_WRITTEN, IDX_PANIC_STATE, IDX_RUNTIME_TICK,
     INPUT_MAX_BYTES, INT_IDX_INPUT_LENGTH, INT_IDX_OUTPUT_LENGTH, INT_IDX_STATUS_CODE,
-    OFFSET_DIAGNOSTIC_BYTES, OFFSET_EPOCHS, OFFSET_HEADER_INTS, OFFSET_INPUT_BYTES,
-    OFFSET_OUTPUT_BYTES, OUTPUT_MAX_BYTES,
+    OFFSET_DIAGNOSTIC_BYTES, OFFSET_INPUT_BYTES, OFFSET_OUTPUT_BYTES, OUTPUT_MAX_BYTES,
 };
 
 use crate::{panic_payload_message, NativeRuntimeHost};
@@ -172,7 +171,7 @@ fn header_int_raw(raw_buffer: &[u8], index: u32) -> Result<i32, String> {
     if index >= HEADER_INT_COUNT {
         return Err(format!("invalid header index: {index}"));
     }
-    let offset = (OFFSET_HEADER_INTS + index * 4) as usize;
+    let offset = ovrt_core::header_byte_offset(index) as usize;
     let bytes: [u8; 4] = raw_buffer[offset..offset + 4]
         .try_into()
         .map_err(|_| "header integer region must be exactly four bytes".to_string())?;
@@ -183,7 +182,7 @@ fn set_header_int_raw(raw_buffer: &mut [u8], index: u32, value: i32) -> Result<(
     if index >= HEADER_INT_COUNT {
         return Err(format!("invalid header index: {index}"));
     }
-    let offset = (OFFSET_HEADER_INTS + index * 4) as usize;
+    let offset = ovrt_core::header_byte_offset(index) as usize;
     raw_buffer[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
     Ok(())
 }
@@ -237,7 +236,7 @@ fn load_epoch_raw(raw_buffer: &[u8], index: u32) -> i32 {
     if index >= EPOCH_SLOT_COUNT {
         return 0;
     }
-    let offset = (OFFSET_EPOCHS + index * EPOCH_SLOT_BYTES) as usize;
+    let offset = ovrt_core::epoch_byte_offset(index) as usize;
     let bytes: [u8; 4] = raw_buffer[offset..offset + 4].try_into().unwrap_or_default();
     i32::from_le_bytes(bytes)
 }
@@ -246,7 +245,7 @@ fn store_epoch_raw(raw_buffer: &mut [u8], index: u32, value: i32) -> Result<(), 
     if index >= EPOCH_SLOT_COUNT {
         return Err(format!("invalid epoch index: {index}"));
     }
-    let offset = (OFFSET_EPOCHS + index * EPOCH_SLOT_BYTES) as usize;
+    let offset = ovrt_core::epoch_byte_offset(index) as usize;
     raw_buffer[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
     Ok(())
 }

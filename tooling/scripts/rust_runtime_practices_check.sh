@@ -118,6 +118,8 @@ run_self_test() {
   } >"$sandbox/rust/crates/fixture/tests/uses_expect.rs"
   printf 'pub fn bad() -> u8 { let v: Result<u8, String> = Err("x".into()); v.unwrap() }\n' \
     >"$sandbox/runtime-sdk/rust/crates/bad/src/lib.rs"
+  printf 'pub fn slot(i: u32) -> usize { (OFFSET_EPOCHS + i * 4) as usize }\n' \
+    >"$sandbox/runtime-sdk/rust/crates/bad/src/offsets.rs"
 
   local child_output child_status
   child_output="$(RUST_RUNTIME_PRACTICES_NESTED=1 "$script_path" "$sandbox" 2>&1)" \
@@ -139,7 +141,12 @@ run_self_test() {
     failed=1
     return 0
   fi
-  echo "[OK] rust runtime practices self-test (tests/ excluded, src still guarded)"
+  if ! grep -q "crates/bad/src/offsets.rs" <<<"$child_output"; then
+    echo "[FAIL] rust runtime practices self-test: hand-computed epoch offset was not caught"
+    failed=1
+    return 0
+  fi
+  echo "[OK] rust runtime practices self-test (tests/ excluded, src and offsets guarded)"
 }
 
 run_optional_miri() {
@@ -284,6 +291,13 @@ if (( ${#sdk_roots[@]} > 0 )); then
     "RP ovrt-core native GPU tests enum contract mapping" \
     'maps_all_native_gpu_enums_to_contract_codes' \
     "$sdk_root/crates/ovrt-core/src/native_gpu.rs"
+
+  # Only ovrt-core/src/layout.rs may compute header or epoch slot offsets.
+  # Other modules call header_byte_offset or epoch_byte_offset (Parnas 1972).
+  check_no_match \
+    "RP control-buffer offsets come from ovrt-core layout helpers" \
+    '\b(OFFSET_HEADER_INTS|OFFSET_EPOCHS)\b([[:space:]]+as[[:space:]]+usize)?[[:space:]]*[+]' \
+    "$sdk_root/crates" --glob '!**/ovrt-core/src/layout.rs'
   done
 else
   echo "[OK] runtime-sdk Rust workspace absent"

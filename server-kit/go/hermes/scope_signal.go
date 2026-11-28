@@ -15,6 +15,7 @@ import (
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/database"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/events"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/extension"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/metadata"
 )
 
 // ScopeSignal is the change-notification lane for projections: the process that
@@ -309,7 +310,7 @@ func (s *ScopeSignal) publish(ctx context.Context, scope string) {
 			scopePayloadNode:  extension.String(s.nodeID),
 		},
 		PayloadEncoding: events.PayloadEncodingJSON,
-		Metadata:        extension.Object{"correlation_id": extension.String(correlationID)},
+		Metadata:        metadata.CorrelationObject(correlationID),
 		CorrelationID:   correlationID,
 		SchemaVersion:   events.EnvelopeSchemaVersion,
 		Timestamp:       time.Now().UTC(),

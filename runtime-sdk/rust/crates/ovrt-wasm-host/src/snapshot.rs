@@ -76,9 +76,8 @@ impl BufferSnapshot {
     /// Captures the complete contract surface directly from a raw 4 KiB control buffer slice.
     pub fn capture_slice(raw: &[u8]) -> Result<Self, String> {
         use ovrt_core::{
-            BUFFER_TOTAL_BYTES, DIAGNOSTIC_MAX_BYTES, EPOCH_SLOT_BYTES, INPUT_MAX_BYTES,
-            OFFSET_DIAGNOSTIC_BYTES, OFFSET_EPOCHS, OFFSET_HEADER_INTS, OFFSET_INPUT_BYTES,
-            OFFSET_OUTPUT_BYTES, OUTPUT_MAX_BYTES,
+            BUFFER_TOTAL_BYTES, DIAGNOSTIC_MAX_BYTES, INPUT_MAX_BYTES, OFFSET_DIAGNOSTIC_BYTES,
+            OFFSET_INPUT_BYTES, OFFSET_OUTPUT_BYTES, OUTPUT_MAX_BYTES,
         };
         if raw.len() < BUFFER_TOTAL_BYTES as usize {
             return Err(format!(
@@ -91,11 +90,11 @@ impl BufferSnapshot {
         };
         let mut header_ints = [0i32; HEADER_INT_COUNT as usize];
         for (index, slot) in header_ints.iter_mut().enumerate() {
-            *slot = read_i32(OFFSET_HEADER_INTS as usize + index * 4);
+            *slot = read_i32(ovrt_core::header_byte_offset(index as u32) as usize);
         }
         let mut epochs = [0i32; EPOCH_SLOT_COUNT as usize];
         for (index, slot) in epochs.iter_mut().enumerate() {
-            *slot = read_i32(OFFSET_EPOCHS as usize + index * EPOCH_SLOT_BYTES as usize);
+            *slot = read_i32(ovrt_core::epoch_byte_offset(index as u32) as usize);
         }
         let input_length = header_ints[INT_IDX_INPUT_LENGTH as usize];
         let input_len_usize =

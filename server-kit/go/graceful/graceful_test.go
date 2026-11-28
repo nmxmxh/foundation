@@ -422,3 +422,43 @@ func TestHandlerWarnsWhenEmitFails(t *testing.T) {
 		t.Fatalf("missing failure emit warning in %q", got)
 	}
 }
+
+// The River lanes check context and event type before they touch the client.
+// A zero client value proves the guards run first: Insert is never reached.
+func TestRiverLanesRejectCancelledContextBeforeInsert(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	emitter := NewRiverEventEmitter(nil)
+	if err := emitter.EmitEvent(ctx, "orders:create:v1:success", nil, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("EmitEvent cancelled = %v", err)
+	}
+	if err := emitter.EmitEventTx(ctx, nil, "orders:create:v1:success", nil, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("EmitEventTx cancelled = %v", err)
+	}
+
+	scheduler := NewRiverScheduler(&river.Client[pgx.Tx]{})
+	runAt := time.Now().UTC()
+	if err := scheduler.Schedule(ctx, PublishEventArgs{}, runAt); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Schedule cancelled = %v", err)
+	}
+	if err := scheduler.ScheduleTx(ctx, nil, PublishEventArgs{}, runAt); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ScheduleTx cancelled = %v", err)
+	}
+	if err := scheduler.ScheduleTxWithOpts(ctx, nil, PublishEventArgs{}, runAt, &river.InsertOpts{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ScheduleTxWithOpts cancelled = %v", err)
+	}
+}
+
+func TestPickHelpersUseMetadataLayout(t *testing.T) {
+	t.Parallel()
+	nested := metautil.EnvelopeMetadata{CorrelationID: "corr-x", IdempotencyKey: "idem-x"}.ToObject()
+	if pickCorrelation(nested) != "corr-x" || pickIdempotency(nested) != "idem-x" {
+		t.Fatalf("pick helpers disagree with metadata.ToObject: %+v", nested)
+	}
+	camel := extension.Object{"correlationId": extension.String("corr-camel")}
+	if got := pickCorrelation(camel); got != "corr-camel" {
+		t.Fatalf("camelCase correlation = %q", got)
+	}
+}

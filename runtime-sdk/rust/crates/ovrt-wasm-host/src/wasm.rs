@@ -601,16 +601,15 @@ fn reset_initial_buffer_in_place(
 ) -> Result<(), String> {
     use ovrt_core::layout::{validate_buffer_size, validate_input_length};
     use ovrt_core::{
-        BUFFER_SCHEMA_VERSION, EPOCH_SLOT_BYTES, IDX_INPUT_WRITTEN, IDX_KERNEL_READY,
-        INT_IDX_INPUT_LENGTH, INT_IDX_MODULE_VERSION, INT_IDX_SCHEMA_VERSION, OFFSET_EPOCHS,
-        OFFSET_HEADER_INTS, OFFSET_INPUT_BYTES,
+        BUFFER_SCHEMA_VERSION, IDX_INPUT_WRITTEN, IDX_KERNEL_READY, INT_IDX_INPUT_LENGTH,
+        INT_IDX_MODULE_VERSION, INT_IDX_SCHEMA_VERSION, OFFSET_INPUT_BYTES,
     };
     validate_buffer_size(raw.len())?;
     let input_len_u32 =
         u32::try_from(input.len()).map_err(|_| "input length exceeds u32".to_string())?;
     validate_input_length(input_len_u32)?;
     let mut put_header = |idx: u32, val: i32| {
-        let at = (OFFSET_HEADER_INTS + idx * 4) as usize;
+        let at = ovrt_core::header_byte_offset(idx) as usize;
         raw[at..at + 4].copy_from_slice(&val.to_le_bytes());
     };
     put_header(INT_IDX_SCHEMA_VERSION, BUFFER_SCHEMA_VERSION as i32);
@@ -618,9 +617,9 @@ fn reset_initial_buffer_in_place(
     put_header(INT_IDX_INPUT_LENGTH, input_len_u32 as i32);
     let in_start = OFFSET_INPUT_BYTES as usize;
     raw[in_start..in_start + input.len()].copy_from_slice(input);
-    let ready_at = (OFFSET_EPOCHS + IDX_KERNEL_READY * EPOCH_SLOT_BYTES) as usize;
+    let ready_at = ovrt_core::epoch_byte_offset(IDX_KERNEL_READY) as usize;
     raw[ready_at..ready_at + 4].copy_from_slice(&1i32.to_le_bytes());
-    let epoch_at = (OFFSET_EPOCHS + IDX_INPUT_WRITTEN * EPOCH_SLOT_BYTES) as usize;
+    let epoch_at = ovrt_core::epoch_byte_offset(IDX_INPUT_WRITTEN) as usize;
     raw[epoch_at..epoch_at + 4].copy_from_slice(&1i32.to_le_bytes());
     Ok(())
 }

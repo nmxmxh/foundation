@@ -6,6 +6,7 @@ import (
 
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/events"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/extension"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/metadata"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/worker"
 )
 
@@ -38,11 +39,11 @@ func VerifyCommandLifecycle(obs LifecycleObservation, opts LifecycleOptions) err
 	if correlationID == "" {
 		return fmt.Errorf("requested correlation_id is required")
 	}
-	idempotencyKey := metadataString(requested.Metadata, "idempotency_key", "idempotencyKey")
+	idempotencyKey := idempotencyOf(requested.Metadata)
 	if opts.RequireIdempotency && idempotencyKey == "" {
 		return fmt.Errorf("requested idempotency_key is required")
 	}
-	tenantID := metadataString(requested.Metadata, "organization_id", "organizationId")
+	tenantID := tenantOf(requested.Metadata)
 	if opts.RequireTenant && tenantID == "" {
 		return fmt.Errorf("requested organization_id is required")
 	}
@@ -67,7 +68,7 @@ func verifyLifecycleJobs(jobs []worker.Job, correlationID, idempotencyKey, tenan
 			return fmt.Errorf("job[%d] idempotency_key = %q, want %q", i, job.IdempotencyKey, idempotencyKey)
 		}
 		if opts.RequireTenant {
-			jobTenantID := metadataString(job.Metadata, "organization_id", "organizationId")
+			jobTenantID := tenantOf(job.Metadata)
 			if jobTenantID != tenantID {
 				return fmt.Errorf("job[%d] organization_id = %q, want %q", i, jobTenantID, tenantID)
 			}
@@ -101,37 +102,19 @@ func verifyTerminalEnvelope(
 	if strings.TrimSpace(terminal.CorrelationID) != correlationID {
 		return fmt.Errorf("terminal correlation_id = %q, want %q", terminal.CorrelationID, correlationID)
 	}
-	if opts.RequireIdempotency && metadataString(terminal.Metadata, "idempotency_key", "idempotencyKey") != idempotencyKey {
+	if opts.RequireIdempotency && idempotencyOf(terminal.Metadata) != idempotencyKey {
 		return fmt.Errorf("terminal idempotency_key does not match requested idempotency_key")
 	}
-	if opts.RequireTenant && metadataString(terminal.Metadata, "organization_id", "organizationId") != tenantID {
+	if opts.RequireTenant && tenantOf(terminal.Metadata) != tenantID {
 		return fmt.Errorf("terminal organization_id does not match requested organization_id")
 	}
 	return nil
 }
 
-func metadataString(metadata extension.Object, keys ...string) string {
-	for _, key := range keys {
-		if value, ok := metadata.GetString(key); ok {
-			if trimmed := strings.TrimSpace(value); trimmed != "" {
-				return trimmed
-			}
-		}
-	}
-	for _, gcKey := range []string{"global_context", "globalContext"} {
-		rawValue, ok := metadata[gcKey]
-		if !ok {
-			continue
-		}
-		raw, ok := rawValue.ObjectValue()
-		if !ok {
-			continue
-		}
-		for _, key := range keys {
-			if value, ok := raw.GetString(key); ok && strings.TrimSpace(value) != "" {
-				return strings.TrimSpace(value)
-			}
-		}
-	}
-	return ""
+func tenantOf(meta extension.Object) string {
+	return strings.TrimSpace(metadata.OrganizationIDFromObject(meta))
+}
+
+func idempotencyOf(meta extension.Object) string {
+	return strings.TrimSpace(metadata.IdempotencyKeyFromObject(meta))
 }

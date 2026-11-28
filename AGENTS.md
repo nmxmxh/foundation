@@ -181,7 +181,7 @@ A row with 0 apps is a candidate for an experimental area. Check it before you b
 | Module | Apps | Purpose |
 | :--- | :--- | :--- |
 | `errors` | 12 | Categorized error taxonomy with HTTP mapping. |
-| `metadata` | 12 | Request metadata in context: correlation, tenant, request ID (`FromContext`, `IntoContext`, `EnsureCorrelation`). |
+| `metadata` | 12 | Request metadata in context: correlation, tenant, request ID (`FromContext`, `IntoContext`, `EnsureCorrelation`). Owns the metadata object layout: read keys with `CorrelationIDFromObject` and related accessors, never by name. |
 | `security` | 12 | Auth middleware, capability masks, and the trusted tenant: `GetOrganizationIDFromContext`, `GetUserIDFromContext`. |
 | `auth` | 12 | JWT issue and validation (`JWTManager`, `ParseBearerToken`). The tenant comes from `security`, not from here. |
 | `httpserver` | 12 | HTTP and WebSocket server: middleware chain, WebSocket drain on shutdown, opt-in profiling. |

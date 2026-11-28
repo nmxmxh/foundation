@@ -666,7 +666,7 @@ func recordJobTrace(job Job, stage, state, detail string) {
 	if job.IdempotencyKey != "" {
 		fields["idempotency_key"] = job.IdempotencyKey
 	}
-	if orgID, ok := job.Metadata.GetString("organization_id"); ok && orgID != "" {
+	if orgID := metadata.OrganizationIDFromObject(job.Metadata); orgID != "" {
 		fields["organization_id"] = orgID
 	}
 	observability.Default().RecordTrace(job.CorrelationID, stage, "", state, detail, fields)
@@ -705,7 +705,7 @@ func dedupeKey(job Job) string {
 	if job.IdempotencyKey != "" {
 		return job.Kind() + ":" + job.IdempotencyKey
 	}
-	if v, ok := job.Metadata.GetString("idempotency_key"); ok && v != "" {
+	if v := metadata.IdempotencyKeyFromObject(job.Metadata); v != "" {
 		return job.Kind() + ":" + v
 	}
 	return ""

@@ -139,6 +139,33 @@ check_no_match "server-kit avoids fmt.Print diagnostics in library code" "fmt\\.
 check_no_match "Hermes byte estimator avoids formatting values" "fmt\\.Sprintf" "$kit/hermes/indexes.go"
 check_no_match "server-kit avoids deprecated grpc dialing APIs" "grpc\\.Dial(Context)?\\s*\\(|grpc\\.WithBlock\\s*\\(" "$kit" --glob '*.go' --glob '!**/*test.go'
 check_no_match "server-kit avoids unmanaged goroutine launch in request/router modules" "\\bgo\\s+func\\s*\\(" "$kit/httpapi" "$kit/graceful" "$kit/bootstrap" --glob '*.go' --glob '!**/*test.go'
+# Only the metadata package knows the metadata object layout (Parnas 1972).
+# Other packages call metadata.CorrelationIDFromObject and related accessors.
+metadata_keys='(correlation_id|correlationId|organization_id|organizationId|idempotency_key|idempotencyKey)'
+check_no_match "server-kit reads metadata keys only through metadata accessors" "[Mm]eta[A-Za-z]*\\.GetString\\(\"${metadata_keys}\"\\)" "$kit" --glob '*.go' --glob '!**/*test.go' --glob '!**/metadata/**'
+check_no_match "server-kit writes metadata keys only through metadata helpers" "[Mm]eta[A-Za-z]*\\[\"${metadata_keys}\"\\]|Metadata:\\s*extension\\.Object\\{\"${metadata_keys}\"" "$kit" --glob '*.go' --glob '!**/*test.go' --glob '!**/metadata/**'
+
+# Each package states the decision that it hides in a "// Package <name>"
+# comment (Parnas 1972). Commands under cmd/ and generated test protos are exempt.
+check_package_docs() {
+  local label="server-kit packages have a package doc comment"
+  local missing=() dir name
+  echo "[RUN] $label"
+  while IFS= read -r dir; do
+    case "$dir" in */cmd/*|*/testprotos|*/testdata*) continue ;; esac
+    name="$(sed -n 's/^package \([a-z0-9_]*\)$/\1/p' "$dir"/*.go 2>/dev/null | grep -v '_test$' | head -1)"
+    [[ -n "$name" ]] || continue
+    if ! grep -qs "^// Package ${name} " "$dir"/*.go; then
+      missing+=("${dir#$kit/}")
+    fi
+  done < <(find "$kit" -name '*.go' ! -name '*_test.go' -not -path '*/.cache/*' -exec dirname {} \; | sort -u)
+  if [[ "${#missing[@]}" -eq 0 ]]; then
+    ok "$label"
+  else
+    fail "$label" "${missing[@]}"
+  fi
+}
+check_package_docs
 
 if [[ "$failed" -ne 0 ]]; then
   echo "server-kit module contract check failed"

@@ -313,9 +313,8 @@ func (e *InMemoryEventEmitter) EmitEvent(ctx context.Context, eventType string, 
 	}
 
 	meta := withCorrelationIDFromContext(ctx, metadata)
-	// correlation_id is always set by PrepareObjectForEmit; read it directly
-	// instead of scanning the map again via pickCorrelation.
-	corr, _ := meta.GetString("correlation_id")
+	// PrepareObjectForEmit always sets the correlation ID.
+	corr := metautil.CorrelationIDFromObject(meta)
 	envelope := eventcontract.Envelope{
 		EventType:     eventType,
 		Payload:       payload,
@@ -405,7 +404,7 @@ func (e *RedisEventEmitter) EmitEvent(ctx context.Context, eventType string, pay
 	}
 
 	meta := withCorrelationIDFromContext(ctx, metadata)
-	corr, _ := meta.GetString("correlation_id")
+	corr := metautil.CorrelationIDFromObject(meta)
 	envelope := eventcontract.Envelope{
 		EventType:     eventType,
 		Payload:       payload,
@@ -523,18 +522,10 @@ func (s *RiverScheduler) ScheduleTxWithOpts(ctx context.Context, tx pgx.Tx, job 
 	return err
 }
 
-func pickCorrelation(metadata extension.Object) string {
-	if metadata == nil {
-		return ""
-	}
-	corr, _ := metadata.GetString("correlation_id")
-	return corr
+func pickCorrelation(meta extension.Object) string {
+	return metautil.CorrelationIDFromObject(meta)
 }
 
-func pickIdempotency(metadata extension.Object) string {
-	if metadata == nil {
-		return ""
-	}
-	key, _ := metadata.GetString("idempotency_key")
-	return key
+func pickIdempotency(meta extension.Object) string {
+	return metautil.IdempotencyKeyFromObject(meta)
 }

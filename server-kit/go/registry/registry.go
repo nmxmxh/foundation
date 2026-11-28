@@ -398,7 +398,7 @@ func (r *ServiceRegistry) dispatchEnvelope(ctx context.Context, payload []byte) 
 		metaObject = extension.Object{}
 	}
 	if env.CorrelationID != "" {
-		metaObject["correlation_id"] = extension.String(env.CorrelationID)
+		metaObject = metadata.SetCorrelationID(metaObject, env.CorrelationID)
 	}
 	payloadObject := env.Payload
 

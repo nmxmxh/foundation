@@ -189,13 +189,7 @@ func envelopeDispatchReady(envelope Envelope) bool {
 	if envelope.Metadata == nil {
 		return false
 	}
-	if correlationID, _ := envelope.Metadata.GetString("correlation_id"); correlationID == envelope.CorrelationID {
-		return true
-	}
-	if correlationID, _ := envelope.Metadata.GetString("correlationId"); correlationID == envelope.CorrelationID {
-		return true
-	}
-	return false
+	return metadata.CorrelationIDFromObject(envelope.Metadata) == envelope.CorrelationID
 }
 
 func Matches(pattern, eventType string) bool {

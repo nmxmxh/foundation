@@ -10,7 +10,7 @@ import (
 	foundationpb "github.com/nmxmxh/ovasabi_foundation/runtime-transport/go/generated/foundation/v1"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/database"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/events"
-	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/extension"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/metadata"
 	redispkg "github.com/nmxmxh/ovasabi_foundation/server-kit/go/redis"
 	"google.golang.org/protobuf/proto"
 )
@@ -52,7 +52,7 @@ func NewProjectionEnvelope(mutations []*foundationpb.RecordMutation, correlation
 		EventType:       ProjectionEnvelopeEventType,
 		PayloadBytes:    raw,
 		PayloadEncoding: events.PayloadEncodingProtobuf,
-		Metadata:        extension.Object{"correlation_id": extension.String(correlationID)},
+		Metadata:        metadata.CorrelationObject(correlationID),
 		CorrelationID:   correlationID,
 		SchemaVersion:   events.EnvelopeSchemaVersion,
 		Timestamp:       time.Now().UTC(),

@@ -28,16 +28,15 @@ use std::sync::Arc;
 
 use ovrt_core::epoch::{self, WaitError, WaitPolicy};
 use ovrt_core::{
-    SharedMapping, BUFFER_TOTAL_BYTES, EPOCH_SLOT_BYTES, IDX_HOST_WAITING, IDX_INPUT_WRITTEN,
-    IDX_KERNEL_READY, IDX_KERNEL_WAITING, IDX_OUTPUT_WRITTEN, OFFSET_EPOCHS, OFFSET_ROUTE_BYTES,
-    ROUTE_MAX_BYTES,
+    SharedMapping, BUFFER_TOTAL_BYTES, IDX_HOST_WAITING, IDX_INPUT_WRITTEN, IDX_KERNEL_READY,
+    IDX_KERNEL_WAITING, IDX_OUTPUT_WRITTEN, OFFSET_ROUTE_BYTES, ROUTE_MAX_BYTES,
 };
 
 use crate::stdio::process_runtime_buffer_unpublished;
 use crate::NativeRuntimeHost;
 
 fn slot_offset(index: u32) -> usize {
-    (OFFSET_EPOCHS + index * EPOCH_SLOT_BYTES) as usize
+    ovrt_core::epoch_byte_offset(index) as usize
 }
 
 /// Reads the unit id the host wrote into the buffer's route region.

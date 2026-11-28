@@ -575,19 +575,18 @@ mod tests {
     #[test]
     fn buffer_success_clears_stale_output_tail() {
         use ovrt_core::{
-            INT_IDX_INPUT_LENGTH, INT_IDX_OUTPUT_LENGTH, OFFSET_HEADER_INTS, OFFSET_INPUT_BYTES,
-            OFFSET_OUTPUT_BYTES,
+            INT_IDX_INPUT_LENGTH, INT_IDX_OUTPUT_LENGTH, OFFSET_INPUT_BYTES, OFFSET_OUTPUT_BYTES,
         };
         let host = NativeRuntimeHost::new(BTreeMap::new());
         host.register_unit(Arc::new(UppercaseUnit)).expect("register");
         let mut raw = vec![0_u8; BUFFER_TOTAL_BYTES as usize];
         let run = |raw: &mut Vec<u8>, input: &[u8]| {
-            let len_off = (OFFSET_HEADER_INTS + INT_IDX_INPUT_LENGTH * 4) as usize;
+            let len_off = ovrt_core::header_byte_offset(INT_IDX_INPUT_LENGTH) as usize;
             raw[len_off..len_off + 4].copy_from_slice(&(input.len() as i32).to_le_bytes());
             let in_off = OFFSET_INPUT_BYTES as usize;
             raw[in_off..in_off + input.len()].copy_from_slice(input);
             process_runtime_buffer_unpublished(&host, "text.compute", raw).expect("process");
-            let out_len_off = (OFFSET_HEADER_INTS + INT_IDX_OUTPUT_LENGTH * 4) as usize;
+            let out_len_off = ovrt_core::header_byte_offset(INT_IDX_OUTPUT_LENGTH) as usize;
             i32::from_le_bytes(raw[out_len_off..out_len_off + 4].try_into().expect("len")) as usize
         };
         assert_eq!(run(&mut raw, b"secret-tenant-a"), 15);

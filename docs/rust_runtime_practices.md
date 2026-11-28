@@ -53,6 +53,10 @@ runtime-specific Rust risks.
 9. Preserve parity across direct, FFI, stdio, shared-memory, native, and
    browser/WASM lanes. Faster lanes are refinements of the same visible
    command/result contract.
+10. Only `ovrt-core/src/layout.rs` computes control-buffer slot offsets. Other
+    modules call `ovrt_core::header_byte_offset` or
+    `ovrt_core::epoch_byte_offset`. Do not write `OFFSET_HEADER_INTS + i * 4`.
+    If the slot width changes, one function changes, not every caller.
 
 ## Async and blocking rules
 
@@ -151,7 +155,8 @@ The target runs:
    discovered Rust manifests.
 2. `tooling/scripts/rust_runtime_practices_check.sh`: Foundation-specific
    checks for panic/error discipline, bounded dispatch, bounded stdio frame
-   reads, native GPU private-handle coverage, and runtime benchmark hooks.
+   reads, control-buffer offsets from `layout.rs` only (rule 10), native GPU
+   private-handle coverage, and runtime benchmark hooks.
 3. `cargo test --all-features` for discovered Rust manifests.
 
 Manifest discovery covers Foundation Core and scaffolded applications:

@@ -9,6 +9,7 @@ import (
 
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/extension"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/grpcsvc"
+	metautil "github.com/nmxmxh/ovasabi_foundation/server-kit/go/metadata"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/protoapi"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/scratch"
 	"google.golang.org/protobuf/proto"
@@ -107,7 +108,7 @@ func frameMetadata(frame grpcsvc.Frame) extension.Object {
 	if correlationID == "" {
 		return nil
 	}
-	return extension.Object{"correlation_id": extension.String(correlationID)}
+	return metautil.CorrelationObject(correlationID)
 }
 
 func decodeFrameRequest(binding protoapi.Binding, requestPool *sync.Pool, payload []byte, metadata extension.Object) (proto.Message, bool, error) {
