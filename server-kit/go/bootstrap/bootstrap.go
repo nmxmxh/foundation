@@ -38,6 +38,17 @@ var ErrConcurrencyLimitReached = errors.New("concurrency limit reached")
 // ConcurrencyOptions controls registration-level throttling.
 type ConcurrencyOptions struct {
 	MaxConcurrent int
+	// Adaptive enables CP-16 dynamic concurrency sizing between MinConcurrent
+	// and MaxConcurrent using TargetLatency feedback.
+	Adaptive bool
+	// MinConcurrent is the adaptive floor when Adaptive is true.
+	MinConcurrent int
+	// TargetLatency is the EWMA latency target for adaptive concurrency.
+	// Defaults to 125ms (half the 250ms human recognition threshold).
+	TargetLatency time.Duration
+	// IsSaturationError optionally identifies downstream saturation errors
+	// (such as database pool acquire timeouts) for multiplicative backoff.
+	IsSaturationError func(error) bool
 	// AcquireTimeout bounds how long a handler waits for a concurrency slot.
 	// Zero means wait until context cancellation.
 	AcquireTimeout time.Duration
@@ -65,6 +76,7 @@ type typedRegistryAdapter interface {
 // HandlerExecutionController centralizes bounded concurrency and token-bucket pacing.
 type HandlerExecutionController struct {
 	workerSem      chan struct{}
+	adaptive       *AdaptiveConcurrencyController
 	acquireTimeout time.Duration
 	limiter        *tokenBucketLimiter
 }
@@ -132,11 +144,25 @@ func RegisterTypedHandlers(adapter RegistryAdapter, handlers TypedServiceHandler
 // NewHandlerExecutionController builds the canonical bounded handler wrapper used by server-kit.
 func NewHandlerExecutionController(opts ConcurrencyOptions) *HandlerExecutionController {
 	normalized := normalizeConcurrencyOptions(opts)
-	return &HandlerExecutionController{
-		workerSem:      make(chan struct{}, normalized.MaxConcurrent),
+	ctrl := &HandlerExecutionController{
 		acquireTimeout: normalized.AcquireTimeout,
 		limiter:        newTokenBucketLimiter(normalized),
 	}
+	if normalized.Adaptive {
+		ctrl.adaptive = NewAdaptiveConcurrencyController(normalized)
+	} else {
+		ctrl.workerSem = make(chan struct{}, normalized.MaxConcurrent)
+	}
+	return ctrl
+}
+
+// AdaptiveStats returns a snapshot of adaptive limiter state when Adaptive is enabled.
+func (c *HandlerExecutionController) AdaptiveStats() *AdaptiveLimiterStats {
+	if c == nil || c.adaptive == nil {
+		return nil
+	}
+	stats := c.adaptive.Stats()
+	return &stats
 }
 
 // Wrap applies the controller to map-based handlers.
@@ -146,6 +172,22 @@ func (c *HandlerExecutionController) Wrap(handler HandlerFunc) HandlerFunc {
 	}
 
 	return func(ctx context.Context, payload extension.Object) (any, error) {
+		if c.adaptive != nil {
+			if err := c.adaptive.Acquire(ctx); err != nil {
+				return nil, err
+			}
+			start := time.Now()
+			if c.limiter != nil {
+				if err := c.limiter.Wait(ctx); err != nil {
+					c.adaptive.Release(time.Since(start), err)
+					return nil, err
+				}
+			}
+			res, err := handler(ctx, payload)
+			c.adaptive.Release(time.Since(start), err)
+			return res, err
+		}
+
 		if err := acquireSlot(ctx, c.workerSem, c.acquireTimeout); err != nil {
 			return nil, err
 		}
@@ -168,6 +210,22 @@ func (c *HandlerExecutionController) WrapTyped(handler TypedHandlerFunc) TypedHa
 	}
 
 	return func(ctx context.Context, payload proto.Message) (proto.Message, error) {
+		if c.adaptive != nil {
+			if err := c.adaptive.Acquire(ctx); err != nil {
+				return nil, err
+			}
+			start := time.Now()
+			if c.limiter != nil {
+				if err := c.limiter.Wait(ctx); err != nil {
+					c.adaptive.Release(time.Since(start), err)
+					return nil, err
+				}
+			}
+			res, err := handler(ctx, payload)
+			c.adaptive.Release(time.Since(start), err)
+			return res, err
+		}
+
 		if err := acquireSlot(ctx, c.workerSem, c.acquireTimeout); err != nil {
 			return nil, err
 		}
@@ -187,14 +245,21 @@ func defaultConcurrencyOptions() ConcurrencyOptions {
 	return ConcurrencyOptions{
 		MaxConcurrent:  64,
 		RequestsPerSec: 0,
-		AcquireTimeout: 250 * time.Millisecond,
+		TargetLatency:  defaultAdaptiveTargetLatency,
+		AcquireTimeout: 125 * time.Millisecond,
 	}
 }
 
 func normalizeConcurrencyOptions(opts ConcurrencyOptions) ConcurrencyOptions {
 	normalized := defaultConcurrencyOptions()
+	normalized.Adaptive = opts.Adaptive
+	normalized.MinConcurrent = opts.MinConcurrent
+	normalized.IsSaturationError = opts.IsSaturationError
 	if opts.MaxConcurrent > 0 {
 		normalized.MaxConcurrent = opts.MaxConcurrent
+	}
+	if opts.TargetLatency > 0 {
+		normalized.TargetLatency = opts.TargetLatency
 	}
 	if opts.AcquireTimeout >= 0 {
 		normalized.AcquireTimeout = opts.AcquireTimeout

@@ -131,3 +131,47 @@ func TestWithScratchArenaMiddleware(t *testing.T) {
 		t.Fatal("expected nil arena after DetachScratchArena")
 	}
 }
+
+func TestWithLazyScratchArenaMiddleware(t *testing.T) {
+	// Unused route completes without error and detaches cleanly.
+	unusedHandler := WithLazyScratchArena(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	rrUnused := httptest.NewRecorder()
+	unusedHandler.ServeHTTP(rrUnused, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/healthz", nil))
+	if rrUnused.Code != http.StatusNoContent {
+		t.Fatalf("unused handler code = %d, want 204", rrUnused.Code)
+	}
+
+	// Route calling scratch.FromContext receives a lazily acquired Arena.
+	usedHandler := WithCustomLazyScratchArena(0)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arena := scratch.FromContext(r.Context())
+		if arena == nil || arena.Available() != DefaultScratchArenaSize {
+			t.Fatalf("expected default lazy arena, got %v", arena)
+		}
+		if _, err := scratch.AllocSlice[byte](arena, 64); err != nil {
+			t.Fatalf("AllocSlice failed: %v", err)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	rrUsed := httptest.NewRecorder()
+	usedHandler.ServeHTTP(rrUsed, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/work", nil))
+	if rrUsed.Code != http.StatusOK {
+		t.Fatalf("used handler code = %d, want 200", rrUsed.Code)
+	}
+
+	// WebSocket upgrade bypasses lazy arena wrapping too.
+	wsHandler := WithLazyScratchArena(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if arena := scratch.FromContext(r.Context()); arena != nil {
+			t.Fatal("expected nil arena on WebSocket upgrade")
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	wsReq := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/ws", nil)
+	wsReq.Header.Set("Upgrade", "websocket")
+	rrWS := httptest.NewRecorder()
+	wsHandler.ServeHTTP(rrWS, wsReq)
+	if rrWS.Code != http.StatusOK {
+		t.Fatalf("ws handler code = %d, want 200", rrWS.Code)
+	}
+}

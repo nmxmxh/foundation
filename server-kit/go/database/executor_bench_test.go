@@ -164,3 +164,45 @@ func BenchmarkQueryEachFakeRows100(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkQueryAllStack16_vs_Arena(b *testing.B) {
+	ctx := context.Background()
+	rows := &executorFakeRows{items: 16}
+	db := &fakeRowQueryer{rows: rows}
+
+	b.Run("QueryAllCapacity", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			rows.index = 0
+			items, err := QueryAllCapacity(ctx, db, 16, "SELECT id", DirectScanInt)
+			if err != nil || len(items) != 16 {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	b.Run("QueryAllArena", func(b *testing.B) {
+		arena := scratch.New(4096)
+		b.ReportAllocs()
+		for b.Loop() {
+			arena.Reset()
+			rows.index = 0
+			items, err := QueryAllArena(ctx, arena, db, 16, "SELECT id", DirectScanInt)
+			if err != nil || len(items) != 16 {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	b.Run("QueryAllInto_Stack16", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			rows.index = 0
+			var stack [16]int
+			items, err := QueryAllInto(ctx, db, stack[:0], "SELECT id", DirectScanInt)
+			if err != nil || len(items) != 16 {
+				b.Fatal(err)
+			}
+		}
+	})
+}

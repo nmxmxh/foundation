@@ -14,13 +14,29 @@ import (
 
 func TestNewUpsertLaneEnv(t *testing.T) {
 	env := func(v string) func(string) string { return func(string) string { return v } }
-	if newUpsertLane(env("off")) != nil || newUpsertLane(env(" OFF ")) != nil {
+	if newUpsertLane(env("off"), 16) != nil || newUpsertLane(env(" OFF "), 16) != nil {
 		t.Fatal("off must disable the lane")
 	}
 	for _, v := range []string{"", "hybrid", "bogus"} {
-		lane := newUpsertLane(env(v))
+		lane := newUpsertLane(env(v), 0)
 		if lane == nil || lane.threshold != upsertHybridThreshold {
 			t.Fatalf("%q lane = %+v, want hybrid", v, lane)
+		}
+	}
+	cases := []struct {
+		maxConns int
+		want     int64
+	}{
+		{maxConns: 0, want: upsertHybridThreshold},
+		{maxConns: 4, want: 4},
+		{maxConns: 8, want: 4},
+		{maxConns: 16, want: 8},
+		{maxConns: 32, want: 16},
+		{maxConns: 64, want: 16},
+	}
+	for _, tc := range cases {
+		if got := HybridThresholdForPool(tc.maxConns); got != tc.want {
+			t.Fatalf("HybridThresholdForPool(%d) = %d, want %d", tc.maxConns, got, tc.want)
 		}
 	}
 }
@@ -28,12 +44,12 @@ func TestNewUpsertLaneEnv(t *testing.T) {
 func TestUpsertLaneLifecycle(t *testing.T) {
 	var nilLane *upsertLane
 	nilLane.close() // A nil lane is safe to close.
-	lane := newUpsertLane(func(string) string { return "" })
+	lane := newUpsertLane(func(string) string { return "" }, 16)
 	lane.close() // Closing before any group exists is safe.
 	if lane.committer(&PostgresDB{}) != nil {
 		t.Fatal("a closed lane must not start a group")
 	}
-	lane = newUpsertLane(func(string) string { return "" })
+	lane = newUpsertLane(func(string) string { return "" }, 16)
 	db := &PostgresDB{upsert: lane}
 	first := lane.committer(db)
 	if first == nil || lane.committer(db) != first {

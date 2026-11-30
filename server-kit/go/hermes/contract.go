@@ -12,6 +12,7 @@ import (
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/events"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/metadata"
 	redispkg "github.com/nmxmxh/ovasabi_foundation/server-kit/go/redis"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/scratch"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -173,17 +174,36 @@ func eventFromMutation(envelope events.Envelope, mutation *foundationpb.RecordMu
 }
 
 func recordFromMutation(mutation *foundationpb.RecordMutation) (database.DomainRecord, error) {
-	data := make(database.RecordData, 0, len(mutation.GetFields()))
-	seen := make(map[string]struct{}, len(mutation.GetFields()))
-	for _, field := range mutation.GetFields() {
+	fields := mutation.GetFields()
+	data := make(database.RecordData, 0, len(fields))
+	const stackLinearLimit = 12
+	var stackSet scratch.StackStringSet
+	useStackHash := len(fields) > stackLinearLimit && len(fields) <= scratch.StackStringSetMaxInline
+	var seen map[string]struct{}
+	if len(fields) > scratch.StackStringSetMaxInline {
+		seen = make(map[string]struct{}, len(fields))
+	}
+	for _, field := range fields {
 		name := strings.TrimSpace(field.GetName())
 		if name == "" {
 			return database.DomainRecord{}, fmt.Errorf("%w: hermes projection field name is required", ErrInvalidEvent)
 		}
-		if _, exists := seen[name]; exists {
-			return database.DomainRecord{}, fmt.Errorf("%w: duplicate hermes projection field %q", ErrInvalidEvent, name)
+		if seen != nil {
+			if _, exists := seen[name]; exists {
+				return database.DomainRecord{}, fmt.Errorf("%w: duplicate hermes projection field %q", ErrInvalidEvent, name)
+			}
+			seen[name] = struct{}{}
+		} else if useStackHash {
+			if !stackSet.Add(name) {
+				return database.DomainRecord{}, fmt.Errorf("%w: duplicate hermes projection field %q", ErrInvalidEvent, name)
+			}
+		} else {
+			for i := range data {
+				if data[i].Name == name {
+					return database.DomainRecord{}, fmt.Errorf("%w: duplicate hermes projection field %q", ErrInvalidEvent, name)
+				}
+			}
 		}
-		seen[name] = struct{}{}
 		recordValue, err := scalarFromProto(field.GetValue())
 		if err != nil {
 			return database.DomainRecord{}, err

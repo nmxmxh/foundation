@@ -2,6 +2,7 @@ package hermes
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,17 +46,25 @@ func normalizeIndexedFields(fields []string, maxIndexes int) []string {
 		limit = maxIndexes
 	}
 	out := make([]string, 0, limit)
-	seen := map[string]struct{}{}
+	const stackSetLimit = 12
+	var seen map[string]struct{}
+	if limit > stackSetLimit {
+		seen = make(map[string]struct{}, limit)
+	}
 	for _, field := range fields {
 		field = strings.TrimSpace(field)
 		if field == "" || field == "organization_id" {
 			continue
 		}
-		if _, ok := seen[field]; ok {
+		if seen != nil {
+			if _, ok := seen[field]; ok {
+				continue
+			}
+			seen[field] = struct{}{}
+		} else if slices.Contains(out, field) {
 			continue
 		}
 		out = append(out, field)
-		seen[field] = struct{}{}
 		if len(out) == limit {
 			break
 		}

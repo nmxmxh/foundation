@@ -64,8 +64,19 @@ func (db *PostgresDB) CopyFromRows(ctx context.Context, tablePath []string, colu
 // Figures are relative, not absolute — they were taken through a VM boundary
 // and every lane paid the same tax.
 func (db *PostgresDB) SendBatch(ctx context.Context, build func(*pgx.Batch), consume func(pgx.BatchResults) error) error {
-	// Definition: round-trip amortization lane. Do not use it to hide business
-	// transactions; wrap it in AtomicLane when the statements must commit as one.
+	return db.runConnBatch(ctx, "send_batch", false, build, consume)
+}
+
+// AtomicBatch pipelines BEGIN, caller-queued statements, and COMMIT in one
+// pgx.Batch round trip. Use it when multiple statements must commit atomically
+// without intermediate Go branching.
+func (db *PostgresDB) AtomicBatch(ctx context.Context, build func(*pgx.Batch), consume func(pgx.BatchResults) error) error {
+	return db.runConnBatch(ctx, "atomic_batch", true, build, consume)
+}
+
+func (db *PostgresDB) runConnBatch(ctx context.Context, operation string, wrapTx bool, build func(*pgx.Batch), consume func(pgx.BatchResults) error) error {
+	// Definition: round-trip amortization lane. wrapTx turns the batch into one
+	// atomic transaction over a single network Sync.
 	if db == nil || db.pool == nil {
 		return errors.New("postgres pool is nil")
 	}
@@ -76,12 +87,23 @@ func (db *PostgresDB) SendBatch(ctx context.Context, build func(*pgx.Batch), con
 		return errors.New("batch consumer is required")
 	}
 	var batch pgx.Batch
+	if wrapTx {
+		batch.Queue("BEGIN")
+	}
 	build(&batch)
-	conn, queryCtx, lease, start, err := db.acquireConn(ctx, "send_batch")
+	if wrapTx {
+		batch.Queue("COMMIT")
+	}
+	conn, queryCtx, lease, start, err := db.acquireConn(ctx, operation)
 	if err != nil {
 		return err
 	}
 	defer func() {
+		if wrapTx && conn.Conn().PgConn().TxStatus() != 'I' {
+			rbCtx, rbCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_, _ = conn.Exec(rbCtx, "ROLLBACK")
+			rbCancel()
+		}
 		conn.Release()
 		lease.release()
 	}()
@@ -98,14 +120,26 @@ func (db *PostgresDB) SendBatch(ctx context.Context, build func(*pgx.Batch), con
 			_ = results.Close()
 		}
 	}()
+	if wrapTx {
+		if _, beginErr := results.Exec(); beginErr != nil {
+			_ = results.Close()
+			closed = true
+			beginErr = normalizePostgresOperationError(contextErr(queryCtx), beginErr)
+			recordDatabaseOperation(operation, start, beginErr)
+			return beginErr
+		}
+	}
 	err = consume(results)
+	if wrapTx && err == nil {
+		_, err = results.Exec()
+	}
 	closeErr := results.Close()
 	closed = true
 	if err == nil {
 		err = closeErr
 	}
 	err = normalizePostgresOperationError(contextErr(queryCtx), err)
-	recordDatabaseOperation("send_batch", start, err)
+	recordDatabaseOperation(operation, start, err)
 	return err
 }
 
@@ -158,6 +192,56 @@ type batchUpsertInput struct {
 	rowFor []int
 }
 
+type batchIdentity struct {
+	domain, collection, organization, record string
+}
+
+func hashBatchIdentity(domain, collection, organization, record string) uint64 {
+	var h uint64 = 14695981039346656037
+	for _, part := range [4]string{domain, collection, organization, record} {
+		for i := 0; i < len(part); i++ {
+			h ^= uint64(part[i])
+			h *= 1099511628211
+		}
+		h ^= 0xff
+		h *= 1099511628211
+	}
+	return h
+}
+
+func findBatchIdentityLinear(domains, collections, organizations, recordIDs []string, domain, collection, organization, record string) (int, bool) {
+	for i := range domains {
+		if domains[i] == domain && collections[i] == collection && organizations[i] == organization && recordIDs[i] == record {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+func findOrInsertBatchIdentity(
+	slots *[128]uint32,
+	domains, collections, organizations, recordIDs []string,
+	domain, collection, organization, record string,
+) (int, bool) {
+	idx := int(hashBatchIdentity(domain, collection, organization, record) & 127)
+	for step := 0; step < len(slots); step++ {
+		entry := slots[idx]
+		if entry == 0 {
+			slots[idx] = uint32(len(domains) + 1)
+			return 0, false
+		}
+		row := int(entry - 1)
+		if domains[row] == domain &&
+			collections[row] == collection &&
+			organizations[row] == organization &&
+			recordIDs[row] == record {
+			return row, true
+		}
+		idx = (idx + 1) & 127
+	}
+	return findBatchIdentityLinear(domains, collections, organizations, recordIDs, domain, collection, organization, record)
+}
+
 // buildBatchUpsertInput validates every record, marshals payloads, and
 // deduplicates identities keep-last — ON CONFLICT DO UPDATE cannot touch one
 // row twice per statement, and keep-last is exactly the sequential
@@ -172,8 +256,15 @@ func buildBatchUpsertInput(records []DomainRecord) (batchUpsertInput, error) {
 		payloads:      make([]string, 0, len(records)),
 		rowFor:        make([]int, len(records)),
 	}
-	type identity struct{ domain, collection, organization, record string }
-	slot := make(map[identity]int, len(records))
+	const stackLinearLimit = 12
+	const stackHashLimit = 64
+	var slots [128]uint32
+	var slotMap map[batchIdentity]int
+	if len(records) > stackHashLimit {
+		slotMap = make(map[batchIdentity]int, len(records))
+	}
+	useStackHash := len(records) > stackLinearLimit && len(records) <= stackHashLimit
+
 	for i := range records {
 		rec := records[i]
 		if err := validateDomainRecord(&rec); err != nil {
@@ -184,13 +275,24 @@ func buildBatchUpsertInput(records []DomainRecord) (batchUpsertInput, error) {
 			return batchUpsertInput{}, err
 		}
 		input.out[i] = rec
-		id := identity{rec.Domain, rec.Collection, rec.OrganizationID, rec.RecordID}
-		if at, seen := slot[id]; seen {
+		var at int
+		var seen bool
+		if slotMap != nil {
+			id := batchIdentity{rec.Domain, rec.Collection, rec.OrganizationID, rec.RecordID}
+			at, seen = slotMap[id]
+			if !seen {
+				slotMap[id] = len(input.domains)
+			}
+		} else if useStackHash {
+			at, seen = findOrInsertBatchIdentity(&slots, input.domains, input.collections, input.organizations, input.recordIDs, rec.Domain, rec.Collection, rec.OrganizationID, rec.RecordID)
+		} else {
+			at, seen = findBatchIdentityLinear(input.domains, input.collections, input.organizations, input.recordIDs, rec.Domain, rec.Collection, rec.OrganizationID, rec.RecordID)
+		}
+		if seen {
 			input.payloads[at] = string(payload)
 			input.rowFor[i] = at
 			continue
 		}
-		slot[id] = len(input.domains)
 		input.rowFor[i] = len(input.domains)
 		input.domains = append(input.domains, rec.Domain)
 		input.collections = append(input.collections, rec.Collection)
@@ -314,23 +416,38 @@ func buildBatchDeleteInput(records []DomainRecord) batchDeleteInput {
 		organizations: make([]string, 0, len(records)),
 		recordIDs:     make([]string, 0, len(records)),
 	}
-	type identity struct{ domain, collection, organization, record string }
-	seen := make(map[identity]struct{}, len(records))
+	const stackLinearLimit = 12
+	const stackHashLimit = 64
+	var slots [128]uint32
+	var seenMap map[batchIdentity]struct{}
+	if len(records) > stackHashLimit {
+		seenMap = make(map[batchIdentity]struct{}, len(records))
+	}
+	useStackHash := len(records) > stackLinearLimit && len(records) <= stackHashLimit
+
 	for _, rec := range records {
-		id := identity{
-			domain:       strings.TrimSpace(rec.Domain),
-			collection:   strings.TrimSpace(rec.Collection),
-			organization: strings.TrimSpace(rec.OrganizationID),
-			record:       strings.TrimSpace(rec.RecordID),
+		domain := strings.TrimSpace(rec.Domain)
+		collection := strings.TrimSpace(rec.Collection)
+		organization := strings.TrimSpace(rec.OrganizationID)
+		record := strings.TrimSpace(rec.RecordID)
+		var duplicate bool
+		if seenMap != nil {
+			id := batchIdentity{domain, collection, organization, record}
+			if _, duplicate = seenMap[id]; !duplicate {
+				seenMap[id] = struct{}{}
+			}
+		} else if useStackHash {
+			_, duplicate = findOrInsertBatchIdentity(&slots, input.domains, input.collections, input.organizations, input.recordIDs, domain, collection, organization, record)
+		} else {
+			_, duplicate = findBatchIdentityLinear(input.domains, input.collections, input.organizations, input.recordIDs, domain, collection, organization, record)
 		}
-		if _, duplicate := seen[id]; duplicate {
+		if duplicate {
 			continue
 		}
-		seen[id] = struct{}{}
-		input.domains = append(input.domains, id.domain)
-		input.collections = append(input.collections, id.collection)
-		input.organizations = append(input.organizations, id.organization)
-		input.recordIDs = append(input.recordIDs, id.record)
+		input.domains = append(input.domains, domain)
+		input.collections = append(input.collections, collection)
+		input.organizations = append(input.organizations, organization)
+		input.recordIDs = append(input.recordIDs, record)
 	}
 	return input
 }

@@ -297,6 +297,26 @@ func (v Value) appendJSON(dst []byte) ([]byte, error) {
 	}
 }
 
+// MarshalJSONInto appends canonical JSON for o into dst and returns the extended slice.
+func (o Object) MarshalJSONInto(dst []byte) ([]byte, error) {
+	return o.appendJSON(dst)
+}
+
+// MarshalJSONFastInto appends non-canonical JSON for o into dst without sorting keys.
+func (o Object) MarshalJSONFastInto(dst []byte) ([]byte, error) {
+	return o.appendJSONFast(dst)
+}
+
+// MarshalJSONInto appends canonical JSON for v into dst and returns the extended slice.
+func (v Value) MarshalJSONInto(dst []byte) ([]byte, error) {
+	return v.appendJSON(dst)
+}
+
+// MarshalJSONFastInto appends non-canonical JSON for v into dst without sorting keys.
+func (v Value) MarshalJSONFastInto(dst []byte) ([]byte, error) {
+	return v.appendJSONFast(dst)
+}
+
 func (o Object) MarshalJSON() ([]byte, error) {
 	return o.appendJSON(make([]byte, 0, len(o)*24+2))
 }
@@ -306,7 +326,8 @@ func (o Object) appendJSON(dst []byte) ([]byte, error) {
 		return append(dst, '{', '}'), nil
 	}
 	dst = append(dst, '{')
-	keys := o.Keys()
+	var stack [16]string
+	keys := o.sortedKeysInto(stack[:0])
 	for i, key := range keys {
 		if i > 0 {
 			dst = append(dst, ',')

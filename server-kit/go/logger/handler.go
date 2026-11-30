@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -76,6 +77,22 @@ func (h *foundationHandler) addContext(ctx context.Context, r *slog.Record) {
 	if len(attrs) == 0 {
 		return
 	}
+	const stackKeyLimit = 12
+	if r.NumAttrs() <= stackKeyLimit {
+		var stack [stackKeyLimit]string
+		seen := stack[:0]
+		r.Attrs(func(attr slog.Attr) bool {
+			seen = append(seen, attr.Key)
+			return true
+		})
+		for _, attr := range attrs {
+			if slices.Contains(seen, attr.Key) {
+				continue
+			}
+			r.AddAttrs(attr)
+		}
+		return
+	}
 	seen := recordKeys(*r)
 	for _, attr := range attrs {
 		if _, ok := seen[attr.Key]; ok {
@@ -111,28 +128,32 @@ func discriminator(r slog.Record) string {
 	if r.NumAttrs() == 0 {
 		return ""
 	}
-	found := make(map[string]string, len(discriminatorKeys))
+	var found [6]string
+	var present [6]bool
+	anyFound := false
 	r.Attrs(func(attr slog.Attr) bool {
-		for _, k := range discriminatorKeys {
+		for i, k := range discriminatorKeys {
 			if attr.Key == k {
-				found[k] = attr.Value.Resolve().String()
+				found[i] = attr.Value.Resolve().String()
+				present[i] = true
+				anyFound = true
 				break
 			}
 		}
 		return true
 	})
-	if len(found) == 0 {
+	if !anyFound {
 		return ""
 	}
 	var b strings.Builder
-	for _, k := range discriminatorKeys {
-		if v, ok := found[k]; ok {
+	for i, k := range discriminatorKeys {
+		if present[i] {
 			if b.Len() > 0 {
 				b.WriteByte(',')
 			}
 			b.WriteString(k)
 			b.WriteByte('=')
-			b.WriteString(v)
+			b.WriteString(found[i])
 		}
 	}
 	return b.String()

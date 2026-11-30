@@ -1,6 +1,8 @@
 package scratch
 
 import (
+	"fmt"
+	"slices"
 	"sync"
 	"testing"
 )
@@ -12,8 +14,10 @@ type BenchItem struct {
 	Flags     uint32
 }
 
+var sinkByte byte
 var sinkByteSlice []byte
 var sinkItemSlice []BenchItem
+var sinkInt int
 
 func BenchmarkHeapAlloc_64B(b *testing.B) {
 	b.ReportAllocs()
@@ -191,5 +195,123 @@ func BenchmarkTieredRegion_WarmSlab_256B(b *testing.B) {
 		}
 		buf, _ := region.Alloc(256)
 		sinkByteSlice = buf
+	}
+}
+
+//go:noinline
+func consumeBytesStack(buf []byte) byte {
+	buf[0] = 1
+	buf[len(buf)-1] = 2
+	return buf[0] ^ buf[len(buf)-1]
+}
+
+//go:noinline
+func consumeItemsStack(items []BenchItem) int {
+	items[0].ID = 1
+	items[len(items)-1].ID = 2
+	return int(items[0].ID + items[len(items)-1].ID)
+}
+
+//go:noinline
+func calleeDynamicInto(dst []byte, n int) []byte {
+	dst = dst[:n]
+	for i := range dst {
+		dst[i] = byte(i)
+	}
+	return dst
+}
+
+func BenchmarkStackAlloc_64B(b *testing.B) {
+	b.ReportAllocs()
+	var acc byte
+	for i := 0; b.Loop(); i++ {
+		var buf [64]byte
+		acc ^= consumeBytesStack(buf[:])
+	}
+	sinkByte = acc
+}
+
+func BenchmarkStackAlloc_SliceStruct(b *testing.B) {
+	b.ReportAllocs()
+	var total int
+	for i := 0; b.Loop(); i++ {
+		var items [32]BenchItem
+		total += consumeItemsStack(items[:])
+	}
+	sinkInt = total
+}
+
+func BenchmarkCallerAllocates_StackReturn(b *testing.B) {
+	b.ReportAllocs()
+	var acc byte
+	for i := 0; b.Loop(); i++ {
+		var buf [256]byte
+		out := calleeDynamicInto(buf[:0], 256)
+		acc ^= out[0] ^ out[len(out)-1]
+	}
+	sinkByte = acc
+}
+
+func BenchmarkSetDedup(b *testing.B) {
+	for _, n := range []int{2, 4, 8, 16, 32, 64} {
+		inputs := make([]string, n*2)
+		for i := range inputs {
+			inputs[i] = fmt.Sprintf("key_item_%02d", i%n)
+		}
+
+		b.Run(fmt.Sprintf("HeapMap/N=%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			total := 0
+			for i := 0; b.Loop(); i++ {
+				seen := make(map[string]struct{}, n)
+				count := 0
+				for _, item := range inputs {
+					if _, ok := seen[item]; ok {
+						continue
+					}
+					seen[item] = struct{}{}
+					count++
+				}
+				total += count
+			}
+			sinkInt = total
+		})
+
+		b.Run(fmt.Sprintf("StackArray16/N=%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			total := 0
+			for i := 0; b.Loop(); i++ {
+				var stack [16]string
+				seen := stack[:0]
+				var spill map[string]struct{}
+				count := 0
+				for _, item := range inputs {
+					if spill != nil {
+						if _, ok := spill[item]; ok {
+							continue
+						}
+						spill[item] = struct{}{}
+						count++
+						continue
+					}
+					if slices.Contains(seen, item) {
+						continue
+					}
+					if len(seen) < len(stack) {
+						seen = append(seen, item)
+						count++
+						continue
+					}
+					spill = make(map[string]struct{}, len(inputs))
+					for _, prev := range seen {
+						spill[prev] = struct{}{}
+					}
+					spill[item] = struct{}{}
+					count++
+				}
+				total += count
+			}
+			sinkInt = total
+		})
 	}
 }

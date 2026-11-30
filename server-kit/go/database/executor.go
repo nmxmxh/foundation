@@ -204,6 +204,27 @@ func QueryAllArena[T any](ctx context.Context, arena *scratch.Arena, db RowQuery
 	return items, nil
 }
 
+// QueryAllInto appends streamed rows into dst and returns the resulting slice.
+// Pass a caller-stack slice such as stack[:0] for small bounded reads.
+// Unlike QueryAllArena, QueryAllInto supports pointer-carrying types safely.
+func QueryAllInto[T any](ctx context.Context, db RowQueryer, dst []T, query string, scan func(Rows) (T, error), args ...any) ([]T, error) {
+	if scan == nil {
+		return nil, errors.New("row scanner function is required")
+	}
+	err := QueryEach(ctx, db, query, func(rows Rows) error {
+		item, err := scan(rows)
+		if err != nil {
+			return err
+		}
+		dst = append(dst, item)
+		return nil
+	}, args...)
+	if err != nil {
+		return nil, err
+	}
+	return dst, nil
+}
+
 // IntScanner extracts a single int from the current row without interface boxing allocations.
 type IntScanner interface {
 	ScanInt() (int, error)

@@ -488,3 +488,109 @@ func TestJobIdempotencyKeyIsRiverUniqueField(t *testing.T) {
 		t.Fatalf(`Job.IdempotencyKey must carry river:"unique", got %q`, field.Tag)
 	}
 }
+
+func TestJobMarshalJSONInto_StackAndLargePayload(t *testing.T) {
+	small := Job{
+		ID:            "job_stack_1",
+		JobKind:       "orders:create:requested",
+		Queue:         "default",
+		CorrelationID: "corr_1",
+		Payload:       extension.Object{"amount": extension.Int(42)},
+		Metadata:      extension.Object{"tenant": extension.String("org_1")},
+	}
+	var stack [512]byte
+	intoOut, err := small.MarshalJSONInto(stack[:0])
+	if err != nil {
+		t.Fatalf("MarshalJSONInto error = %v", err)
+	}
+	var decoded Job
+	if err := decoded.UnmarshalJSON(intoOut); err != nil {
+		t.Fatalf("UnmarshalJSON error = %v", err)
+	}
+	if decoded.ID != small.ID || decoded.CorrelationID != small.CorrelationID {
+		t.Fatalf("decoded mismatch: %+v", decoded)
+	}
+
+	// Large payload (> 512 bytes) exercises MarshalJSONWithArena without overflowing onto tiny initial buffer.
+	largePayload := extension.Object{
+		"blob": extension.String(strings.Repeat("x", 900)),
+	}
+	large := Job{
+		ID:       "job_large_1",
+		JobKind:  "orders:create:requested",
+		Queue:    "default",
+		Payload:  largePayload,
+		Metadata: extension.Object{"k": extension.String("v")},
+	}
+	arena := scratch.New(4096)
+	arenaOut, err := large.MarshalJSONWithArena(arena)
+	if err != nil {
+		t.Fatalf("MarshalJSONWithArena error = %v", err)
+	}
+	if arena.Allocated() == 0 {
+		t.Fatal("expected large job marshal to use arena")
+	}
+	var largeDecoded Job
+	if err := largeDecoded.UnmarshalJSON(arenaOut); err != nil {
+		t.Fatalf("large UnmarshalJSON error = %v", err)
+	}
+	if largeDecoded.ID != large.ID {
+		t.Fatalf("large decoded ID = %q, want %q", largeDecoded.ID, large.ID)
+	}
+}
+
+func BenchmarkJob_MarshalJSON_StackVsArena(b *testing.B) {
+	job := Job{
+		ID:            "job_bench_1",
+		JobKind:       "orders:create:requested",
+		Queue:         "default",
+		CorrelationID: "corr_bench",
+		Payload:       extension.Object{"amount": extension.Int(42), "currency": extension.String("USD")},
+		Metadata:      extension.Object{"tenant": extension.String("org_1")},
+	}
+
+	b.Run("HeapOwned", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			out, err := job.MarshalJSON()
+			if err != nil || len(out) == 0 {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	b.Run("Arena", func(b *testing.B) {
+		arena := scratch.New(4096)
+		b.ReportAllocs()
+		for b.Loop() {
+			arena.Reset()
+			out, err := job.MarshalJSONWithArena(arena)
+			if err != nil || len(out) == 0 {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	b.Run("StackInto512", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			var stack [512]byte
+			out, err := job.MarshalJSONInto(stack[:0])
+			if err != nil || len(out) == 0 {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	b.Run("CallerReused512", func(b *testing.B) {
+		reused := make([]byte, 0, 512)
+		b.ReportAllocs()
+		for b.Loop() {
+			out, err := job.MarshalJSONInto(reused[:0])
+			if err != nil || len(out) == 0 {
+				b.Fatal(err)
+			}
+			reused = out
+		}
+	})
+}

@@ -40,8 +40,17 @@ type upsertCall struct {
 	out DomainRecord
 }
 
+// HybridThresholdForPool returns the in-flight threshold above which direct
+// operations switch to group commit so unbatched callers never saturate the pool.
+func HybridThresholdForPool(maxConns int) int64 {
+	if maxConns <= 0 {
+		return upsertHybridThreshold
+	}
+	return int64(clampInt(maxConns/2, 4, upsertHybridThreshold))
+}
+
 // newUpsertLane returns nil when the environment turns grouping off.
-func newUpsertLane(getenv func(string) string) *upsertLane {
+func newUpsertLane(getenv func(string) string, maxConns int) *upsertLane {
 	raw := strings.ToLower(strings.TrimSpace(getenv(UpsertGroupCommitEnv)))
 	switch raw {
 	case "off":
@@ -50,7 +59,7 @@ func newUpsertLane(getenv func(string) string) *upsertLane {
 	default:
 		kitlogger.Default().Warn("invalid "+UpsertGroupCommitEnv+"; using hybrid", "value", raw)
 	}
-	return &upsertLane{threshold: upsertHybridThreshold}
+	return &upsertLane{threshold: HybridThresholdForPool(maxConns)}
 }
 
 // committer starts the group on first use. It returns nil after close, so a

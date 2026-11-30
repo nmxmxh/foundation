@@ -50,3 +50,14 @@ func TestNormalizeRecordDataWithOrganizationDoesNotMutateCaller(t *testing.T) {
 		t.Fatalf("result = %+v, want organization_id inserted", out)
 	}
 }
+
+func BenchmarkNormalizeIndexedFields(b *testing.B) {
+	fields := []string{"status", "bucket", "organization_id", "status", "region", "tier"}
+	b.ReportAllocs()
+	for b.Loop() {
+		out := normalizeIndexedFields(fields, 8)
+		if len(out) != 4 {
+			b.Fatalf("len(out) = %d", len(out))
+		}
+	}
+}

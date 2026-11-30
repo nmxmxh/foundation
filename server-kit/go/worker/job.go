@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -186,26 +187,46 @@ func (j Job) MarshalJSON() ([]byte, error) {
 	return j.MarshalJSONWithArena(nil)
 }
 
+// MarshalJSONInto appends serialized JSON for j into dst.
+// Pass a caller-reused or arena-backed slice such as buf[:0] to avoid allocations.
+func (j Job) MarshalJSONInto(dst []byte) ([]byte, error) {
+	return j.appendJSON(dst)
+}
+
+func (j Job) jsonCapEstimate() int {
+	return 512 + len(j.Payload)*32 + len(j.Metadata)*32 + len(j.RawPayload)*2
+}
+
 // MarshalJSONWithArena serializes Job into JSON using scratch arena if available.
 // WARNING: with an arena the result can point into arena memory. It is valid
 // only until the arena is reset; copy it before you keep or queue it.
 func (j Job) MarshalJSONWithArena(arena *scratch.Arena) ([]byte, error) {
-	var buf []byte
-	var poolBufPtr *[]byte
 	if arena != nil {
-		buf, _ = arena.Alloc(512)
-		buf = buf[:0]
-	} else {
-		poolBufPtr = jobBufferPool.Get().(*[]byte)
-		buf = (*poolBufPtr)[:0]
-		defer func() {
-			if cap(buf) <= 64*1024 {
-				*poolBufPtr = buf
-				jobBufferPool.Put(poolBufPtr)
-			}
-		}()
+		if buf, err := arena.AllocBytes(0, j.jsonCapEstimate()); err == nil {
+			return j.appendJSON(buf)
+		}
 	}
 
+	poolBufPtr := jobBufferPool.Get().(*[]byte)
+	buf := (*poolBufPtr)[:0]
+	defer func() {
+		if cap(buf) <= 64*1024 {
+			*poolBufPtr = buf
+			jobBufferPool.Put(poolBufPtr)
+		}
+	}()
+
+	var err error
+	buf, err = j.appendJSON(buf)
+	if err != nil {
+		return nil, err
+	}
+	res := make([]byte, len(buf))
+	copy(res, buf)
+	return res, nil
+}
+
+func (j Job) appendJSON(buf []byte) ([]byte, error) {
 	buf = append(buf, `{"id":`...)
 	buf = appendJSONString(buf, j.ID)
 	buf = append(buf, `,"kind":`...)
@@ -215,17 +236,11 @@ func (j Job) MarshalJSONWithArena(arena *scratch.Arena) ([]byte, error) {
 
 	if len(j.Payload) > 0 {
 		buf = append(buf, `,"payload":`...)
-		var payloadJSON []byte
 		var err error
-		if arena != nil {
-			payloadJSON, err = j.Payload.MarshalJSONFastWithArena(arena)
-		} else {
-			payloadJSON, err = j.Payload.MarshalJSONFast()
-		}
+		buf, err = j.Payload.MarshalJSONFastInto(buf)
 		if err != nil {
 			return nil, err
 		}
-		buf = append(buf, payloadJSON...)
 	}
 
 	if len(j.RawPayload) > 0 {
@@ -236,7 +251,7 @@ func (j Job) MarshalJSONWithArena(arena *scratch.Arena) ([]byte, error) {
 			buf = append(buf, '"')
 			encLen := base64.StdEncoding.EncodedLen(len(j.RawPayload))
 			start := len(buf)
-			buf = append(buf, make([]byte, encLen)...)
+			buf = slices.Grow(buf, encLen+1)[:start+encLen]
 			base64.StdEncoding.Encode(buf[start:], j.RawPayload)
 			buf = append(buf, '"')
 		}
@@ -244,17 +259,11 @@ func (j Job) MarshalJSONWithArena(arena *scratch.Arena) ([]byte, error) {
 
 	buf = append(buf, `,"metadata":`...)
 	if len(j.Metadata) > 0 {
-		var metaJSON []byte
 		var err error
-		if arena != nil {
-			metaJSON, err = j.Metadata.MarshalJSONFastWithArena(arena)
-		} else {
-			metaJSON, err = j.Metadata.MarshalJSONFast()
-		}
+		buf, err = j.Metadata.MarshalJSONFastInto(buf)
 		if err != nil {
 			return nil, err
 		}
-		buf = append(buf, metaJSON...)
 	} else {
 		buf = append(buf, `{}`...)
 	}
@@ -290,13 +299,7 @@ func (j Job) MarshalJSONWithArena(arena *scratch.Arena) ([]byte, error) {
 		buf = append(buf, `,"require_sidecar":true`...)
 	}
 
-	buf = append(buf, '}')
-	if arena != nil {
-		return buf, nil
-	}
-	res := make([]byte, len(buf))
-	copy(res, buf)
-	return res, nil
+	return append(buf, '}'), nil
 }
 
 func appendJSONString(dst []byte, s string) []byte {

@@ -155,3 +155,27 @@ func WithCustomScratchArena(size int) func(http.Handler) http.Handler {
 		})
 	}
 }
+
+// WithLazyScratchArena attaches a lazy ArenaProvider to each HTTP request context.
+// It skips pool acquisition when handlers do not call scratch.FromContext.
+func WithLazyScratchArena(next http.Handler) http.Handler {
+	return WithCustomLazyScratchArena(DefaultScratchArenaSize)(next)
+}
+
+// WithCustomLazyScratchArena creates lazy arena middleware with size-byte slabs.
+func WithCustomLazyScratchArena(size int) func(http.Handler) http.Handler {
+	provider := scratch.NewArenaProvider(size)
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Persistent WebSocket connections must not hold pooled single-worker arenas.
+			if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+				next.ServeHTTP(w, r)
+				return
+			}
+
+			ctx, lease := provider.Wrap(r.Context())
+			defer lease.Release()
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}

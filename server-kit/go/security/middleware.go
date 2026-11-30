@@ -57,6 +57,49 @@ func SecurityHeaders(next http.Handler) http.Handler {
 // baseAllowedHeaders are the headers every foundation service accepts.
 const baseAllowedHeaders = "Content-Type, Authorization, X-API-Key, X-CSRF-Token, X-Requested-With, X-Idempotency-Key, X-Trace-ID, X-Span-ID, X-Request-ID, X-Correlation-ID"
 
+var baseAllowedHeaderList = [...]string{
+	"Content-Type",
+	"Authorization",
+	"X-API-Key",
+	"X-CSRF-Token",
+	"X-Requested-With",
+	"X-Idempotency-Key",
+	"X-Trace-ID",
+	"X-Span-ID",
+	"X-Request-ID",
+	"X-Correlation-ID",
+}
+
+func containsHeaderFold(headers []string, candidate string) bool {
+	for _, existing := range headers {
+		if strings.EqualFold(existing, candidate) {
+			return true
+		}
+	}
+	return false
+}
+
+const maxExtraAllowedHeaders = 64
+
+func isHTTPHeaderToken(name string) bool {
+	if len(name) == 0 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') {
+			continue
+		}
+		switch c {
+		case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // allowedRequestHeaders answers a preflight with the baseline set plus whatever
 // the caller asked for.
 //
@@ -75,22 +118,40 @@ func allowedRequestHeaders(requested string) string {
 	if requested == "" {
 		return baseAllowedHeaders
 	}
-	seen := make(map[string]struct{})
-	for name := range strings.SplitSeq(baseAllowedHeaders, ",") {
-		seen[strings.ToLower(strings.TrimSpace(name))] = struct{}{}
-	}
+	var extraStack [16]string
+	extra := extraStack[:0]
+	var extraOverflow map[string]struct{}
+	extraCount := 0
+
 	var allowed strings.Builder
+	allowed.Grow(len(baseAllowedHeaders) + len(requested) + 4)
 	allowed.WriteString(baseAllowedHeaders)
 	for name := range strings.SplitSeq(requested, ",") {
+		if extraCount >= maxExtraAllowedHeaders {
+			break
+		}
 		trimmed := strings.TrimSpace(name)
-		if trimmed == "" {
+		if !isHTTPHeaderToken(trimmed) || containsHeaderFold(baseAllowedHeaderList[:], trimmed) {
 			continue
 		}
-		key := strings.ToLower(trimmed)
-		if _, ok := seen[key]; ok {
+		if extraOverflow != nil {
+			key := strings.ToLower(trimmed)
+			if _, ok := extraOverflow[key]; ok {
+				continue
+			}
+			extraOverflow[key] = struct{}{}
+		} else if containsHeaderFold(extra, trimmed) {
 			continue
+		} else if len(extra) < len(extraStack) {
+			extra = append(extra, trimmed)
+		} else {
+			extraOverflow = make(map[string]struct{}, 24)
+			for _, prev := range extra {
+				extraOverflow[strings.ToLower(prev)] = struct{}{}
+			}
+			extraOverflow[strings.ToLower(trimmed)] = struct{}{}
 		}
-		seen[key] = struct{}{}
+		extraCount++
 		allowed.WriteString(", ")
 		allowed.WriteString(trimmed)
 	}

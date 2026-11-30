@@ -515,3 +515,30 @@ func assertVector(t *testing.T, v Vector, wantType DataType, wantLen, wantNulls 
 		t.Fatalf("IsValid(0) = false, want true")
 	}
 }
+
+func TestRecordFromMutation_MediumAndLargeFieldDedup(t *testing.T) {
+	for _, n := range []int{24, 70} {
+		fields := make([]*foundationpb.FieldValue, 0, n)
+		for i := range n {
+			fields = append(fields, &foundationpb.FieldValue{
+				Name:  "f_" + string(rune('a'+(i%26))) + "_" + string(rune('0'+(i/26))),
+				Value: &foundationpb.ScalarValue{Kind: &foundationpb.ScalarValue_Int64Value{Int64Value: int64(i)}},
+			})
+		}
+		mut := &foundationpb.RecordMutation{
+			Domain: "signals", Collection: "ticks", OrganizationId: "org_1", RecordId: "rec_1",
+			Fields: fields,
+		}
+		rec, err := recordFromMutation(mut)
+		if err != nil || len(rec.Data) != n {
+			t.Fatalf("n=%d rec err=%v len=%d", n, err, len(rec.Data))
+		}
+		mut.Fields = append(mut.Fields, &foundationpb.FieldValue{
+			Name:  fields[0].GetName(),
+			Value: fields[0].GetValue(),
+		})
+		if _, err := recordFromMutation(mut); err == nil {
+			t.Fatalf("n=%d expected duplicate field error", n)
+		}
+	}
+}

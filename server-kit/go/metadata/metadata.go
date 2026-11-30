@@ -8,13 +8,14 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	foundationpb "github.com/nmxmxh/ovasabi_foundation/runtime-transport/go/generated/foundation/v1"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/extension"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/scratch"
 )
 
 const (
@@ -547,8 +548,15 @@ func normalizeStringSet(values []string, limit, maxLength int, rejectSecrets boo
 	if len(values) == 0 {
 		return []string{}
 	}
-	seen := make(map[string]struct{}, min(len(values), limit))
-	normalized := make([]string, 0, min(len(values), limit))
+	bound := min(len(values), limit)
+	normalized := make([]string, 0, bound)
+	const stackLinearLimit = 12
+	var stackSet scratch.StackStringSet
+	useStackHash := bound > stackLinearLimit && bound <= scratch.StackStringSetMaxInline
+	var seen map[string]struct{}
+	if bound > scratch.StackStringSetMaxInline {
+		seen = make(map[string]struct{}, bound)
+	}
 	for _, value := range values {
 		item := normalizeTagPart(value, maxLength)
 		if item == "" || !metadataTagPattern.MatchString(item) {
@@ -557,16 +565,24 @@ func normalizeStringSet(values []string, limit, maxLength int, rejectSecrets boo
 		if rejectSecrets && containsUnsafeTagFragment(item) {
 			continue
 		}
-		if _, ok := seen[item]; ok {
+		if seen != nil {
+			if _, ok := seen[item]; ok {
+				continue
+			}
+			seen[item] = struct{}{}
+		} else if useStackHash {
+			if !stackSet.Add(item) {
+				continue
+			}
+		} else if slices.Contains(normalized, item) {
 			continue
 		}
-		seen[item] = struct{}{}
 		normalized = append(normalized, item)
 		if len(normalized) >= limit {
 			break
 		}
 	}
-	sort.Strings(normalized)
+	slices.Sort(normalized)
 	return normalized
 }
 

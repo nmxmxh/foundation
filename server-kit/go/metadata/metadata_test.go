@@ -536,3 +536,30 @@ func TestFromTransportProtoExtras(t *testing.T) {
 		t.Fatal("want error for Go-only escape in extras")
 	}
 }
+
+func BenchmarkNormalizeStringSet(b *testing.B) {
+	small := []string{"critical", "dispatch", "Critical", "ops", "billing", "priority"}
+	b.Run("Small6", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			out := normalizeStringSet(small, 16, 64, true)
+			if len(out) != 5 {
+				b.Fatalf("len(out) = %d", len(out))
+			}
+		}
+	})
+
+	medium := make([]string, 48)
+	for i := range medium {
+		medium[i] = strings.Repeat("tag_", 1) + string(rune('a'+(i%24)))
+	}
+	b.Run("Medium24", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			out := normalizeStringSet(medium, MaxTags, MaxTagLength, true)
+			if len(out) != 24 {
+				b.Fatalf("len(out) = %d", len(out))
+			}
+		}
+	})
+}

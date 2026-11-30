@@ -179,3 +179,49 @@ func BenchmarkObjectDecodeDirect(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkExtensionMarshalJSON_StackInto(b *testing.B) {
+	o := marshalBenchObject()
+	b.Run("Canonical_StackEscapes", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			var stack [512]byte
+			out, err := o.MarshalJSONInto(stack[:0])
+			if err != nil || len(out) == 0 {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("Fast_StackEscapes", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			var stack [512]byte
+			out, err := o.MarshalJSONFastInto(stack[:0])
+			if err != nil || len(out) == 0 {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("Canonical_CallerReused", func(b *testing.B) {
+		reused := make([]byte, 0, 512)
+		b.ReportAllocs()
+		for b.Loop() {
+			out, err := o.MarshalJSONInto(reused[:0])
+			if err != nil || len(out) == 0 {
+				b.Fatal(err)
+			}
+			reused = out
+		}
+	})
+	b.Run("Fast_CallerReused", func(b *testing.B) {
+		reused := make([]byte, 0, 512)
+		b.ReportAllocs()
+		for b.Loop() {
+			out, err := o.MarshalJSONFastInto(reused[:0])
+			if err != nil || len(out) == 0 {
+				b.Fatal(err)
+			}
+			reused = out
+		}
+	})
+}

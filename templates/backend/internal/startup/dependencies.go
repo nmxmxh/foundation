@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/cache"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/database"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/events"
@@ -171,32 +172,52 @@ func InitDependencies(ctx context.Context, cfg *config.Config) (*Dependencies, f
 // queue (river client started; stopped via the returned cleanup). Without it,
 // the engine is insert-only: EnqueueTx works, and a separate worker binary —
 // which bridges the same processors via engine.AddToWorkers — executes jobs.
+func openRiverPool(ctx context.Context, cfg *config.Config, domainPool *pgxpool.Pool, registered bool, log kitlogger.Logger) (*pgxpool.Pool, func(context.Context), error) {
+	dsn := strings.TrimSpace(cfg.RiverDirectURL)
+	directOverride := dsn != "" && dsn != cfg.DatabaseURL
+	if !directOverride && !registered {
+		// Insert-only processes never poll or execute jobs, so sharing keeps connections idle.
+		return domainPool, func(context.Context) {}, nil
+	}
+	if dsn == "" {
+		dsn = cfg.DatabaseURL
+	}
+	if strings.TrimSpace(dsn) == "" {
+		return domainPool, func(context.Context) {}, nil
+	}
+
+	opts := database.DefaultPoolOptionsFor(database.RuntimeLaneBackground)
+	opts.HealthCheckPeriod = cfg.DBHealthCheckPeriod
+	opts.ConnectTimeout = cfg.DBConnectTimeout
+	if cfg.DBRiverMaxConns > 0 {
+		opts.MaxConns = cfg.DBRiverMaxConns
+		opts.MinConns = min(opts.MinConns, opts.MaxConns)
+	} else if cfg.DBMaxConns > 0 {
+		opts.MaxConns = min(max(cfg.DBMaxConns/2, 4), opts.MaxConns)
+		opts.MinConns = min(opts.MinConns, opts.MaxConns)
+	}
+
+	riverPool, err := database.NewRiverPool(ctx, dsn, opts)
+	if err != nil {
+		return nil, nil, fmt.Errorf("init river pool: %w", err)
+	}
+	closeRiver := func(context.Context) {
+		riverPool.Close()
+	}
+	if directOverride {
+		log.InfoContext(ctx, "river using direct session lane for LISTEN/NOTIFY", "max_conns", opts.MaxConns)
+	} else {
+		log.InfoContext(ctx, "river using isolated background pool", "max_conns", opts.MaxConns)
+	}
+	return riverPool, closeRiver, nil
+}
+
 func initWorkerEngine(ctx context.Context, cfg *config.Config, projected *hermes.ProjectedRuntimeStore, log kitlogger.Logger) (*workerkit.Engine, func(context.Context), error) {
 	pg, ok := database.AsPostgresDB(projected.Base())
 	if !ok || pg.Pool() == nil {
 		return nil, nil, fmt.Errorf("worker engine requires the postgres driver")
 	}
 	pool := pg.Pool()
-
-	// RIVER_DIRECT_URL gives the River client a session-mode Postgres
-	// endpoint that bypasses PgBouncer transaction pooling, so its native
-	// LISTEN/NOTIFY wakes work and FetchPollInterval stays a safety net.
-	riverLane := pool
-	closeRiver := func(context.Context) {}
-	if dsn := strings.TrimSpace(cfg.RiverDirectURL); dsn != "" && dsn != cfg.DatabaseURL {
-		opts := database.DefaultPoolOptionsFor(database.RuntimeLaneBackground)
-		opts.HealthCheckPeriod = cfg.DBHealthCheckPeriod
-		opts.ConnectTimeout = cfg.DBConnectTimeout
-		direct, err := database.NewRiverPool(ctx, dsn, opts)
-		if err != nil {
-			return nil, nil, fmt.Errorf("init river session pool: %w", err)
-		}
-		riverLane = direct
-		closeRiver = func(cleanupCtx context.Context) {
-			direct.Close()
-		}
-		log.InfoContext(ctx, "river using direct session lane for LISTEN/NOTIFY")
-	}
 
 	engine := workerkit.NewEngine(nil, log)
 	registered := false
@@ -211,6 +232,13 @@ func initWorkerEngine(ctx context.Context, cfg *config.Config, projected *hermes
 		registered = true
 	}
 
+	// Isolate River polling, job execution, and LISTEN/NOTIFY onto a dedicated
+	// pool whenever workers run in-process or RIVER_DIRECT_URL overrides the DSN.
+	riverLane, closeRiver, err := openRiverPool(ctx, cfg, pool, registered, log)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	riverCfg := &river.Config{}
 	workerkit.ApplyRetentionPolicy(riverCfg, workerkit.RetentionPolicyForTier(workerkit.RetentionTier(cfg.RiverRetentionTier)))
 	if cfg.RiverCompletedJobRetention > 0 {
@@ -219,6 +247,7 @@ func initWorkerEngine(ctx context.Context, cfg *config.Config, projected *hermes
 	if registered {
 		workers := river.NewWorkers()
 		if err := engine.AddToWorkers(workers); err != nil {
+			closeRiver(ctx)
 			return nil, nil, err
 		}
 		riverCfg.Workers = workers
@@ -226,17 +255,23 @@ func initWorkerEngine(ctx context.Context, cfg *config.Config, projected *hermes
 	}
 	client, err := river.NewClient(riverpgxv5.New(riverLane), riverCfg)
 	if err != nil {
+		closeRiver(ctx)
 		return nil, nil, fmt.Errorf("init river client: %w", err)
 	}
-	engine.SetRiverClient(client, pool)
+	engine.SetRiverClient(client, riverLane)
 
 	if !registered {
+		if strings.TrimSpace(cfg.RiverDirectURL) != "" && cfg.RiverDirectURL != cfg.DatabaseURL {
+			return engine, closeRiver, nil
+		}
 		return engine, nil, nil // insert-only: nothing to start or stop
 	}
 	if err := database.WaitForRiverTableReady(ctx, riverLane, 30*time.Second); err != nil {
+		closeRiver(ctx)
 		return nil, nil, fmt.Errorf("wait for river_job table: %w", err)
 	}
 	if err := client.Start(ctx); err != nil {
+		closeRiver(ctx)
 		return nil, nil, fmt.Errorf("start river client: %w", err)
 	}
 	stop := func(cleanupCtx context.Context) {

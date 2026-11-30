@@ -4,7 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -54,24 +54,59 @@ func audienceDigest(audiences []string) string {
 	if len(audiences) == 0 {
 		return ""
 	}
-	normalized := make([]string, 0, len(audiences))
-	seen := make(map[string]struct{}, len(audiences))
-	for _, audience := range audiences {
-		trimmed := strings.TrimSpace(audience)
-		if trimmed == "" {
-			continue
+	const stackSetLimit = 8
+	var normalized []string
+	var stack [stackSetLimit]string
+	if len(audiences) <= stackSetLimit {
+		normalized = stack[:0]
+		for _, audience := range audiences {
+			trimmed := strings.TrimSpace(audience)
+			if trimmed == "" || slices.Contains(normalized, trimmed) {
+				continue
+			}
+			normalized = append(normalized, trimmed)
 		}
-		if _, ok := seen[trimmed]; ok {
-			continue
+	} else {
+		normalized = make([]string, 0, len(audiences))
+		seen := make(map[string]struct{}, len(audiences))
+		for _, audience := range audiences {
+			trimmed := strings.TrimSpace(audience)
+			if trimmed == "" {
+				continue
+			}
+			if _, ok := seen[trimmed]; ok {
+				continue
+			}
+			seen[trimmed] = struct{}{}
+			normalized = append(normalized, trimmed)
 		}
-		seen[trimmed] = struct{}{}
-		normalized = append(normalized, trimmed)
 	}
 	if len(normalized) == 0 {
 		return ""
 	}
-	sort.Strings(normalized)
+	slices.Sort(normalized)
+
 	// Length prefixes keep distinct sets separate, including identifiers that contain zero bytes.
+	var hexBuf [32]byte
+	var stackBuf [256]byte
+	pos := 0
+	fitsStack := true
+	for _, id := range normalized {
+		need := 8 + len(id)
+		if pos+need > len(stackBuf) {
+			fitsStack = false
+			break
+		}
+		binary.LittleEndian.PutUint64(stackBuf[pos:pos+8], uint64(len(id)))
+		copy(stackBuf[pos+8:], id)
+		pos += need
+	}
+	if fitsStack {
+		sum := sha256.Sum256(stackBuf[:pos])
+		hex.Encode(hexBuf[:], sum[:16])
+		return string(hexBuf[:])
+	}
+
 	sum := sha256.New()
 	var length [8]byte
 	for _, id := range normalized {
@@ -79,7 +114,10 @@ func audienceDigest(audiences []string) string {
 		_, _ = sum.Write(length[:])
 		_, _ = sum.Write([]byte(id))
 	}
-	return hex.EncodeToString(sum.Sum(nil)[:16])
+	var full [32]byte
+	sumBytes := sum.Sum(full[:0])
+	hex.Encode(hexBuf[:], sumBytes[:16])
+	return string(hexBuf[:])
 }
 
 // snapshotCacheEntry holds one assembled response and the epoch it is valid at.

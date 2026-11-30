@@ -107,6 +107,47 @@ Corrections made on 2026-11-01 (branch `harden/perf-review-2026-10-31`):
 4. Inside a transaction, a failed `COPY` batch is returned. The old fallback retried in an aborted transaction.
 5. The enqueue numbers above predate these fixes. The fixes do not change the measured paths; re-run the service-backed lane to confirm.
 
+### Full-lifecycle pool isolation, hybrid group commit, and adaptive concurrency: 2026-11-30
+
+This pass pairs dedicated River pools (`database.NewRiverPool`), pool-scaled hybrid group commit (`database.HybridThresholdForPool`, `eventlog.AppendBatch`, `worker.Engine.EnqueueManyTx`), and CP-16 adaptive concurrency (`bootstrap.AdaptiveConcurrencyController` with a 125 ms default target).
+
+Machine: Apple M1 Pro, `darwin/arm64`, Go 1.26.6, PostgreSQL 18 (Docker tmpfs container), Redis 8 (Docker container).
+Source: `server-kit/go/servicebacked/lifecycle_stress_test.go` (build tag `servicebacked`).
+
+#### 1. 16-connection concurrency ramp (2 s budget, 16 River workers)
+
+| Mode | C = 100 ops/s (p95) | C = 250 ops/s (p95) | C = 500 ops/s (p95) | C = 1,000 ops/s (p95) | Errors |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `baseline_shared` | 3,068.7 (35.90 ms) | 2,989.2 (83.13 ms) | 2,911.2 (186.71 ms) | 3,094.4 (332.93 ms) | 0.0% |
+| `isolated_direct` | 3,180.8 (34.22 ms) | 2,360.9 (133.12 ms) | 2,805.0 (194.84 ms) | 1,625.6 (256.42 ms) | 58.1% at C = 1,000 (`acquire_timeout`) |
+| `isolated_hybrid_gc` | 7,401.1 (27.24 ms) | 9,828.5 (30.04 ms) | 8,409.4 (80.47 ms) | 22,176.2 (48.75 ms) | 0.0% |
+| `isolated_hybrid_gc_adaptive` | 7,394.5 (23.12 ms) | 6,836.9 (72.16 ms) | 14,441.5 (49.54 ms) | 13,397.7 (100.04 ms) | 4.8% at C = 750, 19.4% at C = 1,000 (`concurrency_limit`) |
+
+#### 2. 8-connection constrained pool under 75 ms and 125 ms SLO budgets
+
+| Budget | Mode | C = 100 ops/s (p95, err) | C = 200 ops/s (p95, err) | C = 400 ops/s (p95, err) |
+| :--- | :--- | ---: | ---: | ---: |
+| 75 ms | `baseline_shared` | 2,283.1 (46.20 ms, 0.0%) | 1,315.1 (72.11 ms, 50.5%) | 715.5 (72.61 ms, 86.5%) |
+| 75 ms | `isolated_direct` | 2,472.7 (41.06 ms, 0.0%) | 1,115.5 (69.43 ms, 58.0%) | 767.8 (73.07 ms, 85.5%) |
+| 75 ms | `isolated_hybrid_gc` | 6,855.2 (16.59 ms, 0.0%) | 8,243.8 (26.73 ms, 0.0%) | 13,254.0 (32.75 ms, 0.0%) |
+| 75 ms | `isolated_hybrid_gc_bounded` (64 cap) | 2,240.9 (73.27 ms, 17.5%) | 6,228.3 (23.47 ms, 28.0%) | 6,651.1 (27.66 ms, 56.0%) |
+| 75 ms | `isolated_hybrid_gc_adaptive` | 6,339.6 (28.30 ms, 0.0%) | 7,141.5 (35.43 ms, 0.0%) | 9,898.8 (45.99 ms, 6.9% shed) |
+| 125 ms | `baseline_shared` | 2,336.1 (44.52 ms, 0.0%) | 1,073.3 (117.17 ms, 37.0%) | 1,223.6 (115.62 ms, 61.6%) |
+| 125 ms | `isolated_direct` | 2,329.7 (44.66 ms, 0.0%) | 2,348.8 (89.32 ms, 0.0%) | 1,112.1 (119.57 ms, 65.1%) |
+| 125 ms | `isolated_hybrid_gc` | 6,171.8 (18.77 ms, 0.0%) | 8,773.5 (23.67 ms, 0.0%) | 13,395.3 (31.56 ms, 0.0%) |
+| 125 ms | `isolated_hybrid_gc_bounded` (64 cap) | 5,279.3 (24.48 ms, 0.0%) | 7,917.4 (26.39 ms, 5.0%) | 5,484.6 (29.68 ms, 64.8%) |
+| 125 ms | `isolated_hybrid_gc_adaptive` | 5,371.6 (30.46 ms, 0.0%) | 9,226.1 (40.12 ms, 0.0%) | 13,233.9 (59.65 ms, 0.0%) |
+
+#### 3. Adaptive limiter microbenchmark
+
+- `BenchmarkAdaptiveLimiter_AllowRelease-8`: `20.38` to `21.50 ns/op`, `0 B/op`, `0 allocs/op` (3 runs, Apple M1 Pro).
+
+Observations:
+
+- Scaling the hybrid threshold by pool size (`min(max(MaxConns/2, 4), 16)`) keeps unbatched calls from saturating small pools.
+- At 400 concurrent callers on 8 connections, adaptive concurrency holds 0.0% rejections under the 125 ms default target while static 64-slot throttling rejects 64.8%.
+- Group commit (`isolated_hybrid_gc`) raises 16-connection throughput from 3,094.4 to 22,176.2 ops/s with 0.0% errors.
+
 ### Full-lifecycle concurrency, parallelism tuning, and chaos ramp to failure: 2026-10-30
 
 This pass measures concurrency, throughput, latency percentiles, variance (RSD), and error distributions through the complete Nervous System lifecycle.

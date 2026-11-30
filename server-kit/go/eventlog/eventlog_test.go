@@ -63,6 +63,66 @@ func TestAppendPersistsBinaryEnvelope(t *testing.T) {
 	}
 }
 
+func TestAppendBatchPersistsAndPreservesOrder(t *testing.T) {
+	if _, err := AppendBatch(context.Background(), nil, nil); !errors.Is(err, ErrStoreRequired) {
+		t.Fatalf("nil db error = %v, want ErrStoreRequired", err)
+	}
+	db := &fakeDB{}
+	if entries, err := AppendBatch(context.Background(), db, nil); err != nil || entries != nil {
+		t.Fatalf("empty batch = (%+v, %v), want (nil, nil)", entries, err)
+	}
+
+	mkEnv := func(id, corr string) events.Envelope {
+		return events.Envelope{
+			ID:              id,
+			EventType:       "stress:record:requested",
+			Payload:         eventlogObject(map[string]any{"record_id": id}),
+			PayloadEncoding: events.PayloadEncodingJSON,
+			Metadata:        eventlogObject(map[string]any{"organization_id": "org_1"}),
+			CorrelationID:   corr,
+			SchemaVersion:   events.EnvelopeSchemaVersion,
+			Timestamp:       time.Unix(10, 0).UTC(),
+		}
+	}
+
+	// Single-item batch delegates to Append.
+	dbSingle := &fakeDB{row: fakeRow{values: []any{int64(1), "evt_1", time.Unix(11, 0).UTC()}}}
+	singleEntries, err := AppendBatch(context.Background(), dbSingle, []events.Envelope{mkEnv("evt_1", "c1")})
+	if err != nil || len(singleEntries) != 1 || singleEntries[0].ID != 1 {
+		t.Fatalf("single AppendBatch = (%+v, %v)", singleEntries, err)
+	}
+
+	// Multi-item batch uses unnest query and populates ordered IDs and CreatedAt.
+	t0 := time.Unix(12, 0).UTC()
+	t1 := time.Unix(13, 0).UTC()
+	dbMulti := &fakeDB{
+		rows: []fakeRow{
+			{values: []any{int64(10), "evt_a", t0}},
+			{values: []any{int64(11), "evt_b", t1}},
+		},
+	}
+	entries, err := AppendBatch(context.Background(), dbMulti, []events.Envelope{
+		mkEnv("evt_a", "ca"),
+		mkEnv("evt_b", "cb"),
+	})
+	if err != nil {
+		t.Fatalf("AppendBatch() error = %v", err)
+	}
+	if len(entries) != 2 || entries[0].ID != 10 || entries[1].ID != 11 || !entries[1].CreatedAt.Equal(t1) {
+		t.Fatalf("entries = %+v", entries)
+	}
+	if !strings.Contains(dbMulti.lastQuery, "FROM unnest") {
+		t.Fatalf("multi AppendBatch did not use unnest: %s", dbMulti.lastQuery)
+	}
+
+	// Validation failure happens before DB write.
+	bad := mkEnv("evt_bad", "")
+	bad.EventType = ""
+	if _, err := AppendBatch(context.Background(), dbMulti, []events.Envelope{mkEnv("evt_ok", "c_ok"), bad}); err == nil {
+		t.Fatal("expected validation error for invalid envelope in batch")
+	}
+}
+
 func TestFetchPendingParsesStoredEnvelope(t *testing.T) {
 	rawMetadata, err := json.Marshal(map[string]any{"correlation_id": "corr_fetch"})
 	if err != nil {

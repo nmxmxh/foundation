@@ -287,6 +287,53 @@ func TestQueryAllArena(t *testing.T) {
 	})
 }
 
+func TestQueryAllInto(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("stack ints within capacity", func(t *testing.T) {
+		db := &fakeRowQueryer{rows: &executorFakeRows{items: 6}}
+		var stack [8]int
+		items, err := QueryAllInto(ctx, db, stack[:0], "SELECT id", DirectScanInt)
+		if err != nil {
+			t.Fatalf("QueryAllInto error = %v", err)
+		}
+		if len(items) != 6 {
+			t.Fatalf("len(items) = %d, want 6", len(items))
+		}
+	})
+
+	t.Run("stack pointer-carrying structs within capacity", func(t *testing.T) {
+		type namedRow struct {
+			ID   int
+			Name string
+		}
+		db := &fakeRowQueryer{rows: &executorFakeRows{items: 4}}
+		var stack [8]namedRow
+		items, err := QueryAllInto(ctx, db, stack[:0], "SELECT id", func(rows Rows) (namedRow, error) {
+			id, err := DirectScanInt(rows)
+			return namedRow{ID: id, Name: "row"}, err
+		})
+		if err != nil {
+			t.Fatalf("QueryAllInto struct error = %v", err)
+		}
+		if len(items) != 4 || items[0].Name != "row" {
+			t.Fatalf("unexpected items = %+v", items)
+		}
+	})
+
+	t.Run("nil scanner and query error", func(t *testing.T) {
+		db := &fakeRowQueryer{rows: &executorFakeRows{items: 2}}
+		if _, err := QueryAllInto[int](ctx, db, nil, "SELECT id", nil); err == nil {
+			t.Fatal("expected error for nil scanner")
+		}
+		if _, err := QueryAllInto(ctx, db, nil, "SELECT id", func(Rows) (int, error) {
+			return 0, errors.New("scan failed")
+		}); err == nil {
+			t.Fatal("expected scan error")
+		}
+	})
+}
+
 func (f *executorFakeRows) Scan(dest ...any) error {
 	if len(dest) == 0 {
 		return nil

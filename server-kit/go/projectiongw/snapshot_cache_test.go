@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -482,6 +483,24 @@ func TestSnapshotCacheRejectsUnresolvableAudience(t *testing.T) {
 		if _, _, cacheable := gw.snapshotCacheLookupKey(req, fixture.audiences); cacheable {
 			t.Fatalf("invalid request became cacheable: %+v", fixture)
 		}
+	}
+}
+
+func TestAudienceDigest_LargeAndLongFallback(t *testing.T) {
+	// >8 audiences triggers map fallback, duplicates & blanks are normalized.
+	many := []string{"a1", "a2", " ", "a1", "a3", "a4", "a5", "a6", "a7", "a8", "a9"}
+	d1 := audienceDigest(many)
+	d2 := audienceDigest([]string{"a9", "a8", "a7", "a6", "a5", "a4", "a3", "a2", "a1"})
+	if d1 == "" || d1 != d2 {
+		t.Fatalf("large audience digest mismatch: %q vs %q", d1, d2)
+	}
+
+	// <=8 audiences exceeding 256 encoded bytes triggers streaming sha256 fallback.
+	longID := strings.Repeat("x", 150)
+	longA := audienceDigest([]string{longID + "1", longID + "2"})
+	longB := audienceDigest([]string{longID + "2", longID + "1", longID + "1"})
+	if longA == "" || longA != longB {
+		t.Fatalf("long audience digest mismatch: %q vs %q", longA, longB)
 	}
 }
 

@@ -195,7 +195,7 @@ func newPostgresDB(ctx context.Context, databaseURL string, opts PoolOptions) (*
 		pool.Close()
 		return nil, err
 	}
-	return &PostgresDB{pool: pool, opts: opts, upsert: newUpsertLane(os.Getenv)}, nil
+	return &PostgresDB{pool: pool, opts: opts, upsert: newUpsertLane(os.Getenv, opts.MaxConns)}, nil
 }
 
 // ApplyPoolOptions applies Foundation pool sizing, cache, and timeout settings
@@ -378,7 +378,7 @@ func WrapPostgresPool(pool *pgxpool.Pool, options ...PoolOptions) *PostgresDB {
 	if len(options) > 0 {
 		opts = normalizePoolOptions(options[0])
 	}
-	return &PostgresDB{pool: pool, opts: opts, upsert: newUpsertLane(os.Getenv)}
+	return &PostgresDB{pool: pool, opts: opts, upsert: newUpsertLane(os.Getenv, opts.MaxConns)}
 }
 
 func clampInt32(value int) int32 {

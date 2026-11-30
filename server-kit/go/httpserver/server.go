@@ -574,7 +574,7 @@ func (s *Server) Handler() http.Handler {
 
 	handler = kitcompress.HTTPMiddleware(s.httpCompressionEnabled, s.httpCompressionMinBytes, s.httpCompressionLevel)(handler)
 	handler = observability.HTTPMiddleware(handler)
-	handler = middleware.WithScratchArena(handler)
+	handler = middleware.WithLazyScratchArena(handler)
 
 	return handler
 }

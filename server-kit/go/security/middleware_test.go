@@ -757,3 +757,49 @@ func TestSecurityHeadersValuesAndHSTSConditions(t *testing.T) {
 		t.Fatalf("expected non-empty expiry timestamps from claims context")
 	}
 }
+
+func TestAllowedRequestHeaders_DedupAndOverflow(t *testing.T) {
+	// Duplicates and base headers must be deduplicated case-insensitively.
+	got := allowedRequestHeaders(" , Authorization, X-Custom-A, x-custom-a, X-Custom-B ")
+	if strings.Count(strings.ToLower(got), "x-custom-a") != 1 || strings.Count(strings.ToLower(got), "authorization") != 1 {
+		t.Fatalf("unexpected dedup result: %q", got)
+	}
+
+	// >16 unique extra headers exercises map spill + duplicate skip in spill mode.
+	var extras []string
+	for i := range 20 {
+		extras = append(extras, fmt.Sprintf("X-Extra-%02d", i))
+	}
+	extras = append(extras, "x-extra-00", "x-extra-19")
+	overflowed := allowedRequestHeaders(strings.Join(extras, ", "))
+	for i := range 20 {
+		want := fmt.Sprintf("X-Extra-%02d", i)
+		if strings.Count(overflowed, want) != 1 {
+			t.Fatalf("missing or duplicated %s in %q", want, overflowed)
+		}
+	}
+
+	// Non-token header names and >64 custom headers must be rejected/bounded.
+	bad := allowedRequestHeaders("X-Good, Bad\r\nHeader, Bad Header, X:Evil")
+	if !strings.Contains(bad, "X-Good") || strings.Contains(bad, "Bad") || strings.Contains(bad, "Evil") {
+		t.Fatalf("invalid header token leaked: %q", bad)
+	}
+	var capped []string
+	for i := range 80 {
+		capped = append(capped, fmt.Sprintf("X-Cap-%02d", i))
+	}
+	cappedOut := allowedRequestHeaders(strings.Join(capped, ", "))
+	if !strings.Contains(cappedOut, "X-Cap-63") || strings.Contains(cappedOut, "X-Cap-64") {
+		t.Fatalf("expected custom headers capped at 64: %q", cappedOut)
+	}
+}
+
+func BenchmarkAllowedRequestHeaders(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		out := allowedRequestHeaders("X-Custom-One, Authorization, X-Custom-Two")
+		if out == "" {
+			b.Fatal("empty headers")
+		}
+	}
+}

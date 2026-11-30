@@ -1544,4 +1544,23 @@ func TestMarshalRejectsNonFiniteFloats(t *testing.T) {
 	if err != nil || string(got) != "1e+06" {
 		t.Fatalf("finite float = %s, %v", got, err)
 	}
+
+	var stack [256]byte
+	obj := Object{"a": Int(1), "b": String("ok")}
+	out, err := obj.MarshalJSONInto(stack[:0])
+	if err != nil || string(out) != `{"a":1,"b":"ok"}` {
+		t.Fatalf("Object.MarshalJSONInto = %s, err=%v", out, err)
+	}
+	fastOut, err := obj.MarshalJSONFastInto(stack[:0])
+	if err != nil || !json.Valid(fastOut) {
+		t.Fatalf("Object.MarshalJSONFastInto = %s, err=%v", fastOut, err)
+	}
+	valOut, err := ObjectValue(obj).MarshalJSONInto(stack[:0])
+	if err != nil || string(valOut) != `{"a":1,"b":"ok"}` {
+		t.Fatalf("Value.MarshalJSONInto = %s, err=%v", valOut, err)
+	}
+	valFastOut, err := ObjectValue(obj).MarshalJSONFastInto(stack[:0])
+	if err != nil || !json.Valid(valFastOut) {
+		t.Fatalf("Value.MarshalJSONFastInto = %s, err=%v", valFastOut, err)
+	}
 }

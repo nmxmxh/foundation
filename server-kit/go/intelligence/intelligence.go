@@ -5,6 +5,7 @@ import (
 	"maps"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -355,7 +356,8 @@ func collectActors(md metadata.EnvelopeMetadata) []Reference {
 }
 
 func collectEntities(payload extension.Object) []Reference {
-	seen := map[string]struct{}{}
+	var seenStack [8]string
+	seen := seenStack[:0]
 	refs := make([]Reference, 0, 4)
 	for key, value := range payload {
 		key = normalizeToken(key)
@@ -372,10 +374,10 @@ func collectEntities(payload extension.Object) []Reference {
 		}
 		kind := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(key, "_public_id"), "_id"), "_ref")
 		id := kind + ":" + ref
-		if _, exists := seen[id]; exists {
+		if slices.Contains(seen, id) {
 			continue
 		}
-		seen[id] = struct{}{}
+		seen = append(seen, id)
 		refs = append(refs, Reference{Kind: kind, Ref: ref})
 		if len(refs) >= 8 {
 			break

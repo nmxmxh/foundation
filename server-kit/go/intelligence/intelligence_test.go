@@ -112,3 +112,19 @@ func TestAsyncObserverNeverBlocksCommandFlow(t *testing.T) {
 func hasString(values []string, want string) bool {
 	return slices.Contains(values, want)
 }
+
+func BenchmarkCollectEntities(b *testing.B) {
+	payload := extension.Object{
+		"order_id":         extension.String("ord_1"),
+		"customer_ref":     extension.String("cust_9"),
+		"brand_profile_id": extension.String("brand_2"),
+		"title":            extension.String("Sample"),
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		refs := collectEntities(payload)
+		if len(refs) != 3 {
+			b.Fatalf("len(refs) = %d", len(refs))
+		}
+	}
+}

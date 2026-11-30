@@ -44,6 +44,7 @@ type Config struct {
 	DBSSLMode           string
 	DBMaxConns          int
 	DBMinConns          int
+	DBRiverMaxConns     int
 	DBHealthCheckPeriod time.Duration
 	DBConnectTimeout    time.Duration
 	DBAcquireTimeout    time.Duration
@@ -146,6 +147,7 @@ func Load() (*Config, error) {
 		DBSSLMode:                           getEnv("DB_SSLMODE", "disable"),
 		DBMaxConns:                          getEnvInt("DB_MAX_CONNS", 0),
 		DBMinConns:                          getEnvInt("DB_MIN_CONNS", 0),
+		DBRiverMaxConns:                     getEnvInt("DB_RIVER_MAX_CONNS", 0),
 		DBHealthCheckPeriod:                 getEnvDuration("DB_HEALTHCHECK_PERIOD", time.Duration(getEnvInt("DB_HEALTHCHECK_PERIOD_SECONDS", 30))*time.Second),
 		DBConnectTimeout:                    getEnvDuration("DB_CONNECT_TIMEOUT", time.Duration(getEnvInt("DB_CONNECT_TIMEOUT_SECONDS", 10))*time.Second),
 		DBAcquireTimeout:                    getEnvDuration("DB_ACQUIRE_TIMEOUT", 100*time.Millisecond),
@@ -282,7 +284,7 @@ func (c *Config) validateDatabase() error {
 	if c.DatabaseURL == "" && c.StateStore != "memory" {
 		return fmt.Errorf("DATABASE_URL is required")
 	}
-	if c.DBMaxConns < 0 || c.DBMinConns < 0 || c.DBShardCount < 0 {
+	if c.DBMaxConns < 0 || c.DBMinConns < 0 || c.DBRiverMaxConns < 0 || c.DBShardCount < 0 {
 		return fmt.Errorf("database pool and shard settings must be zero or greater")
 	}
 	if c.DBMaxConns > 0 && c.DBMinConns > c.DBMaxConns {

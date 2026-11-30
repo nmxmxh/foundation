@@ -90,36 +90,9 @@ func Append(ctx context.Context, db database.DBTX, envelope events.Envelope) (En
 	if err := ctxErr(ctx); err != nil {
 		return Entry{}, err
 	}
-	envelope.Normalize()
-	if strings.TrimSpace(envelope.ID) == "" {
-		id, err := newEventID()
-		if err != nil {
-			return Entry{}, err
-		}
-		envelope.ID = id
-	}
-	if err := envelope.Validate(); err != nil {
-		return Entry{}, err
-	}
-	raw, err := envelope.ToBinary()
+	entry, metadataJSON, err := prepareEventEntry(envelope)
 	if err != nil {
 		return Entry{}, err
-	}
-	metadataJSON, err := json.Marshal(envelope.Metadata)
-	if err != nil {
-		return Entry{}, err
-	}
-
-	entry := Entry{
-		EventID:         envelope.ID,
-		EventType:       envelope.EventType,
-		OrganizationID:  organizationID(envelope.Metadata),
-		CorrelationID:   envelope.CorrelationID,
-		SchemaVersion:   envelope.SchemaVersion,
-		PayloadEncoding: envelope.PayloadEncoding,
-		Envelope:        append([]byte(nil), raw...),
-		Metadata:        envelope.Metadata.Clone(),
-		OccurredAt:      envelope.Timestamp.UTC(),
 	}
 	const query = `
 		INSERT INTO foundation_event_log (
@@ -154,6 +127,178 @@ func Append(ctx context.Context, db database.DBTX, envelope events.Envelope) (En
 	}
 	entry.CreatedAt = entry.CreatedAt.UTC()
 	return entry, nil
+}
+
+type appendBatchArrays struct {
+	entries        []Entry
+	eventIDs       []string
+	eventTypes     []string
+	orgIDs         []string
+	corrIDs        []string
+	schemaVersions []string
+	encodings      []string
+	payloads       [][]byte
+	metadatas      [][]byte
+	occurredAts    []time.Time
+	sourceNodes    []string
+}
+
+func buildAppendBatchArrays(envelopes []events.Envelope) (appendBatchArrays, error) {
+	n := len(envelopes)
+	out := appendBatchArrays{
+		entries:        make([]Entry, n),
+		eventIDs:       make([]string, n),
+		eventTypes:     make([]string, n),
+		orgIDs:         make([]string, n),
+		corrIDs:        make([]string, n),
+		schemaVersions: make([]string, n),
+		encodings:      make([]string, n),
+		payloads:       make([][]byte, n),
+		metadatas:      make([][]byte, n),
+		occurredAts:    make([]time.Time, n),
+		sourceNodes:    make([]string, n),
+	}
+	for i, envelope := range envelopes {
+		entry, metadataJSON, err := prepareEventEntry(envelope)
+		if err != nil {
+			return appendBatchArrays{}, err
+		}
+		out.entries[i] = entry
+		out.eventIDs[i] = entry.EventID
+		out.eventTypes[i] = entry.EventType
+		out.orgIDs[i] = entry.OrganizationID
+		out.corrIDs[i] = entry.CorrelationID
+		out.schemaVersions[i] = entry.SchemaVersion
+		out.encodings[i] = entry.PayloadEncoding
+		out.payloads[i] = entry.Envelope
+		out.metadatas[i] = metadataJSON
+		out.occurredAts[i] = entry.OccurredAt
+		out.sourceNodes[i] = strings.TrimSpace(envelope.SourceNodeID)
+	}
+	return out, nil
+}
+
+// AppendBatch persists many typed event envelopes in one unnest statement.
+// Callers retain exact input order and receive populated ID and CreatedAt fields.
+func AppendBatch(ctx context.Context, db database.DBTX, envelopes []events.Envelope) ([]Entry, error) {
+	if db == nil {
+		return nil, ErrStoreRequired
+	}
+	ctx = normalizeContext(ctx)
+	if err := ctxErr(ctx); err != nil {
+		return nil, err
+	}
+	if len(envelopes) == 0 {
+		return nil, nil
+	}
+	if len(envelopes) == 1 {
+		entry, err := Append(ctx, db, envelopes[0])
+		if err != nil {
+			return nil, err
+		}
+		return []Entry{entry}, nil
+	}
+
+	batch, err := buildAppendBatchArrays(envelopes)
+	if err != nil {
+		return nil, err
+	}
+
+	const query = `
+		WITH input AS (
+			SELECT
+				t.event_id, t.event_type, t.organization_id, t.correlation_id,
+				t.schema_version, t.payload_encoding, t.envelope, t.metadata,
+				t.occurred_at, t.source_node_id, t.ord
+			FROM unnest(
+				$1::text[], $2::text[], $3::text[], $4::text[],
+				$5::text[], $6::text[], $7::bytea[], $8::jsonb[],
+				$9::timestamptz[], $10::text[]
+			) WITH ORDINALITY AS t(
+				event_id, event_type, organization_id, correlation_id,
+				schema_version, payload_encoding, envelope, metadata,
+				occurred_at, source_node_id, ord
+			)
+		), inserted AS (
+			INSERT INTO foundation_event_log (
+				event_id, event_type, organization_id, correlation_id,
+				schema_version, payload_encoding, envelope, metadata,
+				occurred_at, source_node_id
+			)
+			SELECT
+				event_id, event_type, organization_id, correlation_id,
+				schema_version, payload_encoding, envelope, metadata,
+				occurred_at, source_node_id
+			FROM input
+			RETURNING id, event_id, created_at
+		)
+		SELECT ins.id, ins.event_id, ins.created_at
+		FROM input i
+		JOIN inserted ins ON ins.event_id = i.event_id
+		ORDER BY i.ord`
+
+	rows, err := db.Query(ctx, query,
+		batch.eventIDs, batch.eventTypes, batch.orgIDs, batch.corrIDs,
+		batch.schemaVersions, batch.encodings, batch.payloads, batch.metadatas,
+		batch.occurredAts, batch.sourceNodes,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	idx := 0
+	for rows.Next() {
+		if idx >= len(batch.entries) {
+			return nil, fmt.Errorf("append batch returned more than %d rows", len(batch.entries))
+		}
+		if err := rows.Scan(&batch.entries[idx].ID, &batch.entries[idx].EventID, &batch.entries[idx].CreatedAt); err != nil {
+			return nil, err
+		}
+		batch.entries[idx].CreatedAt = batch.entries[idx].CreatedAt.UTC()
+		idx++
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if idx != len(batch.entries) {
+		return nil, fmt.Errorf("append batch returned %d rows, want %d", idx, len(batch.entries))
+	}
+	return batch.entries, nil
+}
+
+func prepareEventEntry(envelope events.Envelope) (Entry, []byte, error) {
+	envelope.Normalize()
+	if strings.TrimSpace(envelope.ID) == "" {
+		id, err := newEventID()
+		if err != nil {
+			return Entry{}, nil, err
+		}
+		envelope.ID = id
+	}
+	if err := envelope.Validate(); err != nil {
+		return Entry{}, nil, err
+	}
+	raw, err := envelope.ToBinary()
+	if err != nil {
+		return Entry{}, nil, err
+	}
+	metadataJSON, err := json.Marshal(envelope.Metadata)
+	if err != nil {
+		return Entry{}, nil, err
+	}
+	entry := Entry{
+		EventID:         envelope.ID,
+		EventType:       envelope.EventType,
+		OrganizationID:  organizationID(envelope.Metadata),
+		CorrelationID:   envelope.CorrelationID,
+		SchemaVersion:   envelope.SchemaVersion,
+		PayloadEncoding: envelope.PayloadEncoding,
+		Envelope:        append([]byte(nil), raw...),
+		Metadata:        envelope.Metadata.Clone(),
+		OccurredAt:      envelope.Timestamp.UTC(),
+	}
+	return entry, metadataJSON, nil
 }
 
 func FetchPending(ctx context.Context, db database.DBTX, limit int, maxAttempts int) ([]Entry, error) {

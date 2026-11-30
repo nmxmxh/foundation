@@ -194,14 +194,14 @@ Projections holding large record counts should compile into Arrow columnar table
 > [!CAUTION]
 > Do not use `ListRecords` across collections exceeding 1,000 items. Calling `ListRecords` allocates full domain records on the heap. Always use `ForEachView` or `GetColumnarTable`.
 
-### 4. Zero-Allocation Scratch Bump Arenas (`scratch.Arena`)
+### 4. Stack-First Buffers and Linear Scratch Arenas (`scratch.Arena`)
 
-Request pipelines and facet aggregators should allocate short-lived working memory from a scratch bump arena.
+Use caller-stack `[N]T` buffers first for small bounded temporaries and pointer-carrying small sets. Use a scratch bump arena for larger pointer-free working memory in request pipelines.
 
-- **Latency:** Sub-nanosecond allocation with zero runtime garbage collector assist overhead.
-- **Mechanism:** Linear 8-byte aligned bump arena with scoped checkpoint rollback.
-- **Usage:** Obtain an arena checkpoint before query parsing. Reset the checkpoint when the request concludes.
-- **Lifetime rule:** Slices and string views borrowed from the arena are valid only until the next arena reset.
+- **Latency:** Sub-nanosecond stack allocation; ~3–5 ns bump allocation in `scratch.Arena` with zero runtime GC assist overhead.
+- **Mechanism:** Stack frames reclaim on return; `scratch.Arena` uses an 8-byte aligned pointer-free buffer with scoped checkpoint rollback (`CP-49`).
+- **Pointer rule:** Types that hold Go pointers (`DimensionSummary`, `[]string`) cannot live in `scratch.Arena` (`ErrPointerType`). Use caller-stack slices or `QueryAllInto` for small bounded pointer-carrying sets.
+- **Lifetime rule:** Slices and string views borrowed from the arena remain valid only until the next arena reset.
 
 ### 5. Approximate Maplets (`metadata.LatticeMaplet` & `metadata.WideMaplet`)
 

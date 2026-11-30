@@ -18,6 +18,9 @@ func TestPostgresBulkHelpersValidateInputs(t *testing.T) {
 	if err := db.SendBatch(context.Background(), nil, nil); err == nil {
 		t.Fatal("SendBatch nil db pool error = nil")
 	}
+	if err := db.AtomicBatch(context.Background(), nil, nil); err == nil {
+		t.Fatal("AtomicBatch nil db pool error = nil")
+	}
 }
 
 // TestBuildBatchUpsertInputDedupesKeepLast pins the batch-input builder: the
@@ -139,5 +142,87 @@ func TestBuildBatchDeleteInputHandlesEmptyBatch(t *testing.T) {
 	input := buildBatchDeleteInput(nil)
 	if len(input.domains) != 0 || len(input.recordIDs) != 0 {
 		t.Fatalf("empty batch produced %d identities", len(input.domains))
+	}
+}
+
+func TestBuildBatchInputs_MediumStackHashAndLargeMapTiers(t *testing.T) {
+	for _, count := range []int{24, 80} {
+		records := make([]DomainRecord, 0, count+2)
+		for i := range count {
+			records = append(records, DomainRecord{
+				Domain: "menu", Collection: "dishes", OrganizationID: "org_1",
+				RecordID: string(rune('a'+(i%26))) + "_" + string(rune('0'+(i/26))),
+				Data:     RecordData{{Name: "seq", Value: IntValue(int64(i))}},
+			})
+		}
+		// Duplicate first record at the end to verify keep-last on Upsert and drop on Delete.
+		dup := records[0]
+		dup.Data = RecordData{{Name: "seq", Value: IntValue(999)}}
+		records = append(records, dup)
+
+		upsert, err := buildBatchUpsertInput(records)
+		if err != nil {
+			t.Fatalf("count=%d upsert err=%v", count, err)
+		}
+		if len(upsert.recordIDs) != count || !strings.Contains(upsert.payloads[0], "999") {
+			t.Fatalf("count=%d upsert len=%d payload0=%s", count, len(upsert.recordIDs), upsert.payloads[0])
+		}
+
+		del := buildBatchDeleteInput(records)
+		if len(del.recordIDs) != count {
+			t.Fatalf("count=%d delete len=%d, want %d", count, len(del.recordIDs), count)
+		}
+	}
+
+	// Cover full-table fallback branch in findOrInsertBatchIdentity defensively.
+	var full [128]uint32
+	for i := range full {
+		full[i] = 1
+	}
+	domains := []string{"d"}
+	collections := []string{"c"}
+	orgs := []string{"o"}
+	ids := []string{"r1"}
+	if row, found := findOrInsertBatchIdentity(&full, domains, collections, orgs, ids, "d", "c", "o", "r1"); !found || row != 0 {
+		t.Fatalf("full table linear fallback = (%d,%v), want (0,true)", row, found)
+	}
+}
+
+func BenchmarkBuildBatchDeleteInput_Medium32(b *testing.B) {
+	records := make([]DomainRecord, 48)
+	for i := range records {
+		records[i] = DomainRecord{
+			Domain:         "menu",
+			Collection:     "dishes",
+			OrganizationID: "org_1",
+			RecordID:       string(rune('a'+(i%26))) + string(rune('0'+(i%32/26))),
+		}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		out := buildBatchDeleteInput(records)
+		if len(out.recordIDs) != 32 {
+			b.Fatalf("len = %d", len(out.recordIDs))
+		}
+	}
+}
+
+func BenchmarkBuildBatchUpsertInput_Medium32(b *testing.B) {
+	records := make([]DomainRecord, 48)
+	for i := range records {
+		records[i] = DomainRecord{
+			Domain:         "menu",
+			Collection:     "dishes",
+			OrganizationID: "org_1",
+			RecordID:       string(rune('a'+(i%26))) + string(rune('0'+(i%32/26))),
+			Data:           RecordData{{Name: "state", Value: StringValue("published")}},
+		}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		out, err := buildBatchUpsertInput(records)
+		if err != nil || len(out.recordIDs) != 32 {
+			b.Fatalf("len=%d err=%v", len(out.recordIDs), err)
+		}
 	}
 }
