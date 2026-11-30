@@ -52,6 +52,12 @@ func SupportedProcessTransports(sharedMemoryDir string) []ProcessTransportMode {
 }
 
 func ResolveProcessTransportSupport(requested ProcessTransportMode, sharedMemoryDir string) (ProcessTransportSupport, error) {
+	return ResolveSafeRustTransport(requested, sharedMemoryDir, false)
+}
+
+// ResolveSafeRustTransport promotes ProcessTransportFFI over shared memory when
+// requested is ProcessTransportAuto and safeRustForbidUnsafe is true.
+func ResolveSafeRustTransport(requested ProcessTransportMode, sharedMemoryDir string, safeRustForbidUnsafe bool) (ProcessTransportSupport, error) {
 	mode := normalizeProcessTransportMode(requested)
 	support := ProcessTransportSupport{
 		Requested: mode,
@@ -60,6 +66,11 @@ func ResolveProcessTransportSupport(requested ProcessTransportMode, sharedMemory
 
 	switch mode {
 	case ProcessTransportAuto:
+		if safeRustForbidUnsafe && ffiSupported() {
+			support.Resolved = ProcessTransportFFI
+			support.Reason = "safe Rust unit promoted to zero-copy in-process FFI"
+			return support, nil
+		}
 		if sharedMemorySupported(sharedMemoryDir) {
 			support.Resolved = ProcessTransportSharedMemory
 			return support, nil

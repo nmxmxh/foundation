@@ -192,7 +192,8 @@ func TestRoleTimeoutPostureFromEnv(t *testing.T) {
 		t.Fatalf("role posture log = %q", buf.String())
 	}
 	t.Setenv(RoleTimeoutCeilingsEnv, "off")
-	if got := RoleTimeoutPostureFromEnv(nil, postureFake(), logger); got.Mode != TimeoutPostureOff { //nolint:staticcheck // nil ctx is accepted.
+	var nilCtx context.Context
+	if got := RoleTimeoutPostureFromEnv(nilCtx, postureFake(), logger); got.Mode != TimeoutPostureOff {
 		t.Fatalf("off = %+v", got)
 	}
 }

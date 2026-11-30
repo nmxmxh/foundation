@@ -77,6 +77,52 @@ export const decompressRuntimeBytes = async (
   }
 };
 
+/**
+ * Streams decompressed bytes directly into a caller-owned destination view
+ * (such as a SharedArrayBuffer arena slab) without intermediate Response copies.
+ */
+export const decompressRuntimeBytesInto = async (
+  bytes: Uint8Array,
+  encoding: RuntimeCompressionEncoding,
+  target: Uint8Array,
+  offset = 0
+): Promise<number> => {
+  if (encoding === "identity") {
+    if (offset + bytes.byteLength > target.byteLength) {
+      throw new Error("decompression target buffer is too small");
+    }
+    target.set(bytes, offset);
+    return bytes.byteLength;
+  }
+  const ctor = getDecompressionStream();
+  if (!ctor) {
+    throw new Error(`runtime transport cannot decompress ${encoding}: DecompressionStream is unavailable`);
+  }
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(bytes);
+      controller.close();
+    },
+  }).pipeThrough(new ctor(encoding));
+  const reader = stream.getReader();
+  let written = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      if (offset + written + value.byteLength > target.byteLength) {
+        throw new Error("decompression target buffer is too small");
+      }
+      target.set(value, offset + written);
+      written += value.byteLength;
+    }
+    return written;
+  } finally {
+    reader.releaseLock();
+  }
+};
+
 export const encodeRuntimeBinaryFrame = (payload: RuntimeCompressedBytes): Uint8Array => {
   if (payload.encoding === "identity") {
     return payload.bytes;

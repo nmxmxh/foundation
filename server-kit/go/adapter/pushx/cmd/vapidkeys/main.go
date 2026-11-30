@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/adapter/pushx"
@@ -86,7 +87,8 @@ func run(stdout io.Writer, envFile, subject string) error {
 }
 
 func readLines(path string) ([]string, error) {
-	f, err := os.Open(path)
+	// #nosec G304 -- path is the operator-supplied env file flag in the CLI.
+	f, err := os.Open(filepath.Clean(path))
 	if os.IsNotExist(err) {
 		return nil, nil
 	}

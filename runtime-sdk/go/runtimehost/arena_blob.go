@@ -165,6 +165,7 @@ func (p *ArenaPool) ExecuteBlob(ctx context.Context, unitID string, input []byte
 	defer lease.Release()
 	arena := lease.Arena()
 	arena.Reset()
+	// #nosec G115 -- guarded above: 1 <= len(input) <= math.MaxUint32.
 	inputDesc, inputSlab, err := arena.Allocate(uint32(len(input)), 0)
 	if err != nil {
 		return nil, fmt.Errorf("runtimehost: allocate input slab: %w", err)

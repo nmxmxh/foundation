@@ -142,6 +142,7 @@ func writeFileDurable(dir, path string, payload []byte) error {
 	if err := os.Rename(tmpName, path); err != nil {
 		return err
 	}
+	// #nosec G304 -- dir is filepath.Dir(path) of the caller-provided archive path.
 	handle, err := os.Open(dir)
 	if err != nil {
 		return err

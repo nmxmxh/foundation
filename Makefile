@@ -78,6 +78,7 @@ FOUNDATION_LINT_CHECKS := \
 FOUNDATION_LINT_CHECK_TIMEOUT_SEC ?= 600
 FOUNDATION_GO_CACHE_DIR ?= /tmp/ovasabi-foundation-go-build
 FOUNDATION_GO_RACE_FLAGS ?=
+FOUNDATION_GO_PGO_FLAGS ?= $(if $(wildcard server-kit/go/default.pgo),-pgo=default.pgo,-pgo=off)
 FOUNDATION_VITEST_WORKERS ?= 0
 FOUNDATION_CARGO_TEST_JOBS ?= 1
 FOUNDATION_CARGO_CACHE_AUTO_CLEAN_FREQUENCY ?= never
@@ -215,6 +216,12 @@ test-bench: test-bench-go test-bench-native-rust test-bench-dispatch test-bench-
 
 profile-render-surface:
 	@tooling/scripts/render_surface_profile.sh .
+
+profile-pgo:
+	@echo "Capturing opt-in Go PGO profile (server-kit/go/default.pgo)..."
+	@mkdir -p "$(FOUNDATION_GO_CACHE_DIR)"
+	@cd server-kit/go && GOCACHE="$(FOUNDATION_GO_CACHE_DIR)" go test -run=^$$ -bench='Benchmark(DecodeObjectDirect_vs_Any|ColumnarFloat64Sum|ScanDelimiter2)' -cpuprofile=default.pgo -benchtime=500ms ./extension ./hermes
+	@echo "[OK] Wrote server-kit/go/default.pgo"
 
 test-bench-history:
 	@tooling/scripts/benchmark_history.sh .

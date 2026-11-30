@@ -17,7 +17,10 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/quic-go/webtransport-go"
 
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/apidocs"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/auth"
@@ -78,6 +81,7 @@ type Config struct {
 	TLSConfig            *tls.Config
 	TLSMinVersion        uint16
 	PostQuantumMode      security.PostQuantumTLSMode
+	DisableWebTransport  bool
 	ReadHeaderTimeout    time.Duration
 	ReadTimeout          time.Duration
 	WriteTimeout         time.Duration
@@ -133,6 +137,9 @@ type Server struct {
 	wsCompressionThreshold    int
 	wsUnauthenticatedAllowset map[string]struct{}
 	ws                        *wsRuntime
+	wtDisabled                bool
+	wtMu                      sync.RWMutex
+	wtServer                  *webtransport.Server
 
 	// Health check handlers
 	healthHandler    http.Handler
@@ -197,6 +204,7 @@ func New(cfg *Config, reg *registry.ServiceRegistry, handler ...*graceful.Handle
 			"/healthz",
 			"/health",
 			"/ws",
+			"/wt",
 			"/openapi.json",
 			"/docs",
 		},
@@ -223,6 +231,7 @@ func New(cfg *Config, reg *registry.ServiceRegistry, handler ...*graceful.Handle
 		protectOperational: cfg != nil && cfg.ProtectOperationalEndpoints,
 		allowedOrigins:     configuredAllowedOrigins(cfg),
 		ws:                 newWSRuntime(),
+		wtDisabled:         cfg != nil && cfg.DisableWebTransport,
 		readHeaderTimeout:  5 * time.Second,
 		// ReadTimeout on http.Server starts at accept and covers the whole
 		// body read; it is not a per-read idle timeout. A 15s value therefore
@@ -515,9 +524,12 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle(mount.prefix, mount.handler)
 	}
 
-	// WebSocket endpoint
+	// WebSocket and WebTransport endpoints
 	if s.wsEnabled {
 		mux.HandleFunc("/ws", s.websocket)
+		if !s.wtDisabled {
+			mux.HandleFunc("/wt", s.webtransport)
+		}
 		s.ensureEventSubscription()
 	}
 
@@ -526,7 +538,8 @@ func (s *Server) Handler() http.Handler {
 	s.registerDomainRoutes(mux)
 
 	// Build middleware stack
-	handler := security.SecurityHeaders(mux)
+	handler := s.withAltSvcHeader(mux)
+	handler = security.SecurityHeaders(handler)
 	handler = kitcompress.HTTPRequestDecompressionMiddleware(true, 10*1024*1024)(handler)
 	handler = security.InputValidation(handler)
 	handler = security.CORS(s.allowedOrigins)(handler)
@@ -661,7 +674,9 @@ func (s *Server) buildHTTPServer(addr string) *http.Server {
 }
 
 func (s *Server) runServer(srv *http.Server, listener net.Listener, ctx context.Context) error {
-	errChan := make(chan error, 1)
+	errChan := make(chan error, 2)
+	wtCleanup := s.startWebTransport(listener.Addr().String(), srv.Handler, errChan)
+
 	go func() {
 		s.log.Info("server listening", "addr", listener.Addr().String(), "tls", s.tlsConfig != nil, "websocket", s.wsEnabled)
 		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -671,6 +686,9 @@ func (s *Server) runServer(srv *http.Server, listener net.Listener, ctx context.
 
 	select {
 	case err := <-errChan:
+		if wtCleanup != nil {
+			wtCleanup()
+		}
 		return fmt.Errorf("server error: %w", err)
 	case <-ctx.Done():
 		s.log.Info("shutting down server")
@@ -683,6 +701,9 @@ func (s *Server) runServer(srv *http.Server, listener net.Listener, ctx context.
 	drained := make(chan error, 1)
 	go func() { drained <- s.DrainWebSockets(shutdownCtx) }()
 
+	if wtCleanup != nil {
+		wtCleanup()
+	}
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("shutdown: %w", err)
 	}

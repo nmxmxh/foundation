@@ -153,7 +153,7 @@ func writeDecodeError(w http.ResponseWriter, err error) {
 // whenever a proxy adds Accept-Encoding). The skip must be protocol-based —
 // upgrades can arrive on any path, not just /ws.
 func isUpgradeRequest(r *http.Request) bool {
-	return strings.TrimSpace(r.Header.Get("Upgrade")) != ""
+	return r.Method == http.MethodConnect || strings.TrimSpace(r.Header.Get("Upgrade")) != ""
 }
 
 func shouldSkipCompressionPath(path string) bool {
@@ -161,7 +161,7 @@ func shouldSkipCompressionPath(path string) bool {
 	if path == "" {
 		return false
 	}
-	return path == "/ws" || strings.HasPrefix(path, "/ws?")
+	return path == "/ws" || strings.HasPrefix(path, "/ws?") || path == "/wt" || strings.HasPrefix(path, "/wt?")
 }
 
 func isCompressibleContentType(contentType string) bool {

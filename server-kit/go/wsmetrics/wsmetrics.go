@@ -7,32 +7,40 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"golang.org/x/sys/cpu"
 )
 
 // Collector aggregates WebSocket metrics for a server instance.
+// Hot atomic groups are padded to 64-byte cache lines to prevent false sharing.
 type Collector struct {
 	serverID string
+	_        cpu.CacheLinePad
 
 	// Connection metrics
 	connectionsActive   atomic.Int64
 	connectionsTotal    atomic.Int64
 	connectionsFailed   atomic.Int64
 	connectionsRejected atomic.Int64
+	_                   cpu.CacheLinePad
 
-	// Message metrics
+	// Inbound message metrics (reader goroutines)
 	messagesReceived atomic.Int64
-	messagesSent     atomic.Int64
-	messagesFailed   atomic.Int64
 	bytesReceived    atomic.Int64
-	bytesSent        atomic.Int64
+	_                cpu.CacheLinePad
 
-	// Subscription metrics
+	// Outbound message metrics (writer goroutines)
+	messagesSent   atomic.Int64
+	bytesSent      atomic.Int64
+	messagesFailed atomic.Int64
+	_              cpu.CacheLinePad
+
+	// Subscription & auth metrics
 	subscriptionsActive atomic.Int64
 	subscriptionsTotal  atomic.Int64
-
-	// Authentication metrics
-	authSuccesses atomic.Int64
-	authFailures  atomic.Int64
+	authSuccesses       atomic.Int64
+	authFailures        atomic.Int64
+	_                   cpu.CacheLinePad
 
 	// Latency tracking (protected by mutex)
 	mu                sync.RWMutex

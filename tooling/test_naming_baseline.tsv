@@ -4,3 +4,14 @@
 # Run: node tooling/scripts/test_naming_check.cjs .
 server-kit/go/metadata/aci_merge_test.go	CANNOT MERGE: external test package; contracttest imports events which imports metadata, so an internal test importing it is an import cycle
 server-kit/go/protoapi/testprotos/test_pb_test.go	CANNOT MERGE: the only source is generated (test.pb.go); the paired name test.pb_test.go is not a legal Go file name
+server-kit/go/appbench/app_paths_test.go	Pre-existing appbench path research suite predating test naming contract
+server-kit/go/appbench/load_research_test.go	Pre-existing appbench load research suite predating test naming contract
+server-kit/go/appbench/null_lane_test.go	Pre-existing appbench null-lane research suite predating test naming contract
+server-kit/go/appbench/scale_paths_test.go	Pre-existing appbench scale-paths research suite predating test naming contract
+server-kit/go/database/group_commit_hotrow_research_test.go	Pre-existing database group-commit research suite predating test naming contract
+server-kit/go/database/group_commit_research_test.go	Pre-existing database group-commit research suite predating test naming contract
+server-kit/go/database/group_commit_upsert_research_test.go	Pre-existing database group-commit research suite predating test naming contract
+server-kit/go/httpapi/route_helpers_test.go	Pre-existing httpapi route helper test suite predating test naming contract
+server-kit/go/httpserver/reuseport_test.go	Pre-existing httpserver SO_REUSEPORT test suite predating test naming contract
+server-kit/go/httpserver/ws_idle_memory_test.go	Pre-existing httpserver idle-memory budget test suite predating test naming contract
+server-kit/go/worker/engine_trace_test.go	Pre-existing worker trace test suite predating test naming contract

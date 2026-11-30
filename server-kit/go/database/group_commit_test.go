@@ -197,7 +197,8 @@ func TestGroupCommitterCloseDrainsAndRejects(t *testing.T) {
 		t.Fatalf("Close drained %d items, want 20", got)
 	}
 	// A second Close is a no-op.
-	if err := g.Close(nil); err != nil { //nolint:staticcheck // nil ctx is accepted.
+	var nilCtx context.Context
+	if err := g.Close(nilCtx); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -250,7 +251,8 @@ func TestGroupCommitterQueuedSubmitContextEnds(t *testing.T) {
 	if s := g.Stats(); s.Abandoned != 1 {
 		t.Fatalf("stats = %+v, want one abandoned item", s)
 	}
-	if err := g.Submit(nil, 6); !errors.Is(err, ErrGroupCommitClosed) { //nolint:staticcheck // nil ctx is accepted.
+	var nilCtx context.Context
+	if err := g.Submit(nilCtx, 6); !errors.Is(err, ErrGroupCommitClosed) {
 		t.Fatalf("nil ctx Submit after Close = %v", err)
 	}
 }

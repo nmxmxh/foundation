@@ -254,6 +254,7 @@ func paintBlocks(canvas *image.RGBA, view viewport, step, gx0, gy0 float64, them
 }
 
 func cellHash(x, y int64) uint64 {
+	// #nosec G115 -- two's-complement bit pattern is intentional for coordinate hashing.
 	h := uint64(x)*0x9E3779B97F4A7C15 ^ uint64(y)*0xC2B2AE3D27D4EB4F
 	h ^= h >> 31
 	h *= 0xBF58476D1CE4E5B9

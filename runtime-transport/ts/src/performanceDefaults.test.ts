@@ -120,6 +120,7 @@ describe("performance-first transport defaults", () => {
       "wasm",
       "native",
       "transferable",
+      "webtransport",
       "ws",
       "http",
       "postMessage",

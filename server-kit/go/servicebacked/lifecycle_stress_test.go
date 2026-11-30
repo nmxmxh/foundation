@@ -5,6 +5,9 @@ package servicebacked
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -19,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	foundationpb "github.com/nmxmxh/ovasabi_foundation/runtime-transport/go/generated/foundation/v1"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/bootstrap"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/chaos"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/database"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/eventlog"
@@ -70,26 +74,62 @@ type LifecycleResponse struct {
 	Error         error
 }
 
+type lifecycleDispatchMode string
+
+const (
+	lifecycleModeBaselineShared          lifecycleDispatchMode = "baseline_shared"
+	lifecycleModeIsolatedDirect          lifecycleDispatchMode = "isolated_direct"
+	lifecycleModeIsolatedHybridGC        lifecycleDispatchMode = "isolated_hybrid_gc"
+	lifecycleModeIsolatedHybridGCBounded lifecycleDispatchMode = "isolated_hybrid_gc_bounded"
+)
+
+type lifecycleHarnessConfig struct {
+	MaxDBConns       int
+	WorkerCount      int
+	Mode             lifecycleDispatchMode
+	MaxConcurrent    int
+	ControllerBudget time.Duration
+	HybridThreshold  int64
+}
+
+type lifecycleBatchItem struct {
+	req          LifecycleRequest
+	stateJSON    string
+	eventID      string
+	eventType    string
+	envelopeRaw  []byte
+	metadataJSON []byte
+	occurredAt   time.Time
+	job          worker.Job
+}
+
 // LifecycleHarness coordinates Postgres, River, Redis, and Hermes.
 type LifecycleHarness struct {
-	t             testing.TB
-	env           serviceEnv
-	pool          *pgxpool.Pool
-	db            *database.PostgresDB
-	redisClient   rediskit.Client
-	hermesStore   *hermes.Store
-	engine        *worker.Engine
-	riverClient   *river.Client[pgx.Tx]
-	processor     *lifecycleStressProcessor
-	chaos         *chaos.Injector
-	streamKey     string
-	pubsubKey     string
-	groupKey      string
-	projectionKey string
-	stopCh        chan struct{}
-	wsDelivered   sync.Map
-	statsLock     sync.Mutex
-	errorCounts   map[string]int
+	t               testing.TB
+	env             serviceEnv
+	mode            lifecycleDispatchMode
+	domainOpts      database.PoolOptions
+	pool            *pgxpool.Pool
+	riverPool       *pgxpool.Pool
+	db              *database.PostgresDB
+	redisClient     rediskit.Client
+	hermesStore     *hermes.Store
+	engine          *worker.Engine
+	riverClient     *river.Client[pgx.Tx]
+	processor       *lifecycleStressProcessor
+	chaos           *chaos.Injector
+	committer       *database.GroupCommitter[*lifecycleBatchItem]
+	controller      *bootstrap.HandlerExecutionController
+	inflight        atomic.Int64
+	hybridThreshold int64
+	streamKey       string
+	pubsubKey       string
+	groupKey        string
+	projectionKey   string
+	stopCh          chan struct{}
+	wsDelivered     sync.Map
+	statsLock       sync.Mutex
+	errorCounts     map[string]int
 }
 
 type lifecycleStressProcessor struct {

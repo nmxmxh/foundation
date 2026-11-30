@@ -4,6 +4,7 @@ import { encodeRuntimeEnvelope } from "./binaryEnvelope";
 import {
   compressRuntimeBytes,
   decompressRuntimeBytes,
+  decompressRuntimeBytesInto,
   decodeRuntimeBinaryFrame,
   decodeRuntimeBinaryEnvelope,
   encodeRuntimeBinaryFrame,
@@ -106,5 +107,30 @@ describe("runtime transport compression", () => {
     view.setUint8(5, 1);
     view.setUint32(12, 100, false);
     await expect(decodeRuntimeBinaryFrame(malformed)).rejects.toThrow(/runtime binary frame is truncated/);
+  });
+
+  it("streams decompressed bytes directly into a caller-owned buffer via decompressRuntimeBytesInto", async () => {
+    const raw = new TextEncoder().encode("sab-zero-copy-payload");
+    const target = new Uint8Array(64);
+    const identityLen = await decompressRuntimeBytesInto(raw, "identity", target, 4);
+    expect(identityLen).toBe(raw.byteLength);
+    expect(new TextDecoder().decode(target.subarray(4, 4 + identityLen))).toBe("sab-zero-copy-payload");
+
+    await expect(decompressRuntimeBytesInto(raw, "identity", new Uint8Array(4))).rejects.toThrow(
+      /target buffer is too small/
+    );
+
+    if (typeof CompressionStream === "undefined" || typeof DecompressionStream === "undefined") {
+      return;
+    }
+    const compressed = await compressRuntimeBytes(new TextEncoder().encode("foundation-sab-".repeat(64)), {
+      enabled: true,
+      minBytes: 1,
+      preferred: ["gzip", "identity"],
+    });
+    const out = new Uint8Array(2048);
+    const written = await decompressRuntimeBytesInto(compressed.bytes, compressed.encoding, out, 0);
+    expect(written).toBe(compressed.rawLength);
+    expect(new TextDecoder().decode(out.subarray(0, written))).toBe("foundation-sab-".repeat(64));
   });
 });

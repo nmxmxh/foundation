@@ -212,7 +212,13 @@ func TestInboundUplinkAndBudget(t *testing.T) {
 func TestInboundGateRate(t *testing.T) {
 	gate := &inboundGate{limits: InboundLimits{PerSecond: 2}.resolved()}
 	now := time.Unix(100, 0)
-	if !gate.admit(1, now) || !gate.admit(1, now) || gate.admit(1, now) {
+	if !gate.admit(1, now) {
+		t.Fatal("first frame in a second refused")
+	}
+	if !gate.admit(1, now) {
+		t.Fatal("second frame in a second refused")
+	}
+	if gate.admit(1, now) {
 		t.Fatal("third frame in a second admitted")
 	}
 	if !gate.admit(1, now.Add(time.Second)) {

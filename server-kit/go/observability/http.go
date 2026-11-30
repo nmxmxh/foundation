@@ -17,6 +17,11 @@ func HTTPMiddleware(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodConnect {
+			next.ServeHTTP(w, r)
+			Default().RecordHTTPRequest(r.Method, r.URL.Path, http.StatusOK)
+			return
+		}
 		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(recorder, r)
 		Default().RecordHTTPRequest(r.Method, r.URL.Path, recorder.status)
@@ -79,6 +84,11 @@ func writeHandlerJSON(w http.ResponseWriter, status int, payload any) {
 type statusRecorder struct {
 	http.ResponseWriter
 	status int
+}
+
+// Unwrap returns the underlying response writer for http.ResponseController.
+func (r *statusRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
 }
 
 func (r *statusRecorder) WriteHeader(statusCode int) {

@@ -1,5 +1,5 @@
 import { type JsonRecord } from "./jsonRecord";
-export type TransportKind = "postMessage" | "transferable" | "sab" | "native" | "ws" | "http" | "wasm";
+export type TransportKind = "postMessage" | "transferable" | "sab" | "native" | "webtransport" | "ws" | "http" | "wasm";
 export type PayloadEncoding = "json" | "protobuf" | "capnp" | "binary";
 export type ProtobufCodec<TPayload> = {
   encode: (payload: TPayload) => Uint8Array;
@@ -29,6 +29,7 @@ export type RuntimeRoute = {
   requiredCapability: string;
   permission: "view" | "write" | "admin";
   transportOrder?: TransportKind[];
+  deliveryMode?: "stream" | "datagram";
 };
 
 export type TransportDiagnostics = {
@@ -103,6 +104,7 @@ export const PERFORMANCE_TRANSPORT_ORDER: readonly TransportKind[] = Object.free
   "wasm",
   "native",
   "transferable",
+  "webtransport",
   "ws",
   "http",
   "postMessage",

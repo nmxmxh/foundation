@@ -86,6 +86,31 @@ func BenchmarkExtensionMarshalJSONFast(b *testing.B) {
 	}
 }
 
+func BenchmarkDecodeObjectDirect_vs_Any(b *testing.B) {
+	raw := []byte(`{"id":"rec_12345","size":4096,"active":true,"score":0.95,"tags":["a","b","c"],"meta":{"locale":"en-US","region":"us-east-1","nested":{"k":7}}}`)
+
+	b.Run("Direct_ObjectFromJSON", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			obj, err := ObjectFromJSON(raw)
+			if err != nil || len(obj) == 0 {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	b.Run("Stdlib_UnmarshalAny", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			var m map[string]any
+			if err := json.Unmarshal(raw, &m); err != nil {
+				b.Fatal(err)
+			}
+			_ = ObjectFromMap(m)
+		}
+	})
+}
+
 func BenchmarkExtensionMarshalJSONFast_Arena(b *testing.B) {
 	o := marshalBenchObject()
 	arena := scratch.New(4096)

@@ -43,14 +43,16 @@ var (
 // AppendHeader appends a frame header.
 func AppendHeader(dst []byte, tick uint32, records int) []byte {
 	dst = append(dst, Magic, Version)
-	dst = binary.LittleEndian.AppendUint16(dst, uint16(min(records, MaxRecords)))
+	// #nosec G115 -- clamped to [0, MaxRecords] (0xffff).
+	dst = binary.LittleEndian.AppendUint16(dst, uint16(max(0, min(records, MaxRecords))))
 	return binary.LittleEndian.AppendUint32(dst, tick)
 }
 
 // AppendRecord appends one record. The payload must be at most MaxPayloadBytes.
 func AppendRecord(dst []byte, kind byte, payload []byte) []byte {
 	dst = append(dst, kind)
-	dst = binary.LittleEndian.AppendUint16(dst, uint16(len(payload)))
+	// #nosec G115 -- clamped to [0, MaxPayloadBytes] (0xffff).
+	dst = binary.LittleEndian.AppendUint16(dst, uint16(min(len(payload), MaxPayloadBytes)))
 	return append(dst, payload...)
 }
 
@@ -58,7 +60,8 @@ func AppendRecord(dst []byte, kind byte, payload []byte) []byte {
 // appends next, so a record is written in place without a temporary payload.
 func BeginRecord(dst []byte, kind byte, n int) []byte {
 	dst = append(dst, kind)
-	return binary.LittleEndian.AppendUint16(dst, uint16(n))
+	// #nosec G115 -- clamped to [0, MaxPayloadBytes] (0xffff).
+	return binary.LittleEndian.AppendUint16(dst, uint16(max(0, min(n, MaxPayloadBytes))))
 }
 
 // Header is a decoded frame header.

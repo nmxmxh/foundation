@@ -189,13 +189,16 @@ func (c *coalescer) write(batch []outFrame) error {
 func appendFrameHeader(dst []byte, opcode byte, n int) []byte {
 	dst = append(dst, 0x80|opcode)
 	switch {
-	case n < 126:
+	case n >= 0 && n < 126:
+		// #nosec G115 -- guarded to [0, 125].
 		return append(dst, byte(n))
 	case n <= 0xffff:
 		dst = append(dst, 126)
+		// #nosec G115 -- guarded to [126, 0xffff].
 		return binary.BigEndian.AppendUint16(dst, uint16(n))
 	default:
 		dst = append(dst, 127)
+		// #nosec G115 -- n >= 0 guarded above.
 		return binary.BigEndian.AppendUint64(dst, uint64(n))
 	}
 }

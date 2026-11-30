@@ -234,3 +234,26 @@ func TestHTTPMiddlewareRecordsSwitchingProtocolsOnHijack(t *testing.T) {
 		t.Fatalf("hijacked upgrade recorded as %+v, want GET /ws 101", count)
 	}
 }
+
+func TestHTTPMiddlewareConnectPassthroughAndUnwrap(t *testing.T) {
+	Default().Reset()
+	rec := httptest.NewRecorder()
+	handler := HTTPMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodConnect {
+			if w != rec {
+				t.Fatalf("expected unwrapped ResponseWriter for CONNECT")
+			}
+			return
+		}
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Fatalf("ResponseController.Flush() error = %v", err)
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodConnect, "/wt", nil))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/stream", nil))
+	count := Default().Snapshot().HTTP.RequestCount
+	if count["CONNECT /wt 200"] != 1 || count["GET /stream 202"] != 1 {
+		t.Fatalf("unexpected counts: %+v", count)
+	}
+}

@@ -1254,9 +1254,11 @@ mod tests {
             producer: "camera-plugin".to_string(),
             device_id: "gpu-0".to_string(),
         };
-        let slot_error = registry.acquire_slot(handle, &malformed).expect_err("malformed slot scope");
+        let slot_error =
+            registry.acquire_slot(handle, &malformed).expect_err("malformed slot scope");
         assert_eq!(slot_error.code, NativeErrorCode::MalformedFrame);
-        let record_error = registry.acquire("frame-1", &malformed).expect_err("malformed record scope");
+        let record_error =
+            registry.acquire("frame-1", &malformed).expect_err("malformed record scope");
         assert_eq!(record_error.code, NativeErrorCode::MalformedFrame);
     }
 }

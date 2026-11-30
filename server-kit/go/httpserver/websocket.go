@@ -182,36 +182,8 @@ func (ws *wsRuntime) ScalingConfig() *scaling.Config {
 }
 
 func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
-	if !s.wsEnabled {
-		domainerr.WriteHTTP(w, domainerr.NotFound("websocket_disabled", "websocket disabled"), domainerr.ResponseOptions{
-			Status: http.StatusNotFound,
-		})
-		return
-	}
-	if s.ws == nil {
-		domainerr.WriteHTTP(w, domainerr.Unavailable("ws_runtime_unavailable", "websocket runtime unavailable"), domainerr.ResponseOptions{
-			Status: http.StatusServiceUnavailable,
-		})
-		return
-	}
-
-	ip := security.GetClientIP(r)
-	if s.ws.guestLimiter != nil && !s.ws.guestLimiter.Allow(ip) {
-		domainerr.WriteHTTP(w, domainerr.RateLimited("ws_rate_limit_exceeded", "websocket rate limit exceeded"), domainerr.ResponseOptions{})
-		return
-	}
-
-	if s.ws.draining.Load() {
-		domainerr.WriteHTTP(w, domainerr.Unavailable("ws_draining", "server is shutting down"), domainerr.ResponseOptions{
-			Status: http.StatusServiceUnavailable,
-		})
-		return
-	}
-
-	if !s.reserveWSConnectionSlot() {
-		domainerr.WriteHTTP(w, domainerr.Unavailable("ws_capacity_reached", "websocket capacity reached"), domainerr.ResponseOptions{
-			Status: http.StatusServiceUnavailable,
-		})
+	ip, ok := s.prepareRealtimeUpgrade(w, r)
+	if !ok {
 		return
 	}
 
@@ -222,6 +194,54 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	conn.SetReadLimit(s.wsReadLimitBytes)
+	if err := conn.SetReadDeadline(time.Now().Add(s.wsPingInterval * 2)); err != nil {
+		s.log.Warn("failed to set websocket read deadline", "error", err)
+	}
+	conn.SetPongHandler(func(_ string) error {
+		return conn.SetReadDeadline(time.Now().Add(s.wsPingInterval * 2))
+	})
+
+	s.attachRealtimeConnection(r, ip, conn)
+}
+
+func (s *Server) prepareRealtimeUpgrade(w http.ResponseWriter, r *http.Request) (string, bool) {
+	if !s.wsEnabled {
+		domainerr.WriteHTTP(w, domainerr.NotFound("websocket_disabled", "websocket disabled"), domainerr.ResponseOptions{
+			Status: http.StatusNotFound,
+		})
+		return "", false
+	}
+	if s.ws == nil {
+		domainerr.WriteHTTP(w, domainerr.Unavailable("ws_runtime_unavailable", "websocket runtime unavailable"), domainerr.ResponseOptions{
+			Status: http.StatusServiceUnavailable,
+		})
+		return "", false
+	}
+
+	ip := security.GetClientIP(r)
+	if s.ws.guestLimiter != nil && !s.ws.guestLimiter.Allow(ip) {
+		domainerr.WriteHTTP(w, domainerr.RateLimited("ws_rate_limit_exceeded", "websocket rate limit exceeded"), domainerr.ResponseOptions{})
+		return "", false
+	}
+
+	if s.ws.draining.Load() {
+		domainerr.WriteHTTP(w, domainerr.Unavailable("ws_draining", "server is shutting down"), domainerr.ResponseOptions{
+			Status: http.StatusServiceUnavailable,
+		})
+		return "", false
+	}
+
+	if !s.reserveWSConnectionSlot() {
+		domainerr.WriteHTTP(w, domainerr.Unavailable("ws_capacity_reached", "websocket capacity reached"), domainerr.ResponseOptions{
+			Status: http.StatusServiceUnavailable,
+		})
+		return "", false
+	}
+	return ip, true
+}
+
+func (s *Server) attachRealtimeConnection(r *http.Request, ip string, conn wsRawConn) *wsConnection {
 	connectionID := strings.TrimSpace(r.URL.Query().Get("connection_id"))
 	if connectionID == "" {
 		connectionID = strings.TrimSpace(r.URL.Query().Get("deviceId"))
@@ -255,27 +275,6 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	wsConn.frameGzip = s.wsCompressionEnabled && wsConn.binaryFormat && advertisesEncoding(r.URL.Query().Get("compression"), "gzip")
 	wsConn.frameLevel = s.wsFrameGzipLevel
 
-	/*
-	 * A socket that arrives with a verified token is authenticated from the
-	 * start.
-	 *
-	 * `security.JWTAuth` accepts the `access_token` query parameter on
-	 * upgrades specifically — a browser cannot set an Authorization header on
-	 * a WebSocket handshake — and leaves the validated claims on the request
-	 * context. Nothing here read them, so every connection began as a guest
-	 * and an application had to implement its own connection-authentication
-	 * command to get an identity onto the socket. Until it did, any event
-	 * addressed to an account could be delivered to nobody.
-	 *
-	 * The claims are taken from the context, never from the query string. The
-	 * middleware is the only thing that verifies a signature, and re-reading
-	 * the raw parameter here would be a second, unverified path to the same
-	 * decision.
-	 *
-	 * `maybeUpgradeConnectionAuth` still applies. An application that
-	 * implements a connection-auth command keeps it, and it overrides this —
-	 * which is what a token refresh on a live socket needs.
-	 */
 	if userID := strings.TrimSpace(security.GetUserIDFromContext(r.Context())); userID != "" {
 		wsConn.setAuth(
 			userID,
@@ -289,18 +288,10 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		s.releaseWSConnectionSlot()
 		cancel()
 		if err := conn.Close(); err != nil {
-			s.log.Warn("failed to close rejected websocket", "error", err)
+			s.log.Warn("failed to close rejected connection", "error", err)
 		}
-		return
+		return nil
 	}
-
-	conn.SetReadLimit(s.wsReadLimitBytes)
-	if err := conn.SetReadDeadline(time.Now().Add(s.wsPingInterval * 2)); err != nil {
-		s.log.Warn("failed to set websocket read deadline", "error", err)
-	}
-	conn.SetPongHandler(func(_ string) error {
-		return conn.SetReadDeadline(time.Now().Add(s.wsPingInterval * 2))
-	})
 
 	go s.runWSWriter(ctx, wsConn)
 	s.sendWSAck(wsConn)
@@ -309,6 +300,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	if s.ws.draining.Load() {
 		s.closeWSGoingAway(wsConn)
 	}
+	return wsConn
 }
 
 // serveWSConnection runs the read loop on its own goroutine and unregisters the connection at the end.
@@ -629,30 +621,20 @@ func (s *Server) sendWSAck(conn *wsConnection) {
 }
 
 func (s *Server) dispatchWSRequest(ctx context.Context, conn *wsConnection, env events.Envelope) error {
-	if conn == nil {
-		return errors.New("connection is required")
+	respEnv, handled, err := s.executeWSDispatch(ctx, conn, env)
+	if err != nil {
+		return err
 	}
+	if handled {
+		return nil
+	}
+	return s.enqueueWSEnvelope(conn, respEnv)
+}
 
-	/*
-	 * Connection control is answered by the socket, before dispatch.
-	 *
-	 * Subscribe and unsubscribe manage this connection. They are not
-	 * application commands, and no application should have to register a
-	 * handler for them.
-	 *
-	 * They used to be checked after performDispatch, which meant every
-	 * subscribe was first offered to the service registry. An application that
-	 * had not registered a handler for them — which is every application that
-	 * was not told to — got handler_not_found, dispatch returned on its error
-	 * path, and the branch that records the subscription was never reached.
-	 * The socket stayed subscribed to nothing, no event was ever forwarded,
-	 * and the push lane was silently dead.
-	 *
-	 * The behaviour was invisible here because this package's own tests
-	 * register no-op handlers for both events, so dispatch succeeded and
-	 * execution fell through to the recording branch. The tests encoded the
-	 * workaround rather than the contract.
-	 */
+func (s *Server) executeWSDispatch(ctx context.Context, conn *wsConnection, env events.Envelope) (events.Envelope, bool, error) {
+	if conn == nil {
+		return events.Envelope{}, false, errors.New("connection is required")
+	}
 	if isWSControlEvent(env.EventType) {
 		switch env.EventType {
 		case wsEventSubscribe:
@@ -660,7 +642,7 @@ func (s *Server) dispatchWSRequest(ctx context.Context, conn *wsConnection, env 
 		case wsEventUnsubscribe:
 			s.handleWSUnsubscribe(conn, env)
 		}
-		return nil
+		return events.Envelope{}, true, nil
 	}
 	md := metadata.FromObject(env.Metadata)
 	if md.GlobalContext == nil {
@@ -713,17 +695,11 @@ func (s *Server) dispatchWSRequest(ctx context.Context, conn *wsConnection, env 
 	execution, ok, err := s.performDispatch(request, req)
 	if err != nil {
 		responseEnvelope, buildErr := buildWSDispatchErrorEnvelope(env, md, err)
-		if buildErr != nil {
-			return buildErr
-		}
-		return s.enqueueWSEnvelope(conn, responseEnvelope)
+		return responseEnvelope, false, buildErr
 	}
 	if !ok {
 		responseEnvelope, buildErr := buildWSDispatchErrorEnvelope(env, md, domainerr.NotFound("handler_not_found", "handler not found"))
-		if buildErr != nil {
-			return buildErr
-		}
-		return s.enqueueWSEnvelope(conn, responseEnvelope)
+		return responseEnvelope, false, buildErr
 	}
 
 	responseEnvelope := buildWSDispatchResponseEnvelope(env, md, execution.Response)
@@ -731,7 +707,7 @@ func (s *Server) dispatchWSRequest(ctx context.Context, conn *wsConnection, env 
 	if env.EventType == "identity:logout_connection:v1:requested" {
 		conn.clearAuth()
 	}
-	return s.enqueueWSEnvelope(conn, responseEnvelope)
+	return responseEnvelope, false, nil
 }
 
 // Connection-control event types. Named because they are part of the socket's
