@@ -23,7 +23,8 @@ func TestArenaProvider_DefaultAndCustomCapacity(t *testing.T) {
 	if nilProvider.Capacity() != 0 {
 		t.Fatalf("nil Capacity() = %d, want 0", nilProvider.Capacity())
 	}
-	wrapped, lease := nilProvider.Wrap(nil)
+	var nilCtx context.Context
+	wrapped, lease := nilProvider.Wrap(nilCtx)
 	if wrapped == nil {
 		t.Fatal("expected non-nil context from nil provider Wrap")
 	}

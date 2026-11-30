@@ -227,8 +227,8 @@ func TestServiceBackedRiver_MetadataSidecarStoreAndFetch(t *testing.T) {
 	const jobID = int64(987654321)
 	// Ensure parent river_job row exists for foreign key constraint
 	const insertParent = `
-	INSERT INTO river_job (id, kind, queue, state)
-	VALUES ($1, 'bench:sidecar', 'bench_river', 'available')
+	INSERT INTO river_job (id, kind, queue, state, args, max_attempts)
+	VALUES ($1, 'bench:sidecar', 'bench_river', 'available', '{}'::jsonb, 25)
 	ON CONFLICT (id) DO NOTHING;`
 	if _, err := pool.Exec(ctx, insertParent, jobID); err != nil {
 		t.Fatalf("insert parent river_job failed: %v", err)

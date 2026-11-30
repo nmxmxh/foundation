@@ -46,7 +46,7 @@ func HybridThresholdForPool(maxConns int) int64 {
 	if maxConns <= 0 {
 		return upsertHybridThreshold
 	}
-	return int64(clampInt(maxConns/2, 4, upsertHybridThreshold))
+	return int64(clampInt(maxConns/2, 1, upsertHybridThreshold))
 }
 
 // newUpsertLane returns nil when the environment turns grouping off.

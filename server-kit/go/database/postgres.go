@@ -378,7 +378,12 @@ func WrapPostgresPool(pool *pgxpool.Pool, options ...PoolOptions) *PostgresDB {
 	if len(options) > 0 {
 		opts = normalizePoolOptions(options[0])
 	}
-	return &PostgresDB{pool: pool, opts: opts, upsert: newUpsertLane(os.Getenv, opts.MaxConns)}
+	// The wrapped pool owns its size. The options can describe a different pool.
+	maxConns := opts.MaxConns
+	if pool != nil {
+		maxConns = int(pool.Config().MaxConns)
+	}
+	return &PostgresDB{pool: pool, opts: opts, upsert: newUpsertLane(os.Getenv, maxConns)}
 }
 
 func clampInt32(value int) int32 {

@@ -28,7 +28,8 @@ func TestNewUpsertLaneEnv(t *testing.T) {
 		want     int64
 	}{
 		{maxConns: 0, want: upsertHybridThreshold},
-		{maxConns: 4, want: 4},
+		{maxConns: 1, want: 1},
+		{maxConns: 4, want: 2},
 		{maxConns: 8, want: 4},
 		{maxConns: 16, want: 8},
 		{maxConns: 32, want: 16},

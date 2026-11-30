@@ -122,14 +122,14 @@ func filterKey(level slog.Level, msg string, r slog.Record) string {
 
 // discriminatorKeys are attr keys that identify distinct instances of an
 // otherwise-identical log message. Values are concatenated into the filter key.
-var discriminatorKeys = []string{"event_type", "path", "route", "name", "handler", "id"}
+var discriminatorKeys = [...]string{"event_type", "path", "route", "name", "handler", "id"}
 
 func discriminator(r slog.Record) string {
 	if r.NumAttrs() == 0 {
 		return ""
 	}
-	var found [6]string
-	var present [6]bool
+	var found [len(discriminatorKeys)]string
+	var present [len(discriminatorKeys)]bool
 	anyFound := false
 	r.Attrs(func(attr slog.Attr) bool {
 		for i, k := range discriminatorKeys {

@@ -108,6 +108,31 @@ export const runtimeContractManifest = {
           "value": "7"
         },
         {
+          "name": "idxHostWaiting",
+          "type": "UInt32",
+          "value": "8"
+        },
+        {
+          "name": "idxKernelWaiting",
+          "type": "UInt32",
+          "value": "9"
+        },
+        {
+          "name": "waiterUnknown",
+          "type": "UInt32",
+          "value": "0"
+        },
+        {
+          "name": "waiterParked",
+          "type": "UInt32",
+          "value": "1"
+        },
+        {
+          "name": "waiterActive",
+          "type": "UInt32",
+          "value": "2"
+        },
+        {
           "name": "offsetRouteBytes",
           "type": "UInt32",
           "value": "64"

@@ -1,7 +1,6 @@
 package httpserver
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -120,10 +119,9 @@ func TestRunWSWriterDrainsBurstLargerThanOneWake(t *testing.T) {
 	conn.send.push(frame(2))
 	conn.send.limit = 2
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	go srv.runWSWriter(ctx, conn)
-	for want := byte(0); want < 3; want++ {
+	for want := range byte(3) {
 		select {
 		case got := <-raw.written:
 			if got[0] != want {

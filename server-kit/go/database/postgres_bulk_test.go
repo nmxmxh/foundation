@@ -2,8 +2,15 @@ package database
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"os"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestPostgresBulkHelpersValidateInputs(t *testing.T) {
@@ -17,9 +24,6 @@ func TestPostgresBulkHelpersValidateInputs(t *testing.T) {
 	}
 	if err := db.SendBatch(context.Background(), nil, nil); err == nil {
 		t.Fatal("SendBatch nil db pool error = nil")
-	}
-	if err := db.AtomicBatch(context.Background(), nil, nil); err == nil {
-		t.Fatal("AtomicBatch nil db pool error = nil")
 	}
 }
 
@@ -173,19 +177,6 @@ func TestBuildBatchInputs_MediumStackHashAndLargeMapTiers(t *testing.T) {
 			t.Fatalf("count=%d delete len=%d, want %d", count, len(del.recordIDs), count)
 		}
 	}
-
-	// Cover full-table fallback branch in findOrInsertBatchIdentity defensively.
-	var full [128]uint32
-	for i := range full {
-		full[i] = 1
-	}
-	domains := []string{"d"}
-	collections := []string{"c"}
-	orgs := []string{"o"}
-	ids := []string{"r1"}
-	if row, found := findOrInsertBatchIdentity(&full, domains, collections, orgs, ids, "d", "c", "o", "r1"); !found || row != 0 {
-		t.Fatalf("full table linear fallback = (%d,%v), want (0,true)", row, found)
-	}
 }
 
 func BenchmarkBuildBatchDeleteInput_Medium32(b *testing.B) {
@@ -224,5 +215,50 @@ func BenchmarkBuildBatchUpsertInput_Medium32(b *testing.B) {
 		if err != nil || len(out.recordIDs) != 32 {
 			b.Fatalf("len=%d err=%v", len(out.recordIDs), err)
 		}
+	}
+}
+
+// TestSendBatchIsAtomicLive pins the transaction contract that the SendBatch comment states.
+func TestSendBatchIsAtomicLive(t *testing.T) {
+	dsn := os.Getenv("FOUNDATION_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set FOUNDATION_TEST_DATABASE_URL to run the live batch check")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	table := fmt.Sprintf("send_batch_%d", time.Now().UnixNano())
+	if _, err := pool.Exec(ctx, "CREATE TABLE "+table+" (id int PRIMARY KEY)"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = pool.Exec(context.Background(), "DROP TABLE "+table) }()
+	db := WrapPostgresPool(pool)
+	insert := func(ids ...int) func(*pgx.Batch) {
+		return func(b *pgx.Batch) {
+			for _, id := range ids {
+				b.Queue("INSERT INTO "+table+" VALUES ($1)", id)
+			}
+		}
+	}
+	rows := func() (n int) {
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM "+table).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	noRead := func(pgx.BatchResults) error { return nil }
+	if err := db.SendBatch(ctx, insert(1, 2, 1), noRead); err == nil || rows() != 0 {
+		t.Fatalf("failed statement: err=%v rows=%d, want an error and no rows", err, rows())
+	}
+	refused := errors.New("refused in Go")
+	if err := db.SendBatch(ctx, insert(1, 2), func(pgx.BatchResults) error { return refused }); !errors.Is(err, refused) || rows() != 2 {
+		t.Fatalf("consume error: err=%v rows=%d, want the error with 2 committed rows", err, rows())
+	}
+	if got, want := db.upsert.threshold, HybridThresholdForPool(int(pool.Config().MaxConns)); got != want {
+		t.Fatalf("wrapped threshold = %d, want %d from the real pool", got, want)
 	}
 }

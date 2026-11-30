@@ -58,8 +58,9 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+    # Keep this above max_wal_size, or the WAL fills the disk during the benchmarks.
     tmpfs:
-      - /var/lib/postgresql:size=${SERVICE_BACKED_POSTGRES_TMPFS_SIZE:-768m}
+      - /var/lib/postgresql:size=${SERVICE_BACKED_POSTGRES_TMPFS_SIZE:-2g}
 
   service-redis:
     image: ${SERVICE_BACKED_REDIS_IMAGE:-redis:8-alpine}

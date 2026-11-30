@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -223,7 +224,7 @@ func TestGroupCommitResearch(t *testing.T) {
 	levels := []int{16, 64, 256}
 	if raw := os.Getenv("GROUP_COMMIT_RESEARCH_CONCURRENCY"); raw != "" {
 		levels = levels[:0]
-		for _, part := range strings.Split(raw, ",") {
+		for part := range strings.SplitSeq(raw, ",") {
 			n, err := strconv.Atoi(strings.TrimSpace(part))
 			if err != nil || n <= 0 || n > 4096 {
 				t.Fatalf("bad concurrency %q", part)
@@ -317,9 +318,7 @@ func runGCLane(ctx context.Context, t *testing.T, admin *pgxpool.Pool, dsn strin
 	}
 	cfg.MaxConns = 32
 	cfg.MinConns = 8
-	for k, v := range lane.runtimeArgs {
-		cfg.ConnConfig.RuntimeParams[k] = v
-	}
+	maps.Copy(cfg.ConnConfig.RuntimeParams, lane.runtimeArgs)
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return gcResult{}, err

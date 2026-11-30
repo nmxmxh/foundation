@@ -45,6 +45,7 @@ redis	vendored
 registry	vendored	
 resilience	vendored	
 retry	vendored	
+sampling	vendored	Mergeable randomized quasi-Monte Carlo estimates across nodes
 scaling	vendored	
 scratch	vendored	Zero-allocation linear bump arena for frame-scoped hot paths
 security	vendored	

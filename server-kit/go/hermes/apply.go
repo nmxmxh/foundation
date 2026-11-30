@@ -130,6 +130,7 @@ func (p *partition) finishApplyLocked(result ApplyResult, publisher *indexPublis
 	if result.Applied > 0 {
 		p.indexCompactions.Add(int64(publisher.publish()))
 		result.Epoch = p.epoch.Add(1)
+		p.horizon.published()
 	}
 	return result
 }

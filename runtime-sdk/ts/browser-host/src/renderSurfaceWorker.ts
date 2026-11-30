@@ -166,27 +166,27 @@ export const createRenderSurfaceWorker = <TShared>(
    * Three surfaces mounting in the same tick is the ordinary case, and each of
    * them requesting its own device is the bug this module exists to remove.
    */
-  const share = (): Promise<TShared> => {
-    if (!sharing) {
-      const pending = Promise.resolve(options.acquire()).then(
-        (value) => {
+  const acquireOnce = (): Promise<TShared> => {
+    // A release can retire this acquisition while it runs. Then its result belongs to
+    // the release, and must not overwrite the state of the acquisition after it.
+    const pending: Promise<TShared> = Promise.resolve(options.acquire()).then(
+      (value) => {
+        if (sharing === pending) {
           acquiredValue = value;
           settled = true;
-          return value;
-        },
-        (error) => {
-          if (sharing === pending) {
-            sharing = null;
-            acquiredValue = undefined;
-            settled = false;
-          }
-          throw error;
-        },
-      );
-      sharing = pending;
-    }
-    return sharing;
+        }
+        return value;
+      },
+      (error) => {
+        if (sharing === pending) {
+          sharing = null;
+        }
+        throw error;
+      },
+    );
+    return pending;
   };
+  const share = (): Promise<TShared> => (sharing ??= acquireOnce());
 
   const onMessage = (event: MessageEvent) => {
     const surface = (event.data as { surface?: unknown } | undefined)?.surface;

@@ -3,6 +3,9 @@ package hermes
 import (
 	"context"
 	"fmt"
+	"math"
+	"math/rand/v2"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -742,4 +745,35 @@ func BenchmarkSelectContainsDelimiter(b *testing.B) {
 		}
 		_ = sink
 	})
+}
+
+// TestSelectKernelsMatchScalar runs on every build. With GOEXPERIMENT=simd on amd64 it
+// compares the AVX2 lane with the scalar lane, with NaN, signed zero, and all tail lengths.
+func TestSelectKernelsMatchScalar(t *testing.T) {
+	floats := []float64{math.NaN(), math.Inf(1), math.Inf(-1), 0, math.Copysign(0, -1), 1, -1, 2.5}
+	ints := []int64{math.MinInt64, math.MaxInt64, 0, -1, 1, 7}
+	rng := rand.New(rand.NewPCG(1, 2))
+	for n := range 300 {
+		fv, iv := make([]float64, n), make([]int64, n)
+		for i := range n {
+			fv[i], iv[i] = floats[rng.IntN(len(floats))], ints[rng.IntN(len(ints))]
+		}
+		got, want := make([]uint64, (n+63)/64), make([]uint64, (n+63)/64)
+		for _, op := range []CompareOp{CompareEq, CompareNe, CompareLt, CompareLe, CompareGt, CompareGe} {
+			for _, operand := range floats {
+				selectFloat64Kernel(got, fv, op, operand)
+				selectFloat64Scalar(want, fv, op, operand)
+				if !slices.Equal(got, want) {
+					t.Fatalf("float64 n=%d op=%v operand=%v", n, op, operand)
+				}
+			}
+			for _, operand := range ints {
+				selectInt64Kernel(got, iv, op, operand)
+				selectInt64Scalar(want, iv, op, operand)
+				if !slices.Equal(got, want) {
+					t.Fatalf("int64 n=%d op=%v operand=%v", n, op, operand)
+				}
+			}
+		}
+	}
 }

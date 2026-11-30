@@ -23,6 +23,7 @@ import (
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/metadata"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/registry"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/scaling"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/scratch"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/security"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/wsmetrics"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/wsrouting"
@@ -202,7 +203,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		return conn.SetReadDeadline(time.Now().Add(s.wsPingInterval * 2))
 	})
 
-	s.attachRealtimeConnection(r, ip, conn)
+	_, _ = s.attachRealtimeConnection(r, ip, conn)
 }
 
 func (s *Server) prepareRealtimeUpgrade(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -241,7 +242,9 @@ func (s *Server) prepareRealtimeUpgrade(w http.ResponseWriter, r *http.Request) 
 	return ip, true
 }
 
-func (s *Server) attachRealtimeConnection(r *http.Request, ip string, conn wsRawConn) *wsConnection {
+// attachRealtimeConnection registers one upgraded WebSocket or WebTransport connection.
+// It returns the connection context, or a nil connection when registration was rejected.
+func (s *Server) attachRealtimeConnection(r *http.Request, ip string, conn wsRawConn) (context.Context, *wsConnection) {
 	connectionID := strings.TrimSpace(r.URL.Query().Get("connection_id"))
 	if connectionID == "" {
 		connectionID = strings.TrimSpace(r.URL.Query().Get("deviceId"))
@@ -256,7 +259,8 @@ func (s *Server) attachRealtimeConnection(r *http.Request, ip string, conn wsRaw
 
 	// The connection outlives this handler, so it keeps request values but not request cancellation.
 	// net/http cancels the request context when the handler returns.
-	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
+	// Detach also drops the request arena, which is reused at that point.
+	ctx, cancel := context.WithCancel(scratch.Detach(r.Context()))
 	wsConn := &wsConnection{
 		id:        connectionID,
 		deviceID:  deviceID,
@@ -275,6 +279,10 @@ func (s *Server) attachRealtimeConnection(r *http.Request, ip string, conn wsRaw
 	wsConn.frameGzip = s.wsCompressionEnabled && wsConn.binaryFormat && advertisesEncoding(r.URL.Query().Get("compression"), "gzip")
 	wsConn.frameLevel = s.wsFrameGzipLevel
 
+	// A connection that arrives with a verified token starts authenticated.
+	// WARNING: take the claims from the context, never from the query string. JWTAuth
+	// is the only code that verifies the signature. A connection-auth command can
+	// still replace this identity through maybeUpgradeConnectionAuth.
 	if userID := strings.TrimSpace(security.GetUserIDFromContext(r.Context())); userID != "" {
 		wsConn.setAuth(
 			userID,
@@ -290,7 +298,7 @@ func (s *Server) attachRealtimeConnection(r *http.Request, ip string, conn wsRaw
 		if err := conn.Close(); err != nil {
 			s.log.Warn("failed to close rejected connection", "error", err)
 		}
-		return nil
+		return ctx, nil
 	}
 
 	go s.runWSWriter(ctx, wsConn)
@@ -300,7 +308,7 @@ func (s *Server) attachRealtimeConnection(r *http.Request, ip string, conn wsRaw
 	if s.ws.draining.Load() {
 		s.closeWSGoingAway(wsConn)
 	}
-	return wsConn
+	return ctx, wsConn
 }
 
 // serveWSConnection runs the read loop on its own goroutine and unregisters the connection at the end.
@@ -635,6 +643,9 @@ func (s *Server) executeWSDispatch(ctx context.Context, conn *wsConnection, env 
 	if conn == nil {
 		return events.Envelope{}, false, errors.New("connection is required")
 	}
+	// Connection control is answered here, before dispatch. Subscribe and unsubscribe
+	// are not application commands. When dispatch ran first, an app with no handler
+	// for them got handler_not_found and the subscription was never recorded.
 	if isWSControlEvent(env.EventType) {
 		switch env.EventType {
 		case wsEventSubscribe:

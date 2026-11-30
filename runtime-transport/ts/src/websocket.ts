@@ -28,7 +28,7 @@ const asWebSocketBinaryPayload = (bytes: Uint8Array): Uint8Array<ArrayBuffer> =>
   return new Uint8Array(bytes);
 };
 
-type WebSocketTransportOptions = {
+export type WebSocketTransportOptions = {
   url: string;
   preferBinary?: boolean;
   protocols?: string | string[];
@@ -47,6 +47,13 @@ type WebSocketTransportOptions = {
    */
   authenticate?: (session: WebSocketReadySession) => Promise<void>;
   onReady?: (session: WebSocketReadySession) => Promise<void>;
+  /** Replaces socket.send for one request. A rejection fails that request. */
+  sendFrame?: (
+    socket: WebSocket,
+    payload: string | Uint8Array<ArrayBuffer>,
+    envelope: RuntimeEnvelope<unknown>,
+    signal: AbortSignal
+  ) => Promise<void> | undefined;
   reconnect?: {
     enabled?: boolean;
     maxAttempts?: number;
@@ -79,6 +86,8 @@ export type WebSocketReadySession = {
 };
 
 export type WebSocketTransport = TransportStrategy & {
+  /** Connects if needed and resolves when the session is ready. */
+  ready: (signal: AbortSignal) => Promise<void>;
   close: (code?: number, reason?: string) => void;
   isConnected: () => boolean;
   getConnectionState: () => "idle" | "connecting" | "open" | "reconnecting" | "closed";
@@ -104,6 +113,17 @@ export const createWebSocketTransport = (options: WebSocketTransportOptions): We
   const createSocket =
     options.createSocket ??
     ((url: string, protocols?: string | string[]) => new WebSocket(url, protocols));
+
+  const sendFrame = (
+    target: WebSocket,
+    payload: string | Uint8Array<ArrayBuffer>,
+    envelope: RuntimeEnvelope<unknown>,
+    signal: AbortSignal
+  ): Promise<void> | undefined => {
+    if (options.sendFrame) return options.sendFrame(target, payload, envelope, signal);
+    target.send(payload);
+    return undefined;
+  };
 
   let socket: WebSocket | null = null;
   let connectPromise: Promise<WebSocket> | null = null;
@@ -354,6 +374,9 @@ export const createWebSocketTransport = (options: WebSocketTransportOptions): We
 
   return {
     kind: "ws",
+    async ready(signal: AbortSignal): Promise<void> {
+      await connectWithAbort(connect, signal);
+    },
     async dispatch<TPayload>(envelope: RuntimeEnvelope<TPayload>, _route: RuntimeRoute, signal: AbortSignal): Promise<unknown> {
       const activeSocket = await connectWithAbort(connect, signal);
       return dispatchOnSocket(activeSocket, envelope, signal);
@@ -464,9 +487,9 @@ export const createWebSocketTransport = (options: WebSocketTransportOptions): We
         try {
           if (preferBinary) {
             const compressed = await compressRuntimeBytes(encodeRuntimeEnvelope(envelope), options.compression);
-            activeSocket.send(asWebSocketBinaryPayload(encodeRuntimeBinaryFrame(compressed)));
+            await sendFrame(activeSocket, asWebSocketBinaryPayload(encodeRuntimeBinaryFrame(compressed)), envelope, signal);
           } else {
-            activeSocket.send(encodeJSONRuntimeEnvelope(envelope));
+            await sendFrame(activeSocket, encodeJSONRuntimeEnvelope(envelope), envelope, signal);
           }
         } catch (error) {
           pending.delete(envelope.metadata.correlationId);

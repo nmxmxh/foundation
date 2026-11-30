@@ -358,8 +358,8 @@ func jwtAuth(jwtManager *auth.JWTManager, publicPaths []string, required bool) f
 }
 
 // requestToken extracts the credential a request carries: the Authorization
-// bearer header or — for WebSocket upgrades only — the access_token query
-// parameter. Browsers cannot set headers on WebSocket handshakes, so the
+// bearer header or — for WebSocket and WebTransport upgrades only — the access_token query
+// parameter. Browsers cannot set headers on these handshakes, so the
 // query parameter is the standard channel there (and only there: tokens must
 // not ride URLs on ordinary requests, where they leak into logs and caches).
 func requestToken(r *http.Request) string {
@@ -368,13 +368,18 @@ func requestToken(r *http.Request) string {
 			return token
 		}
 	}
-	if isWebSocketUpgrade(r) {
+	if isRealtimeUpgrade(r) {
 		return strings.TrimSpace(r.URL.Query().Get("access_token"))
 	}
 	return ""
 }
 
-func isWebSocketUpgrade(r *http.Request) bool {
+// isRealtimeUpgrade reports a WebSocket handshake or a WebTransport session request.
+// A browser cannot set headers on either one. Extended CONNECT needs HTTP/3.
+func isRealtimeUpgrade(r *http.Request) bool {
+	if r.Method == http.MethodConnect && r.ProtoMajor == 3 {
+		return true
+	}
 	return strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket")
 }
 

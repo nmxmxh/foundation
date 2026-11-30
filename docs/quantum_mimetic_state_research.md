@@ -1,7 +1,7 @@
 # Quantum-Mimetic State Engine Research
 
-Status: research
-Date: 2026-11-29
+Status: research, with two parts implemented (see Implementation Review)
+Date: 2026-11-29, reviewed 2026-11-30
 Owner: Platform Architecture
 
 ## Purpose
@@ -93,7 +93,7 @@ Foundation benchmarks in `docs/foundation_benchmarks.md` separate work into dist
 
 - Scratch control plane: ~2.6 ns
 - Route maplet lookup: ~15 ns
-- Hermes node-local read: ~20-30 µs
+- Hermes node-local record read: ~0.2 µs (`BenchmarkHermesGetRecordCopied`, 204 ns)
 - Network and Postgres boundaries: millisecond scale
 
 A `CausalHorizon` policy attaches a `PlaneBudget` and local causal lineage to `hermes` `Fence` checks.
@@ -122,20 +122,19 @@ A seed, hub, and edge topology mirrors compute lanes (`compute:lane:v1`) across 
 
 This topology supports large-scale classical and quantum-mimetic Monte Carlo workloads:
 
-1. **Horizontal Throughput**: Workers execute independent trajectories in `runtimehost` Rust/WASM and SIMD lanes, scaling throughput as `N / P` across `P` nodes.
+1. **Horizontal Throughput**: Workers execute independent trajectories in `runtimehost` Rust/WASM and SIMD lanes, which divides the elapsed time by at most `P` on `P` nodes.
 2. **Exact Distributed Variance**: `server-kit/go/hermes/columnar_moments.go` provides the `(count, mean, M2)` monoid to merge means and variances across nodes without catastrophic cancellation.
 3. **Anytime Estimation**: Causal-horizon reads return live partial distributions as node results arrive within the latency budget.
 
 ### Addressing the Statistical Error Bottleneck
 
 Classical random sampling converges at `O(1 / sqrt(N))` statistical error.
-Foundation does not yet include dedicated sampling or variance-reduction packages.
-To reduce error faster than brute-force sampling, future prototypes should add four primitives:
+`server-kit/go/sampling` supplies the first and third rows. The other rows stay proposals:
 
 | Technique | Mechanism | Foundation Fit |
 | :--- | :--- | :--- |
-| Quasi-Monte Carlo | Scrambled Sobol or Halton sequences | Assign disjoint sequence strides per `placement` node |
-| Stratified Sampling | Disjoint domain partitions | One stratum per node; merge `(count, mean, M2)` at hubs |
+| Quasi-Monte Carlo | Randomly shifted Halton points (`sampling`) | Assign contiguous blocks per `placement` node; strides can lose the low discrepancy |
+| Stratified Sampling | Disjoint domain partitions | One stratum per node; merge weighted means. A pooled `M2` overstates the error |
 | Antithetic Variates | Evaluate `(U, 1 - U)` pairs together | Compute inside each `runtimehost` batch with zero extra wire traffic |
 | Adaptive Importance | Steer samples toward high-variance regions | Use `ReadObserver` plus `M2` per stratum as the feedback signal |
 | Multilevel Monte Carlo | Telescope coarse and fine trajectories | Map fidelity levels directly to Foundation latency planes |
@@ -164,10 +163,61 @@ Hubs merge those summaries in constant space, so adding nodes scales throughput 
 
 Synchronous barriers stall every fast node when one slow node lags.
 With `CausalHorizon` fences, edge and browser WebAssembly nodes contribute local compute within their latency budget.
-Fast readers collapse the available wave front immediately and refine estimates as slower nodes report.
+Fast readers use the complete replicates immediately and refine the estimate as slower nodes report.
+A partial replicate must not count: if slow points have different values, the early mean is biased.
+
+## Implementation Review
+
+An adversarial review on 2026-11-30 tested each part for need, correctness, and cost.
+The quantum words are a metaphor. Each part below is judged by its classical mechanism.
+
+| Part | Classical mechanism | Decision | Evidence |
+| :--- | :--- | :--- | :--- |
+| Causal horizon | Bounded wait for a version, then the local prior | **Implemented**: `hermes.Store.GetRecordWithin` | 2.5 ns for each publish with no reader; `horizon_test.go` |
+| Monte Carlo variance reduction | Randomized quasi-Monte Carlo with replicate errors | **Implemented**: `server-kit/go/sampling` | 31x lower RMS error at 16,384 evaluations in 5 dimensions |
+| Monoid merging | `(count, mean, M2)` | Already present | `columnar_moments.go` |
+| Lazy state collapse | Merge on read | **Deferred** | See below |
+| Atomic epoch entanglement | First writer wins with a 64-bit CAS | **Rejected** | See below |
+| Interference routing | Signed leaky sum with a threshold | **Rejected** | See below |
+| Read observer feedback | Sampled read counters | **Deferred** | No consumer needs it before lazy collapse |
+
+### Causal horizon: what changed from the proposal
+
+A `Fence` epoch cannot cross nodes. Each process counts its own epochs, so epoch 40 on node A says nothing about node B.
+The implementation waits for a source version of one record instead. A tombstone with that version also satisfies the read.
+It bounds the budget to 5 seconds and the readers to 1,024 for each projection.
+
+### Lazy state collapse: why it waits
+
+- An eager apply costs 3.1 to 4.0 µs for each record (64-record batches, two indexes). A group-committed Postgres write costs about 30 µs. So the ceiling is about 12% of one core at 30,000 writes/s, and only for a scope that nobody reads.
+- `projectiongw` pushes each applied batch to its subscribers. A subscribed scope has an observer on each write, so it cannot defer.
+- `MaxRecords`, the tombstone order, the watermark fence, and the range indexes are all decided at apply time. A delta ring would need a second copy of each rule.
+- A batch that writes one record 64 times costs 197 µs. A batch with 64 different records costs 257 µs. Superseded writes in one batch are therefore the waste that is worth removing first.
+
+Reopen this part when a profile shows apply cost above 10% of CPU for scopes with no subscriber.
+
+### Atomic epoch entanglement: why it is rejected
+
+- `epochExchange` has one writer for each epoch slot. A CAS has nothing to arbitrate, and a plain atomic store is correct.
+- The pair needs an 8-byte aligned slot in the generated control-buffer layout. That changes a cross-language contract with no reader.
+- A `uint32` epoch wraps, so a delayed CAS could pin an old basis (the ABA problem). A safe version needs a wider word.
+
+### Interference routing: why it is rejected
+
+- `sparseRelevanceVector` only adds positive weights. No two signals can have a negative dot product, so nothing can cancel.
+- No producer sets a phase. Destructive interference would need a sign that the platform does not have.
+- Payload text selects the vector. If a sign existed, a client could send opposite text to suppress the signals of another client.
+- The same goal, fewer optional workers, is met by a bounded queue and deduplication on the event key.
+
+### Statistical corrections
+
+1. A quasi-Monte Carlo point set has no useful `M2`. Its points are not independent. `sampling` runs at least 8 independent shifts, and takes the error from the replicate means.
+2. A strided split can destroy the low discrepancy. `sampling` gives contiguous blocks, and any node can repeat a block and get the same bits.
+3. An anytime estimate is unbiased only if the stop time does not depend on the estimate. `sampling` drops an incomplete replicate as a whole.
+4. Adaptive importance sampling reuses the data that chose the proposal. Keep a separate pilot run for the weights.
 
 ## Open Research Questions
 
-1. Should lazy Hermes collapse run as an opt-in partition policy alongside eager `ApplyEnvelope`?
+1. Should `ApplyBatch` drop superseded upserts of one record inside a batch, with each source ID still recorded?
 2. Should multi-hypothesis superpositions use lightweight Go structs in `hermes` or a Cap'n Proto descriptor in `runtime-sdk`?
-3. Which benchmark workload best proves lazy-collapse savings under asymmetric write-to-read ratios?
+3. Which fleet app first needs a large estimate, and can it hold the `sampling` limit of 12 dimensions?

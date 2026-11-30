@@ -78,6 +78,20 @@ prior epoch returned for the same partition.
 
 ---
 
+### Bounded wait for a known version (`GetRecordWithin`)
+
+Use `Store.GetRecordWithin` for read-your-writes on a replica. The writer returns the source version, and the reader passes it with a budget.
+
+- The read returns at once when the record or its tombstone has that version.
+- Otherwise it waits for the next publish, at most the budget, and at most 5 seconds.
+- After the budget it returns the local prior with `Stale` set. It does not read Postgres.
+- A projection admits 1,024 waiting readers. The next reader gets the prior at once.
+- A publish with no waiting reader costs 2.5 ns and no allocation.
+
+> [!WARNING]
+> A `Fence` epoch is a counter of one process. Do not send it to another node. Use a source version there.
+> Writes, authorization, and money must read Postgres.
+
 ### `stale_while_revalidate`
 
 > "Serve the current local snapshot immediately; schedule a refresh in the background if it is getting old."

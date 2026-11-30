@@ -26,8 +26,7 @@ const (
 )
 
 var (
-	metadataTagPattern = regexp.MustCompile(`^[a-z0-9._:-]+$`)
-	metadataTagSpace   = regexp.MustCompile(`\s+`)
+	metadataTagSpace = regexp.MustCompile(`\s+`)
 )
 
 var unsafeMetadataTagFragments = []string{
@@ -259,7 +258,7 @@ func BuildTag(namespace, value string) (string, bool) {
 
 func NormalizeTag(tag string) (string, bool) {
 	normalized := normalizeTagPart(tag, MaxTagLength)
-	if normalized == "" || !metadataTagPattern.MatchString(normalized) || containsUnsafeTagFragment(normalized) {
+	if !isTagToken(normalized) || containsUnsafeTagFragment(normalized) {
 		return "", false
 	}
 	return normalized, true
@@ -550,16 +549,14 @@ func normalizeStringSet(values []string, limit, maxLength int, rejectSecrets boo
 	}
 	bound := min(len(values), limit)
 	normalized := make([]string, 0, bound)
-	const stackLinearLimit = 12
-	var stackSet scratch.StackStringSet
-	useStackHash := bound > stackLinearLimit && bound <= scratch.StackStringSetMaxInline
+	var index scratch.StackIndex
 	var seen map[string]struct{}
-	if bound > scratch.StackStringSetMaxInline {
+	if bound > scratch.StackIndexMax {
 		seen = make(map[string]struct{}, bound)
 	}
 	for _, value := range values {
 		item := normalizeTagPart(value, maxLength)
-		if item == "" || !metadataTagPattern.MatchString(item) {
+		if !isTagToken(item) {
 			continue
 		}
 		if rejectSecrets && containsUnsafeTagFragment(item) {
@@ -570,11 +567,7 @@ func normalizeStringSet(values []string, limit, maxLength int, rejectSecrets boo
 				continue
 			}
 			seen[item] = struct{}{}
-		} else if useStackHash {
-			if !stackSet.Add(item) {
-				continue
-			}
-		} else if slices.Contains(normalized, item) {
+		} else if _, found := index.FindOrInsert(scratch.StackHash(item), func(row int) bool { return normalized[row] == item }); found {
 			continue
 		}
 		normalized = append(normalized, item)
@@ -587,8 +580,14 @@ func normalizeStringSet(values []string, limit, maxLength int, rejectSecrets boo
 }
 
 func normalizeTagPart(value string, maxLength int) string {
-	normalized := strings.ToLower(strings.TrimSpace(value))
-	normalized = metadataTagSpace.ReplaceAllString(normalized, "_")
+	normalized := value
+	// Most tags are canonical already, so they skip the lower-case and regexp passes.
+	if !isTagToken(value) {
+		normalized = strings.ToLower(strings.TrimSpace(value))
+		if strings.ContainsAny(normalized, " \t\n\f\r") {
+			normalized = metadataTagSpace.ReplaceAllString(normalized, "_")
+		}
+	}
 	normalized = strings.Trim(normalized, "._:-")
 	if normalized == "" {
 		return ""
@@ -597,6 +596,17 @@ func normalizeTagPart(value string, maxLength int) string {
 		normalized = strings.Trim(normalized[:maxLength], "._:-")
 	}
 	return normalized
+}
+
+// isTagToken reports whether value is one or more of a-z, 0-9, '.', '_', ':', and '-'.
+func isTagToken(value string) bool {
+	for i := range len(value) {
+		c := value[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '.' && c != '_' && c != ':' && c != '-' {
+			return false
+		}
+	}
+	return value != ""
 }
 
 func containsUnsafeTagFragment(value string) bool {

@@ -179,8 +179,15 @@ type InboundMessage struct {
 	Text        *InboundText        `json:"text,omitempty"`
 	Audio       *InboundAudio       `json:"audio,omitempty"`
 	Interactive *InboundInteractive `json:"interactive,omitempty"`
+	Button      *InboundButton      `json:"button,omitempty"`
 	Location    *LocationBody       `json:"location,omitempty"`
 	Reaction    *ReactionBody       `json:"reaction,omitempty"`
+}
+
+// InboundButton holds the reply to a template quick-reply button.
+type InboundButton struct {
+	Payload string `json:"payload"`
+	Text    string `json:"text"`
 }
 
 // InboundText holds plain text message content.

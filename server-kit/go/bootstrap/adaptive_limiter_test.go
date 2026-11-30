@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/extension"
@@ -223,4 +224,121 @@ func BenchmarkAdaptiveLimiter_AllowRelease(b *testing.B) {
 		}
 		ctrl.Release(2*time.Millisecond, nil)
 	}
+}
+
+func TestAdaptiveControllerReturnsSlotAfterPanic(t *testing.T) {
+	controller := NewHandlerExecutionController(ConcurrencyOptions{
+		Adaptive: true, MinConcurrent: 2, MaxConcurrent: 2, AcquireTimeout: 5 * time.Millisecond,
+	})
+	wrapped := controller.Wrap(func(context.Context, extension.Object) (any, error) { panic("handler bug") })
+	typed := controller.WrapTyped(func(context.Context, proto.Message) (proto.Message, error) { panic("handler bug") })
+	for range 4 {
+		for _, call := range []func(){
+			func() { _, _ = wrapped(context.Background(), nil) },
+			func() { _, _ = typed(context.Background(), nil) },
+		} {
+			func() {
+				defer func() {
+					if recover() == nil {
+						t.Fatal("the panic must reach the caller")
+					}
+				}()
+				call()
+			}()
+		}
+	}
+	stats := controller.AdaptiveStats()
+	if stats.Inflight != 0 || stats.EWMALatency != 0 {
+		t.Fatalf("after panics: inflight=%d ewma=%v, want 0 and no sample", stats.Inflight, stats.EWMALatency)
+	}
+}
+
+func TestAdaptiveControllerIgnoresRareSaturation(t *testing.T) {
+	ctrl := NewAdaptiveConcurrencyController(ConcurrencyOptions{MinConcurrent: 8, MaxConcurrent: 512})
+	ctrl.limit.Store(512)
+	for i := range 10_000 {
+		if err := ctrl.Acquire(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		if i%500 == 0 { // 0.2% of calls time out.
+			err = context.DeadlineExceeded
+			ctrl.lastAdjustNs.Store(0)
+		}
+		ctrl.Release(time.Millisecond, err)
+	}
+	if got := ctrl.Stats(); got.Limit != 512 || got.SaturationErrors != 20 {
+		t.Fatalf("stats = %+v, want limit 512 with 20 recorded errors", got)
+	}
+}
+
+func TestAdaptiveControllerExcludesRateLimiterWait(t *testing.T) {
+	controller := NewHandlerExecutionController(ConcurrencyOptions{
+		Adaptive: true, MinConcurrent: 2, MaxConcurrent: 64, AcquireTimeout: 5 * time.Second,
+		RateLimitRate: 100, RateLimitPeriod: time.Second, RateLimitBurst: 1,
+	})
+	wrapped := controller.Wrap(func(context.Context, extension.Object) (any, error) { return nil, nil })
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Go(func() { _, _ = wrapped(context.Background(), nil) })
+	}
+	wg.Wait()
+	if got := controller.AdaptiveStats().EWMALatency; got > 5*time.Millisecond {
+		t.Fatalf("ewma = %v, want the handler time only", got)
+	}
+	cancelled, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+	defer cancel()
+	if _, err := wrapped(cancelled, nil); err == nil {
+		t.Fatal("expected the rate limiter wait to end with the context")
+	}
+	if got := controller.AdaptiveStats(); got.Inflight != 0 || got.SaturationErrors != 0 {
+		t.Fatalf("stats = %+v, want no slot and no saturation sample", got)
+	}
+}
+
+func TestAdaptiveControllerFastFailuresDoNotHideLatency(t *testing.T) {
+	ctrl := NewAdaptiveConcurrencyController(ConcurrencyOptions{
+		MinConcurrent: 8, MaxConcurrent: 512, TargetLatency: 50 * time.Millisecond,
+	})
+	ctrl.limit.Store(64)
+	for i := range 4000 {
+		if err := ctrl.Acquire(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		ctrl.peakInflight.Store(64)
+		if i%2 == 0 {
+			ctrl.Release(60*time.Millisecond, nil)
+		} else {
+			ctrl.Release(10*time.Microsecond, errors.New("validation"))
+		}
+	}
+	if got := ctrl.Stats(); got.Limit != 8 || got.EWMALatency != 60*time.Millisecond {
+		t.Fatalf("stats = %+v, want the floor and a 60ms average", got)
+	}
+}
+
+// TestAdaptiveControllerWakesEveryWaiter leaves one wake token for many free slots.
+func TestAdaptiveControllerWakesEveryWaiter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctrl := NewAdaptiveConcurrencyController(ConcurrencyOptions{MinConcurrent: 8, MaxConcurrent: 8})
+		for range 8 {
+			if err := ctrl.Acquire(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		acquired := make(chan error, 8)
+		for range 8 {
+			go func() { acquired <- ctrl.waitUntilContext(ctx) }()
+		}
+		synctest.Wait() // Every waiter is parked.
+		ctrl.inflight.Add(-8)
+		ctrl.pulseWake()
+		for range 8 { // No waiter releases, so each wake must come from the waiter before it.
+			if err := <-acquired; err != nil {
+				t.Fatalf("a waiter slept while slots were free: %v", err)
+			}
+		}
+	})
 }

@@ -11,11 +11,17 @@ import {
   type PayloadEncoding,
   type RuntimeEnvelope,
 } from "./index";
-import { type JsonRecord } from "./jsonRecord";
+import { isJsonRecord, type JsonRecord } from "./jsonRecord";
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 const emptyJSONBytes = textEncoder.encode("{}");
+
+/** Encodes a value with sorted object keys, so equal values give equal text in any key order. */
+export const encodeCanonicalJSON = (value: unknown): string =>
+  JSON.stringify(value, (_key, item: unknown) =>
+    isJsonRecord(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item
+  );
 
 export const encodeRuntimeEnvelope = <TPayload>(envelope: RuntimeEnvelope<TPayload>): Uint8Array => {
   const payloadEncoding = normalizePayloadEncoding(envelope.payloadEncoding);

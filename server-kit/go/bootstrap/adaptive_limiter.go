@@ -14,6 +14,9 @@ const (
 	defaultAdaptiveMinConcurrent = 8
 	defaultAdaptiveWindowMinOps  = 16
 	defaultAdaptiveWindowMinAge  = 5 * time.Millisecond
+	// adaptiveSaturationDivisor sets the backoff ratio: 1/16 (6.25%) of a window.
+	// A lower share is noise. One slow caller must not collapse the limit.
+	adaptiveSaturationDivisor = 16
 )
 
 // AdaptiveLimiterStats summarizes current adaptive concurrency window state.
@@ -85,12 +88,7 @@ func NewAdaptiveConcurrencyController(opts ConcurrencyOptions) *AdaptiveConcurre
 		timers: sync.Pool{
 			New: func() any {
 				t := time.NewTimer(time.Hour)
-				if !t.Stop() {
-					select {
-					case <-t.C:
-					default:
-					}
-				}
+				t.Stop()
 				return t
 			},
 		},
@@ -161,6 +159,7 @@ func (c *AdaptiveConcurrencyController) recordPeak(cur int64) {
 func (c *AdaptiveConcurrencyController) waitUntilContext(ctx context.Context) error {
 	for {
 		if c.tryAcquire() {
+			c.wakeNext()
 			return nil
 		}
 		select {
@@ -177,6 +176,7 @@ func (c *AdaptiveConcurrencyController) waitBounded(ctx context.Context, timeout
 
 	for {
 		if c.tryAcquire() {
+			c.wakeNext()
 			return nil
 		}
 		select {
@@ -190,25 +190,15 @@ func (c *AdaptiveConcurrencyController) waitBounded(ctx context.Context, timeout
 	}
 }
 
+// Since Go 1.23, Stop and Reset leave no stale value in an unread timer channel.
 func (c *AdaptiveConcurrencyController) getTimer(d time.Duration) *time.Timer {
 	t := c.timers.Get().(*time.Timer)
-	if !t.Stop() {
-		select {
-		case <-t.C:
-		default:
-		}
-	}
 	t.Reset(d)
 	return t
 }
 
 func (c *AdaptiveConcurrencyController) putTimer(t *time.Timer) {
-	if !t.Stop() {
-		select {
-		case <-t.C:
-		default:
-		}
-	}
+	t.Stop()
 	c.timers.Put(t)
 }
 
@@ -218,17 +208,33 @@ func (c *AdaptiveConcurrencyController) Release(latency time.Duration, err error
 	c.inflight.Add(-1)
 	c.pulseWake()
 
-	c.updateEWMA(latency.Nanoseconds())
-	if err != nil && c.isSatErr(err) {
+	saturated := err != nil && c.isSatErr(err)
+	if saturated {
 		c.satErrors.Add(1)
 		c.satTotal.Add(1)
 	}
+	c.updateEWMA(latency.Nanoseconds(), err != nil)
 
 	done := c.completions.Add(1)
 	lim := c.limit.Load()
 	windowOps := max(lim/2, defaultAdaptiveWindowMinOps)
-	if done >= windowOps || c.satErrors.Load() > 0 {
+	if done >= windowOps || (saturated && done >= defaultAdaptiveWindowMinOps) {
 		c.maybeAdjust()
+	}
+}
+
+// Discard frees a slot without a sample. Use it when the call never reached
+// its dependency, for example after a panic or a rate limiter wait that ended early.
+func (c *AdaptiveConcurrencyController) Discard() {
+	c.inflight.Add(-1)
+	c.pulseWake()
+}
+
+// wakeNext passes a wake to the next waiter while slots remain. The wake channel
+// holds one token, so a burst of releases or a limit raise would otherwise wake one waiter.
+func (c *AdaptiveConcurrencyController) wakeNext() {
+	if c.inflight.Load() < c.limit.Load() {
+		c.pulseWake()
 	}
 }
 
@@ -239,12 +245,17 @@ func (c *AdaptiveConcurrencyController) pulseWake() {
 	}
 }
 
-func (c *AdaptiveConcurrencyController) updateEWMA(sampleNs int64) {
+// updateEWMA folds one sample into the average. A failed call can raise the
+// average but not lower it: a fast rejection does not prove a fast dependency.
+func (c *AdaptiveConcurrencyController) updateEWMA(sampleNs int64, failed bool) {
 	if sampleNs <= 0 {
 		sampleNs = 1
 	}
 	for {
 		old := c.ewmaNs.Load()
+		if failed && sampleNs <= old {
+			return
+		}
 		var next int64
 		if old == 0 {
 			next = sampleNs
@@ -270,7 +281,9 @@ func (c *AdaptiveConcurrencyController) maybeAdjust() {
 	nowNs := time.Now().UnixNano()
 	lastNs := c.lastAdjustNs.Load()
 
-	if done < windowOps && (sat == 0 || nowNs-lastNs < defaultAdaptiveWindowMinAge.Nanoseconds()) {
+	saturated := sat > 0 && sat*adaptiveSaturationDivisor >= done
+	if done < windowOps && (!saturated || done < defaultAdaptiveWindowMinOps ||
+		nowNs-lastNs < defaultAdaptiveWindowMinAge.Nanoseconds()) {
 		return
 	}
 
@@ -282,7 +295,7 @@ func (c *AdaptiveConcurrencyController) maybeAdjust() {
 	ewma := c.ewmaNs.Load()
 	newLim := curLim
 	switch {
-	case sat > 0 || ewma > (c.targetNs*85)/100:
+	case saturated || ewma > (c.targetNs*85)/100:
 		newLim = max(c.minConcurrent, (curLim*3)/4)
 	case ewma > 0 && ewma < (c.targetNs*70)/100 && peak >= (curLim*60)/100:
 		step := max(int64(4), curLim/4)

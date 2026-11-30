@@ -1,3 +1,4 @@
+import { encodeCanonicalJSON } from "./binaryEnvelope";
 import { type JsonRecord } from "./jsonRecord";
 export type TransportKind = "postMessage" | "transferable" | "sab" | "native" | "webtransport" | "ws" | "http" | "wasm";
 export type PayloadEncoding = "json" | "protobuf" | "capnp" | "binary";
@@ -359,14 +360,6 @@ export const canDispatch = (
  */
 export const DEFAULT_DISPATCH_TIMEOUT_MS = 15_000;
 
-/** Same event and payload, in any key order, is the same read. */
-const stableKey = (value: unknown): string =>
-  JSON.stringify(value, (_key, item: unknown) =>
-    item && typeof item === "object" && !Array.isArray(item)
-      ? Object.fromEntries(Object.entries(item as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)))
-      : item
-  );
-
 const dispatchWithTimeout = async <TPayload>(
   strategy: TransportStrategy,
   envelope: RuntimeEnvelope<TPayload>,
@@ -459,7 +452,7 @@ export const createCommandBus = (options: CommandBusOptions) => {
       }
       // Identical reads in flight share one request: several mounted views
       // asking for the same catalogue at once otherwise fan out N copies.
-      const key = `${normalizedEnvelope.eventType}|${stableKey(normalizedEnvelope.payload)}`;
+      const key = `${normalizedEnvelope.eventType}|${encodeCanonicalJSON(normalizedEnvelope.payload)}`;
       const pending = inflightReads.get(key);
       if (pending) {
         return pending;
@@ -498,6 +491,12 @@ export {
 } from "./generated/foundation/v1/realtime";
 export * from "./runtimeMetadata";
 export * from "./websocket";
+export {
+  createWebTransportTransport,
+  type RealtimeTransport,
+  type WebTransportLike,
+  type WebTransportOptions,
+} from "./webtransport";
 
 export * from "./stores/metadataStore";
 export * from "./stores/eventStore";

@@ -166,12 +166,10 @@ func InitDependencies(ctx context.Context, cfg *config.Config) (*Dependencies, f
 	return deps, cleanup, nil
 }
 
-// initWorkerEngine builds the canonical foundation worker engine over the
-// projected store's Postgres pool. With ProjectionFetcher assigned, the hermes
-// record-projection processor registers and this process works the projection
-// queue (river client started; stopped via the returned cleanup). Without it,
-// the engine is insert-only: EnqueueTx works, and a separate worker binary —
-// which bridges the same processors via engine.AddToWorkers — executes jobs.
+// openRiverPool returns the pool that River uses and the function that closes it.
+// In-process workers get their own pool: the domain pool has a statement timeout for
+// requests, and River owns its deadlines. The process then holds DB_MAX_CONNS plus
+// DB_RIVER_MAX_CONNS connections. Insert-only processes share the domain pool.
 func openRiverPool(ctx context.Context, cfg *config.Config, domainPool *pgxpool.Pool, registered bool, log kitlogger.Logger) (*pgxpool.Pool, func(context.Context), error) {
 	dsn := strings.TrimSpace(cfg.RiverDirectURL)
 	directOverride := dsn != "" && dsn != cfg.DatabaseURL
@@ -212,6 +210,12 @@ func openRiverPool(ctx context.Context, cfg *config.Config, domainPool *pgxpool.
 	return riverPool, closeRiver, nil
 }
 
+// initWorkerEngine builds the canonical foundation worker engine over the
+// projected store's Postgres pool. With ProjectionFetcher assigned, the hermes
+// record-projection processor registers and this process works the projection
+// queue (river client started; stopped via the returned cleanup). Without it,
+// the engine is insert-only: EnqueueTx works, and a separate worker binary —
+// which bridges the same processors via engine.AddToWorkers — executes jobs.
 func initWorkerEngine(ctx context.Context, cfg *config.Config, projected *hermes.ProjectedRuntimeStore, log kitlogger.Logger) (*workerkit.Engine, func(context.Context), error) {
 	pg, ok := database.AsPostgresDB(projected.Base())
 	if !ok || pg.Pool() == nil {

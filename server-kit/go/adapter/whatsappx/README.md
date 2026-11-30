@@ -69,6 +69,24 @@ On receipt, `VerifyActionToken` checks scope and expiry. The application must au
 atomically consume the action to prevent replay within the expiry window; a valid token
 alone does not grant permission to dispatch. Use trustworthy expiry clocks.
 
+## Send gateway and authority inbox
+
+`SendGateway` fails closed. A send needs a suppression store, a consent store or lawful basis
+router, and the gate for its type: template approvals, or a conversation window.
+
+- The template check reads the template name in the message. A different declared name is blocked.
+- `DefaultCallingCode` replaces a local trunk `0`. Without it, local numbers are blocked, because
+  the same digits are valid in many countries.
+- A failed audit write before dispatch stops the send. After dispatch it is in `FollowUpErr`,
+  because a retry of the send would duplicate the message.
+
+`AuthorityInbox` marks a record as seen only after it succeeds, so a provider retry cannot lose an
+opt-out. It reads opt-outs from text, template buttons, and signed action tokens, and it applies
+suppression codes from failed status webhooks. It does not consume tokens: other actions belong to
+the application.
+
+WARNING: the duplicate filter of `AuthorityInbox` is process memory. Call it inside a durable inbox.
+
 ## Bounded media and provider outcomes
 
 `MaxMediaBytes` defaults to 8 MiB, with an adapter ceiling of 100 MiB. This ceiling does not

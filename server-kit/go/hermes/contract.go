@@ -176,11 +176,9 @@ func eventFromMutation(envelope events.Envelope, mutation *foundationpb.RecordMu
 func recordFromMutation(mutation *foundationpb.RecordMutation) (database.DomainRecord, error) {
 	fields := mutation.GetFields()
 	data := make(database.RecordData, 0, len(fields))
-	const stackLinearLimit = 12
-	var stackSet scratch.StackStringSet
-	useStackHash := len(fields) > stackLinearLimit && len(fields) <= scratch.StackStringSetMaxInline
+	var index scratch.StackIndex
 	var seen map[string]struct{}
-	if len(fields) > scratch.StackStringSetMaxInline {
+	if len(fields) > scratch.StackIndexMax {
 		seen = make(map[string]struct{}, len(fields))
 	}
 	for _, field := range fields {
@@ -188,21 +186,16 @@ func recordFromMutation(mutation *foundationpb.RecordMutation) (database.DomainR
 		if name == "" {
 			return database.DomainRecord{}, fmt.Errorf("%w: hermes projection field name is required", ErrInvalidEvent)
 		}
+		duplicate := false
 		if seen != nil {
-			if _, exists := seen[name]; exists {
-				return database.DomainRecord{}, fmt.Errorf("%w: duplicate hermes projection field %q", ErrInvalidEvent, name)
-			}
-			seen[name] = struct{}{}
-		} else if useStackHash {
-			if !stackSet.Add(name) {
-				return database.DomainRecord{}, fmt.Errorf("%w: duplicate hermes projection field %q", ErrInvalidEvent, name)
+			if _, duplicate = seen[name]; !duplicate {
+				seen[name] = struct{}{}
 			}
 		} else {
-			for i := range data {
-				if data[i].Name == name {
-					return database.DomainRecord{}, fmt.Errorf("%w: duplicate hermes projection field %q", ErrInvalidEvent, name)
-				}
-			}
+			_, duplicate = index.FindOrInsert(scratch.StackHash(name), func(row int) bool { return data[row].Name == name })
+		}
+		if duplicate {
+			return database.DomainRecord{}, fmt.Errorf("%w: duplicate hermes projection field %q", ErrInvalidEvent, name)
 		}
 		recordValue, err := scalarFromProto(field.GetValue())
 		if err != nil {

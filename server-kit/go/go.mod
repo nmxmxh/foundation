@@ -13,6 +13,8 @@ require (
 	github.com/klauspost/compress v1.20.5
 	github.com/nmxmxh/ovasabi_foundation/config-contracts/go v0.0.0
 	github.com/nmxmxh/ovasabi_foundation/runtime-transport/go v0.0.0
+	github.com/quic-go/quic-go v0.66.0
+	github.com/quic-go/webtransport-go v0.13.0
 	github.com/redis/go-redis/v9 v9.17.2
 	github.com/riverqueue/river v0.44.1
 	github.com/riverqueue/river/riverdriver/riverpgxv5 v0.44.1
@@ -32,8 +34,6 @@ require (
 require (
 	github.com/dunglas/httpsfv v1.1.1 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
-	github.com/quic-go/quic-go v0.66.0 // indirect
-	github.com/quic-go/webtransport-go v0.13.0 // indirect
 	go.opentelemetry.io/otel/log v1.47.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
 )

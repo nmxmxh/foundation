@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"testing"
 	"time"
@@ -85,6 +84,8 @@ func TestWTNetlab(t *testing.T) {
 		Port:       port,
 		TLSEnabled: true,
 		TLSConfig:  tlsCfg,
+
+		EnableWebTransport: true,
 	}, reg)
 	for _, n := range netlabSizes {
 		s.wsUnauthenticatedAllowset[fmt.Sprintf("netlab:rows_%d:v1:requested", n)] = struct{}{}
@@ -96,22 +97,7 @@ func TestWTNetlab(t *testing.T) {
 	go func() { _ = s.Run(ctx) }()
 
 	baseURL := fmt.Sprintf("https://127.0.0.1:%d", port)
-	httpClient := &http.Client{
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
-		Timeout:   2 * time.Second,
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		resp, err := httpClient.Get(baseURL + "/healthz")
-		if err == nil {
-			alt := resp.Header.Get("Alt-Svc")
-			resp.Body.Close()
-			if alt != "" {
-				break
-			}
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
+	waitForWebTransport(s)
 
 	dialer := &webtransport.Transport{
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h3"}},

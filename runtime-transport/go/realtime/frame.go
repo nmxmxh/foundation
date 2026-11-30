@@ -49,10 +49,13 @@ func AppendHeader(dst []byte, tick uint32, records int) []byte {
 }
 
 // AppendRecord appends one record. The payload must be at most MaxPayloadBytes.
+// A longer payload is cut there, so the bytes past the length field are never
+// read as more records.
 func AppendRecord(dst []byte, kind byte, payload []byte) []byte {
+	payload = payload[:min(len(payload), MaxPayloadBytes)]
 	dst = append(dst, kind)
-	// #nosec G115 -- clamped to [0, MaxPayloadBytes] (0xffff).
-	dst = binary.LittleEndian.AppendUint16(dst, uint16(min(len(payload), MaxPayloadBytes)))
+	// #nosec G115 -- cut to MaxPayloadBytes (0xffff) above.
+	dst = binary.LittleEndian.AppendUint16(dst, uint16(len(payload)))
 	return append(dst, payload...)
 }
 

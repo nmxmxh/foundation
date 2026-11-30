@@ -173,14 +173,14 @@ func (p *lifecycleStressProcessor) HandleWithArena(ctx context.Context, arena *s
 
 	// 1. Publish projection mutation to Redis stream
 	mutationEnvelope, err := hermes.NewProjectionEnvelope([]*foundationpb.RecordMutation{{
-		Operation:       foundationpb.ProjectionOperation_PROJECTION_OPERATION_UPSERT,
-		SourceId:        "river:" + job.CorrelationID,
-		Version:         2,
-		Domain:          "stress",
-		Collection:      "records",
-		OrganizationId:  orgID,
-		RecordId:        recordID,
-		CorrelationId:   job.CorrelationID,
+		Operation:      foundationpb.ProjectionOperation_PROJECTION_OPERATION_UPSERT,
+		SourceId:       "river:" + job.CorrelationID,
+		Version:        2,
+		Domain:         "stress",
+		Collection:     "records",
+		OrganizationId: orgID,
+		RecordId:       recordID,
+		CorrelationId:  job.CorrelationID,
 		Fields: []*foundationpb.FieldValue{
 			projectionField("status", "completed"),
 			projectionField("worker_processed", "true"),
@@ -1042,7 +1042,7 @@ func TestServiceBackedLifecycle_PayloadVariance(t *testing.T) {
 
 			start := time.Now()
 			harness.processor.targetCount = 1
-	resp := harness.DispatchRequest(ctx, req)
+			resp := harness.DispatchRequest(ctx, req)
 			if resp.Error != nil || resp.Status != "accepted" {
 				t.Fatalf("dispatch %s failed: %+v", pc.name, resp)
 			}
@@ -1067,7 +1067,7 @@ func TestServiceBackedLifecycle_SecurityAndChaosInjection(t *testing.T) {
 			PayloadKind:    "small",
 		}
 		harness.processor.targetCount = 1
-	resp := harness.DispatchRequest(ctx, req)
+		resp := harness.DispatchRequest(ctx, req)
 		if resp.Error == nil || resp.Status != "rejected:forbidden" {
 			t.Fatalf("expected forbidden cross-tenant rejection, got: %+v", resp)
 		}
@@ -1087,7 +1087,7 @@ func TestServiceBackedLifecycle_SecurityAndChaosInjection(t *testing.T) {
 			PayloadKind:    "small",
 		}
 		harness.processor.targetCount = 1
-	resp := harness.DispatchRequest(ctx, req)
+		resp := harness.DispatchRequest(ctx, req)
 		if resp.Error == nil || resp.Status != "rejected:unauthorized" {
 			t.Fatalf("expected unauthorized token rejection, got: %+v", resp)
 		}
@@ -1108,7 +1108,7 @@ func TestServiceBackedLifecycle_SecurityAndChaosInjection(t *testing.T) {
 		}
 
 		harness.processor.targetCount = 1
-	resp := harness.DispatchRequest(ctx, req)
+		resp := harness.DispatchRequest(ctx, req)
 		if resp.Error != nil || resp.Status != "accepted" {
 			t.Fatalf("dispatch failed under latency chaos: %+v", resp)
 		}
@@ -1132,7 +1132,7 @@ func TestServiceBackedLifecycle_SecurityAndChaosInjection(t *testing.T) {
 		}
 
 		harness.processor.targetCount = 1
-	resp := harness.DispatchRequest(ctx, req)
+		resp := harness.DispatchRequest(ctx, req)
 		if resp.Error != nil || resp.Status != "accepted" {
 			t.Fatalf("ingress failed: %+v", resp)
 		}
@@ -1370,7 +1370,7 @@ func TestServiceBackedLifecycle_HybridGroupCommitParity(t *testing.T) {
 	}
 }
 
-func TestServiceBackedPostgres_AtomicBatchCommitsAndRollsBack(t *testing.T) {
+func TestServiceBackedPostgres_SendBatchCommitsAndRollsBack(t *testing.T) {
 	env := requireServiceEnv(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -1385,8 +1385,8 @@ func TestServiceBackedPostgres_AtomicBatchCommitsAndRollsBack(t *testing.T) {
 	}
 	orgID := uniqueName(env.prefix, "org-atomic-batch")
 
-	// Commit two upserts in a single AtomicBatch network round trip.
-	if err := db.AtomicBatch(ctx, func(b *pgx.Batch) {
+	// Commit two upserts in a single SendBatch network round trip.
+	if err := db.SendBatch(ctx, func(b *pgx.Batch) {
 		for _, recID := range []string{"ab_1", "ab_2"} {
 			b.Queue(`INSERT INTO governance_state_records (domain, collection_name, organization_id, record_id, data)
 				VALUES ('stress', 'atomic_batch', $1, $2, '{"ok":true}'::jsonb)
@@ -1401,11 +1401,11 @@ func TestServiceBackedPostgres_AtomicBatchCommitsAndRollsBack(t *testing.T) {
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("AtomicBatch commit failed: %v", err)
+		t.Fatalf("SendBatch commit failed: %v", err)
 	}
 
 	// Failing second statement must roll back the first statement atomically.
-	err := db.AtomicBatch(ctx, func(b *pgx.Batch) {
+	err := db.SendBatch(ctx, func(b *pgx.Batch) {
 		b.Queue(`INSERT INTO governance_state_records (domain, collection_name, organization_id, record_id, data)
 			VALUES ('stress', 'atomic_batch', $1, 'ab_rollback', '{"ok":true}'::jsonb)`, orgID)
 		b.Queue(`INSERT INTO governance_state_records (domain, collection_name, organization_id, record_id, data)
@@ -1419,7 +1419,7 @@ func TestServiceBackedPostgres_AtomicBatchCommitsAndRollsBack(t *testing.T) {
 		return nil
 	})
 	if err == nil {
-		t.Fatal("expected AtomicBatch check-constraint failure")
+		t.Fatal("expected SendBatch check-constraint failure")
 	}
 
 	var count int

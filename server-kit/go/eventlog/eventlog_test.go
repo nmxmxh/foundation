@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -113,6 +114,13 @@ func TestAppendBatchPersistsAndPreservesOrder(t *testing.T) {
 	}
 	if !strings.Contains(dbMulti.lastQuery, "FROM unnest") {
 		t.Fatalf("multi AppendBatch did not use unnest: %s", dbMulti.lastQuery)
+	}
+
+	if _, err := AppendBatch(context.Background(), db, make([]events.Envelope, MaxAppendBatch+1)); !errors.Is(err, ErrBatchTooLarge) {
+		t.Fatalf("oversized batch error = %v, want ErrBatchTooLarge", err)
+	}
+	if !strings.Contains(dbMulti.lastQuery, "ORDER BY ord\n\t\t\tRETURNING") {
+		t.Fatal("AppendBatch must assign IDs in input order")
 	}
 
 	// Validation failure happens before DB write.
@@ -345,4 +353,41 @@ func (a *recordingBatchAppender) XAddMany(_ context.Context, _ string, entries [
 		errs = append(errs, nil)
 	}
 	return ids[:len(entries)], errs[:len(entries)]
+}
+
+// TestAppendBatchLive proves ID order, one-row parity, and whole-batch rejection on PostgreSQL.
+func TestAppendBatchLive(t *testing.T) {
+	ctx, db := liveMaintenanceDB(t)
+	const n = 500
+	envelopes := make([]events.Envelope, n)
+	for i := range envelopes {
+		envelopes[i] = events.Envelope{
+			ID: fmt.Sprintf("evt_%03d", n-i), EventType: "stress:record:requested", PayloadEncoding: events.PayloadEncodingJSON,
+			Payload:       eventlogObject(map[string]any{"seq": i}),
+			Metadata:      eventlogObject(map[string]any{"organization_id": "org_1"}),
+			CorrelationID: fmt.Sprintf("c%d", i), SchemaVersion: events.EnvelopeSchemaVersion,
+			Timestamp: time.Unix(10, 0).UTC(), SourceNodeID: "node_a",
+		}
+	}
+	entries, err := AppendBatch(ctx, db, envelopes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range entries {
+		if entries[i].EventID != envelopes[i].ID || (i > 0 && entries[i].ID <= entries[i-1].ID) {
+			t.Fatalf("row %d: id %d event %s, want input order", i, entries[i].ID, entries[i].EventID)
+		}
+	}
+	pending, err := FetchPending(ctx, db, n, 5)
+	if err != nil || len(pending) != n || pending[0].CorrelationID != "c0" || pending[n-1].CorrelationID != fmt.Sprintf("c%d", n-1) {
+		t.Fatalf("relay order = %d rows, %v", len(pending), err)
+	}
+	repeated := []events.Envelope{envelopes[0], envelopes[1]}
+	repeated[0].ID, repeated[1].ID = "evt_new", "evt_new"
+	if _, err := AppendBatch(ctx, db, repeated); err == nil {
+		t.Fatal("a repeated event ID must reject the batch")
+	}
+	if pending, err = FetchPending(ctx, db, n+10, 5); err != nil || len(pending) != n {
+		t.Fatalf("after a rejected batch: %d rows, %v", len(pending), err)
+	}
 }

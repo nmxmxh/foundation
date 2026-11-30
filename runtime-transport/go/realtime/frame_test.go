@@ -122,3 +122,20 @@ func TestReaderRejectsTruncatedRecordHeader(t *testing.T) {
 		t.Fatalf("err = %v", reader.Err())
 	}
 }
+
+// TestAppendRecordKeepsFramingPastTheLimit fails if bytes past the length field stay in the frame.
+func TestAppendRecordKeepsFramingPastTheLimit(t *testing.T) {
+	frame := AppendHeader(nil, 1, 2)
+	frame = AppendRecord(frame, 5, make([]byte, MaxPayloadBytes+300))
+	frame = AppendRecord(frame, 6, []byte{9})
+	reader, err := NewReader(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kind, payload, ok := reader.Next(); !ok || kind != 5 || len(payload) != MaxPayloadBytes {
+		t.Fatalf("first record = (%d, %d bytes, %v)", kind, len(payload), ok)
+	}
+	if kind, payload, ok := reader.Next(); !ok || kind != 6 || len(payload) != 1 {
+		t.Fatalf("second record = (%d, %v, %v): framing lost", kind, payload, ok)
+	}
+}

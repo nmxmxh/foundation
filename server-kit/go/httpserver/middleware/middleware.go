@@ -140,8 +140,7 @@ func WithCustomScratchArena(size int) func(http.Handler) http.Handler {
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Persistent WebSocket connections must not hold pooled single-worker arenas.
-			if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			if isPersistentConnection(r) {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -167,8 +166,7 @@ func WithCustomLazyScratchArena(size int) func(http.Handler) http.Handler {
 	provider := scratch.NewArenaProvider(size)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Persistent WebSocket connections must not hold pooled single-worker arenas.
-			if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			if isPersistentConnection(r) {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -178,4 +176,10 @@ func WithCustomLazyScratchArena(size int) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+// isPersistentConnection reports a WebSocket handshake or a WebTransport session.
+// Such connections outlive the handler, so they must not hold a pooled request arena.
+func isPersistentConnection(r *http.Request) bool {
+	return r.Method == http.MethodConnect || strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
 }

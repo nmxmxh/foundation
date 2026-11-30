@@ -22,7 +22,7 @@ func (w *discardResponseWriter) Header() http.Header {
 }
 
 func (w *discardResponseWriter) Write(b []byte) (int, error) { return len(b), nil }
-func (w *discardResponseWriter) WriteHeader(code int)      { w.code = code }
+func (w *discardResponseWriter) WriteHeader(code int)        { w.code = code }
 
 func BenchmarkScratchArenaMiddleware(b *testing.B) {
 	unusedLeaf := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

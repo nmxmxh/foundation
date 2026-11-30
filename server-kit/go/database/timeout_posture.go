@@ -26,7 +26,7 @@ func resolvePostureLogger(log PostureLogger) PostureLogger {
 	}
 	v := reflect.ValueOf(log)
 	switch v.Kind() {
-	case reflect.Ptr, reflect.Interface, reflect.Chan, reflect.Func, reflect.Map, reflect.Slice:
+	case reflect.Pointer, reflect.Interface, reflect.Chan, reflect.Func, reflect.Map, reflect.Slice:
 		if v.IsNil() {
 			return kitlogger.Default()
 		}

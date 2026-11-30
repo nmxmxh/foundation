@@ -129,6 +129,7 @@ type partition struct {
 	watermark  atomic.Uint64
 	registry   atomic.Pointer[partitionRegistry]
 	publishing atomic.Bool
+	horizon    horizonGate
 
 	tombstones map[string]tombstoneEntry
 	tombOrder  []string

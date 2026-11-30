@@ -287,6 +287,9 @@ func (c *Config) validateDatabase() error {
 	if c.DBMaxConns < 0 || c.DBMinConns < 0 || c.DBRiverMaxConns < 0 || c.DBShardCount < 0 {
 		return fmt.Errorf("database pool and shard settings must be zero or greater")
 	}
+	if c.DBRiverMaxConns == 1 {
+		return fmt.Errorf("DB_RIVER_MAX_CONNS must be 0 or at least 2: River holds one connection for LISTEN")
+	}
 	if c.DBMaxConns > 0 && c.DBMinConns > c.DBMaxConns {
 		return fmt.Errorf("DB_MIN_CONNS cannot exceed DB_MAX_CONNS")
 	}

@@ -3574,6 +3574,7 @@ patch_redundant_foundation_test_files() {
 # extends ../foundation/tooling/tsconfig/{dom,base}.json, so language level
 # has one source. A file is replaced only when it is byte-identical to a stock
 # template (sha256 below); a customised file gets a warning, never an overwrite.
+# @since 0.0.1
 patch_frontend_tsconfig_shared_base() {
   local fe="$target/frontend"
   [[ -d "$fe" ]] || return 0
@@ -3614,6 +3615,7 @@ patch_frontend_tsconfig_shared_base() {
   fi
 }
 
+# @since 0.0.1
 patch_config_test_shape() {
   local dir="$target/internal/config"
   local cfg="$dir/config.go"
@@ -3653,6 +3655,7 @@ patch_config_test_shape() {
   fi
 }
 
+# @since 0.0.1
 patch_config_weak_jwt_denylist() {
   local file="$target/internal/config/config.go"
   [[ -f "$file" ]] || return 0

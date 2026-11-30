@@ -142,11 +142,33 @@ Source: `server-kit/go/servicebacked/lifecycle_stress_test.go` (build tag `servi
 
 - `BenchmarkAdaptiveLimiter_AllowRelease-8`: `20.38` to `21.50 ns/op`, `0 B/op`, `0 allocs/op` (3 runs, Apple M1 Pro).
 
+Limits of this evidence (adversarial review, 2026-11-30):
+
+1. **The modes do not have equal connections.** Each `isolated_*` mode opens a second pool. At 16 connections it holds 32, and the baseline holds 16.
+2. **Each cell is one run.** From 250 callers, a cell is 2 operations for each caller. The 22,176 ops/s cell is 2,000 operations, or about 90 ms. Treat a difference below 2x as noise.
+3. **Pool isolation alone does not improve throughput here.** `isolated_direct` is below `baseline_shared` at 250, 500, and 1,000 callers. The template isolates River because the domain pool has a request statement timeout. Speed is not the reason.
+4. **The group commit gain is for the full harness.** The harness also batches `eventlog.AppendBatch` and `EnqueueManyTx`. The template groups only `UpsertRecord`.
+5. **The adaptive rows predate four limiter fixes.** The old limiter lost a slot for each handler panic. It fell to its floor at 0.2% timeouts. It counted the rate limiter wait as latency, and fast errors hid slow calls. Re-run the lane before you use these rows.
+
 Observations:
 
-- Scaling the hybrid threshold by pool size (`min(max(MaxConns/2, 4), 16)`) keeps unbatched calls from saturating small pools.
-- At 400 concurrent callers on 8 connections, adaptive concurrency holds 0.0% rejections under the 125 ms default target while static 64-slot throttling rejects 64.8%.
-- Group commit (`isolated_hybrid_gc`) raises 16-connection throughput from 3,094.4 to 22,176.2 ops/s with 0.0% errors.
+- Scaling the hybrid threshold by pool size (`min(max(MaxConns/2, 1), 16)`) keeps unbatched calls from saturating small pools. The old floor of 4 was equal to or above the size of a pool of 4 or less.
+- At 400 concurrent callers on 8 connections, group commit keeps 0.0% errors where the shared baseline fails 61.6% to 86.5%.
+- The default `AcquireTimeout` stays at 250 ms. The 125 ms value is the adaptive latency target, and no run compared the two timeouts.
+
+### Metadata tag normalization and stack duplicate index: 2026-11-30
+
+Machine: Apple M1 Pro, `darwin/arm64`, Go 1.26.11. Compared with a worktree of commit `577fca4`.
+
+| Benchmark | Before | After |
+| :--- | ---: | ---: |
+| `NormalizeStringSet/Small6` | 2,425 to 2,479 ns, 20 allocs | 493 to 495 ns, 2 allocs |
+| `NormalizeStringSet/Medium24` | 14,602 to 14,678 ns, 145 allocs | 2,472 to 2,482 ns, 1 alloc |
+| `BuildBatchDeleteInput_Medium32` | 2,117 to 2,596 ns | 1,836 to 2,073 ns |
+
+Two regular expressions for each tag were the cost, not the duplicate check. A canonical tag now skips both. `FuzzNormalizeTagPart` compares the fast path with the old pipeline.
+
+`scratch.StackIndex` replaces `scratch.StackStringSet`. It holds 136 bytes instead of 2,200 bytes. At 5 rows it takes 37 ns, and the old set took 81 ns.
 
 ### Full-lifecycle concurrency, parallelism tuning, and chaos ramp to failure: 2026-10-30
 

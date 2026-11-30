@@ -127,7 +127,6 @@ describe("one worker serving several surfaces", () => {
     // Served, but nothing has arrived: a page that renders no surfaces should
     // not have negotiated a GPU device.
     expect(acquire).not.toHaveBeenCalled();
-    expect(worker.acquired).toBe(false);
   });
 
   /**
@@ -203,6 +202,33 @@ describe("one worker serving several surfaces", () => {
     expect(release).toHaveBeenCalledWith({ device: "late" });
   });
 
+  it("keeps a retired acquisition from settling the one after it", async () => {
+    const release = vi.fn();
+    const arrivals: ((value: { device: string }) => void)[] = [];
+    const { scope, send } = makeScope();
+    const worker = createRenderSurfaceWorker({
+      acquire: () => new Promise<{ device: string }>((r) => arrivals.push(r)),
+      release,
+      scope,
+    });
+
+    const stopFirst = worker.serve("a", { build: () => pass() });
+    send(init("a"));
+    await vi.advanceTimersByTimeAsync(0);
+    stopFirst();
+    const stopSecond = worker.serve("b", { build: () => pass() });
+    send(init("b"));
+    await vi.advanceTimersByTimeAsync(0);
+    arrivals[0]!({ device: "first" });
+    await vi.advanceTimersByTimeAsync(0);
+
+    stopSecond();
+    arrivals[1]!({ device: "second" });
+    await vi.advanceTimersByTimeAsync(0);
+    // The old code released the first device twice and lost the second.
+    expect(release.mock.calls).toEqual([[{ device: "first" }], [{ device: "second" }]]);
+  });
+
   /*
    * Found on real hardware (frontend-lab `gpu` lane): `serve` runs at module
    * load and is never disposed, so a release keyed to registrations never ran —
@@ -232,7 +258,6 @@ describe("one worker serving several surfaces", () => {
       expect(release).toHaveBeenCalledTimes(1);
       expect(release).toHaveBeenCalledWith({ device: "shared" });
       expect(worker.size).toBe(2);
-      expect(worker.acquired).toBe(false);
     });
 
     it("keeps the device for a surface that mounts again inside the window", async () => {

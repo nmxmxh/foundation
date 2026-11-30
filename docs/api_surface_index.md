@@ -45,7 +45,7 @@ Consult [Foundation Glossary](foundation_glossary.md) before importing any packa
 - **Projections and event evidence**: `eventlog`, `extension`, `hermes`, `hermessnapshot`
 - **Resilience, scheduling, and delivery**: `adapter`, `bulk`, `cache`, `chain`, `circuitbreaker`, `connector`, `degradation`, `featureflags`, `healthcheck`, `objectstore`, `resilience`, `retry`, `scaling`, `startup`, `transfer`
 - **Observability, testing, and profiling**: `appbench`, `chaos`, `dst`, `intelligence`, `metrics`, `observability`, `profiling`, `slo`, `tracing`
-- **Compute, memory, and placement (Tier 1)**: `placement`, `scratch`, `vectorstr`. Native compute dispatch is `runtime-sdk/go/runtimehost`.
+- **Compute, memory, and placement (Tier 1)**: `placement`, `sampling`, `scratch`, `vectorstr`. Native compute dispatch is `runtime-sdk/go/runtimehost`.
 - **OS-kernel I/O lanes**: `kernellane` (file clone and copy, hole punching, MPTCP, `SO_REUSEPORT`)
 
 ---

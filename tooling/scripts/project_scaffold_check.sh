@@ -772,7 +772,9 @@ if [[ "${WITH_DOCKER:-}" == "true" ]]; then
     check_file_contains "Makefile test Redis port defaults to ephemeral allocation" "$target/Makefile" "TEST_REDIS_PORT ?= 0"
     check_file_contains "Makefile records resolved test Postgres port" "$target/Makefile" "test-postgres 5432"
     check_file_contains "Makefile records resolved test Redis port" "$target/Makefile" "test-redis 6379"
-    check_file_contains "shared Docker Go module cache" "$target/Dockerfile" 'id=${CACHE_NAMESPACE}-gomod'
+    # Modules live in the go-deps layer. A module cache mount would hide that layer.
+    check_file_contains "Docker Go module layer" "$target/Dockerfile" 'RUN go mod download'
+    check_file_not_contains "Docker Go module layer is not hidden by a cache mount" "$target/Dockerfile" 'id=${CACHE_NAMESPACE}-gomod'
     check_file_contains "shared Docker Go build cache" "$target/Dockerfile" 'id=${CACHE_NAMESPACE}-gobuild'
     check_file_contains "Docker dependency stage" "$target/Dockerfile" "AS go-deps"
     check_exists "Postgres config image Dockerfile" "$target/Dockerfile.postgres"

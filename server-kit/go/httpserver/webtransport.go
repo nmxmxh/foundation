@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -19,14 +20,27 @@ import (
 
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/domainerr"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/events"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/metadata"
 )
 
 const (
+	wtPath             = "/wt"
 	wtFrameHeaderBytes = 5
 	wtControlStream    = 5 * time.Second
+	wtRPCReadTimeout   = 30 * time.Second
+	wtRPCWriteTimeout  = 15 * time.Second
 	wtStackFrameBytes  = 256
 	wtMaxPooledFrame   = 64 * 1024
+	// wtMaxIncomingStreams bounds client streams, and so RPC goroutines, for each QUIC connection.
+	wtMaxIncomingStreams    = 64
+	wtMaxIncomingUniStreams = 8
+	wtMaxHeaderBytes        = 64 * 1024
+	// wtEagerPayloadBytes bounds memory that a header alone can claim.
+	// A longer payload grows as its bytes arrive.
+	wtEagerPayloadBytes = 4096
 )
+
+var errWTFrameTooLarge = errors.New("webtransport frame exceeds read limit")
 
 var wtWriteBufPool = sync.Pool{
 	New: func() any {
@@ -35,37 +49,19 @@ var wtWriteBufPool = sync.Pool{
 	},
 }
 
-func (s *Server) startWebTransport(addr string, handler http.Handler, errChan chan<- error) func() {
-	if s.tlsConfig == nil || s.wtDisabled {
+// startWebTransport serves WebTransport sessions on the UDP port that matches addr.
+// The HTTP/3 listener answers only CONNECT on /wt. All other traffic stays on the TCP
+// server, whose timeouts and limits do not apply here.
+func (s *Server) startWebTransport(addr string, handler http.Handler) func() {
+	if s.tlsConfig == nil || !s.wtEnabled || !s.wsEnabled {
 		return nil
 	}
 	udpConn, err := net.ListenPacket("udp", addr)
 	if err != nil {
-		s.log.Warn("webtransport udp bind skipped; websocket fallback active", "addr", addr, "error", err.Error())
+		s.log.Warn("webtransport udp bind skipped; websocket stays active", "addr", addr, "error", err.Error())
 		return nil
 	}
-	udpPort := 0
-	if udpAddr, ok := udpConn.LocalAddr().(*net.UDPAddr); ok {
-		udpPort = udpAddr.Port
-	}
-	h3Server := &http3.Server{
-		Addr:            addr,
-		Port:            udpPort,
-		TLSConfig:       http3.ConfigureTLSConfig(s.tlsConfig.Clone()),
-		Handler:         handler,
-		EnableDatagrams: true,
-		QUICConfig: &quic.Config{
-			EnableDatagrams:                  true,
-			EnableStreamResetPartialDelivery: true,
-			Allow0RTT:                        true,
-			MaxIdleTimeout:                   s.idleTimeout,
-		},
-	}
-	webtransport.ConfigureHTTP3Server(h3Server)
-	wtServer := &webtransport.Server{
-		H3:          h3Server,
-		CheckOrigin: s.checkOrigin,
-	}
+	wtServer := s.newWebTransportServer(addr, handler)
 
 	s.wtMu.Lock()
 	s.wtServer = wtServer
@@ -73,8 +69,10 @@ func (s *Server) startWebTransport(addr string, handler http.Handler, errChan ch
 
 	go func() {
 		s.log.Info("webtransport listening", "addr", udpConn.LocalAddr().String())
-		if serveErr := wtServer.Serve(udpConn); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) && !errors.Is(serveErr, net.ErrClosed) {
-			errChan <- serveErr
+		serveErr := wtServer.Serve(udpConn)
+		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) && !errors.Is(serveErr, net.ErrClosed) {
+			// The TCP server stays up. Clients fall back to WebSocket.
+			s.log.Error("webtransport stopped; websocket stays active", "error", serveErr.Error())
 		}
 	}()
 
@@ -87,18 +85,34 @@ func (s *Server) startWebTransport(addr string, handler http.Handler, errChan ch
 	}
 }
 
-func (s *Server) withAltSvcHeader(next http.Handler) http.Handler {
+func (s *Server) newWebTransportServer(addr string, handler http.Handler) *webtransport.Server {
+	h3Server := &http3.Server{
+		Addr:            addr,
+		TLSConfig:       http3.ConfigureTLSConfig(s.tlsConfig.Clone()),
+		Handler:         webTransportOnly(handler),
+		EnableDatagrams: true,
+		MaxHeaderBytes:  wtMaxHeaderBytes,
+		QUICConfig: &quic.Config{
+			EnableDatagrams:                  true,
+			EnableStreamResetPartialDelivery: true,
+			// WARNING: 0-RTT data can be replayed. Commands mutate state, so keep it off.
+			Allow0RTT:             false,
+			MaxIdleTimeout:        s.idleTimeout,
+			KeepAlivePeriod:       s.wsPingInterval,
+			MaxIncomingStreams:    wtMaxIncomingStreams,
+			MaxIncomingUniStreams: wtMaxIncomingUniStreams,
+		},
+	}
+	webtransport.ConfigureHTTP3Server(h3Server)
+	return &webtransport.Server{H3: h3Server, CheckOrigin: s.checkOrigin}
+}
+
+// webTransportOnly rejects everything except a CONNECT to the WebTransport path.
+func webTransportOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.wtMu.RLock()
-		wt := s.wtServer
-		s.wtMu.RUnlock()
-		if wt != nil && wt.H3 != nil {
-			if err := wt.H3.SetQUICHeaders(w.Header()); err != nil {
-				s.log.Warn("set quic headers failed", "error", err.Error())
-			}
-			if w.Header().Get("Alt-Svc") == "" && wt.H3.Port > 0 {
-				w.Header().Set("Alt-Svc", fmt.Sprintf(`h3=":%d"; ma=86400`, wt.H3.Port))
-			}
+		if r.Method != http.MethodConnect || r.URL.Path != wtPath {
+			http.NotFound(w, r)
+			return
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -108,7 +122,7 @@ func (s *Server) webtransport(w http.ResponseWriter, r *http.Request) {
 	s.wtMu.RLock()
 	wt := s.wtServer
 	s.wtMu.RUnlock()
-	if wt == nil {
+	if wt == nil || r.Method != http.MethodConnect || r.ProtoMajor != 3 {
 		domainerr.WriteHTTP(w, domainerr.NotFound("webtransport_disabled", "webtransport unavailable"), domainerr.ResponseOptions{
 			Status: http.StatusNotFound,
 		})
@@ -124,22 +138,23 @@ func (s *Server) webtransport(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.releaseWSConnectionSlot()
 		s.log.Error("webtransport upgrade failed", "error", err.Error())
+		http.Error(w, "webtransport upgrade failed", http.StatusBadRequest)
 		return
 	}
 
 	rawConn := newWTRawConn(session, s.wsReadLimitBytes)
-	wsConn := s.attachRealtimeConnection(r, ip, rawConn)
+	ctx, wsConn := s.attachRealtimeConnection(r, ip, rawConn)
 	if wsConn == nil {
 		return
 	}
-	go s.runWTDatagramReader(session, wsConn)
-	go s.acceptWTRPCStreams(session, wsConn)
+	go s.runWTDatagramReader(ctx, session, wsConn)
+	go s.acceptWTRPCStreams(ctx, session, wsConn)
 }
 
 // acceptWTRPCStreams handles client-initiated bidirectional streams (one RPC per stream)
 // so concurrent requests never suffer intra-stream head-of-line blocking.
-func (s *Server) acceptWTRPCStreams(session *webtransport.Session, conn *wsConnection) {
-	ctx := session.Context()
+// wtMaxIncomingStreams bounds the goroutines.
+func (s *Server) acceptWTRPCStreams(ctx context.Context, session *webtransport.Session, conn *wsConnection) {
 	for {
 		stream, err := session.AcceptStream(ctx)
 		if err != nil {
@@ -149,69 +164,125 @@ func (s *Server) acceptWTRPCStreams(session *webtransport.Session, conn *wsConne
 	}
 }
 
+// recoverWTPanic keeps a handler panic inside one stream. No net/http recovery
+// covers these goroutines, so an escaped panic would end the process.
+func (s *Server) recoverWTPanic(conn *wsConnection, lane string) {
+	if rec := recover(); rec != nil {
+		s.log.Error("webtransport handler panic", "lane", lane, "connection_id", conn.id, "panic", fmt.Sprint(rec))
+	}
+}
+
 func (s *Server) handleWTRPCStream(ctx context.Context, conn *wsConnection, stream *webtransport.Stream) {
 	defer func() { _ = stream.Close() }()
-	_ = stream.SetReadDeadline(time.Now().Add(30 * time.Second))
+	defer s.recoverWTPanic(conn, "rpc")
+	_ = stream.SetReadDeadline(time.Now().Add(wtRPCReadTimeout))
 
-	var hdr [wtFrameHeaderBytes]byte
-	if _, err := io.ReadFull(stream, hdr[:]); err != nil {
+	msgType, payload, err := readWTFrame(stream, s.wsReadLimitBytes)
+	if err != nil {
+		stream.CancelRead(0)
 		return
 	}
-	msgType := int(hdr[0])
-	length := int64(binary.BigEndian.Uint32(hdr[1:]))
-	maxBytes := s.wsReadLimitBytes
-	if maxBytes <= 0 {
-		maxBytes = 1 << 20
-	}
-	if length < 0 || length > maxBytes {
+	env, admitted := s.admitWTEnvelope(conn, msgType, payload)
+	respEnv, ok := s.answerWTRPC(ctx, conn, env, admitted)
+	if !ok {
 		return
 	}
-	payload := make([]byte, length)
-	if _, err := io.ReadFull(stream, payload); err != nil {
-		return
+	s.writeWTRPCResponse(conn, stream, msgType, respEnv)
+}
+
+// admitWTEnvelope decodes one inbound frame and applies the same guest gate as the
+// WebSocket reader. A nil error means that the envelope can dispatch.
+func (s *Server) admitWTEnvelope(conn *wsConnection, msgType int, payload []byte) (events.Envelope, error) {
+	if s.ws != nil && s.ws.metrics != nil {
+		s.ws.metrics.RecordMessageReceived(int64(len(payload)))
 	}
 	env, binaryFormat, err := s.decodeWSEnvelope(msgType, payload)
 	if err != nil {
-		return
+		return events.Envelope{}, domainerr.Validation("invalid_envelope", "invalid envelope")
 	}
 	if binaryFormat {
 		conn.setBinaryFormat(true)
 	}
 	env.Normalize()
 	if err := env.MaterializePayload(); err != nil {
-		return
+		return env, domainerr.Validation("invalid_envelope", "invalid envelope")
 	}
 	if !conn.isAuthenticated() && !s.isWSGuestAllowedEvent(env.EventType) {
-		return
+		if s.wsAuthRequired {
+			return env, domainerr.Unauthorized("auth_required", "authentication required")
+		}
+		return env, domainerr.Forbidden("guest_event_not_allowed", "event not allowed for guest connection")
 	}
-	respEnv, err := s.dispatchWTRPCEnvelope(ctx, conn, env)
+	return env, nil
+}
+
+// answerWTRPC returns the one response that an RPC stream carries. A rejected request
+// gets a failure envelope, because a closed stream tells the client nothing.
+func (s *Server) answerWTRPC(ctx context.Context, conn *wsConnection, env events.Envelope, admitErr error) (events.Envelope, bool) {
+	if admitErr != nil {
+		resp, err := buildWSDispatchErrorEnvelope(env, metadata.FromObject(env.Metadata), admitErr)
+		return resp, err == nil
+	}
+	start := time.Now()
+	resp, err := s.dispatchWTRPCEnvelope(ctx, conn, env)
+	if s.ws != nil && s.ws.metrics != nil {
+		s.ws.metrics.RecordLatency(time.Since(start))
+	}
 	if err != nil {
-		return
+		s.log.Warn("webtransport dispatch failed", "event_type", env.EventType, "error", err.Error())
+		return events.Envelope{}, false
 	}
+	return resp, true
+}
+
+func (s *Server) writeWTRPCResponse(conn *wsConnection, stream *webtransport.Stream, msgType int, respEnv events.Envelope) {
 	var respBytes []byte
-	respType := websocket.BinaryMessage
-	if binaryFormat || msgType == websocket.BinaryMessage {
-		respBytes, err = respEnv.ToBinary()
-		if err != nil {
-			return
+	var err error
+	respType := websocket.TextMessage
+	if msgType == websocket.BinaryMessage {
+		respType = websocket.BinaryMessage
+		if respBytes, err = respEnv.ToBinary(); err == nil {
+			respBytes = conn.frameOutbound(respBytes)
 		}
-		respBytes = conn.frameOutbound(respBytes)
 	} else {
-		respType = websocket.TextMessage
 		respBytes, err = respEnv.ToJSON()
-		if err != nil {
-			return
-		}
 	}
-	_ = stream.SetWriteDeadline(time.Now().Add(15 * time.Second))
-	outHdr, err := encodeWTFrameHeader(respType, len(respBytes))
 	if err != nil {
 		return
 	}
+	hdr, err := encodeWTFrameHeader(respType, len(respBytes))
+	if err != nil {
+		return
+	}
+	_ = stream.SetWriteDeadline(time.Now().Add(wtRPCWriteTimeout))
 	out := make([]byte, wtFrameHeaderBytes+len(respBytes))
-	copy(out[:wtFrameHeaderBytes], outHdr[:])
+	copy(out, hdr[:])
 	copy(out[wtFrameHeaderBytes:], respBytes)
-	_, _ = stream.Write(out)
+	if _, err = stream.Write(out); err == nil && s.ws != nil && s.ws.metrics != nil {
+		s.ws.metrics.RecordMessageSent(int64(len(out)))
+	}
+}
+
+// readWTFrame reads one length-prefixed frame. It allocates at most wtEagerPayloadBytes
+// on the sender's word and then grows with the bytes that arrive.
+func readWTFrame(r io.Reader, maxBytes int64) (int, []byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = 1 << 20
+	}
+	var hdr [wtFrameHeaderBytes]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return 0, nil, err
+	}
+	length := int64(binary.BigEndian.Uint32(hdr[1:]))
+	if length > maxBytes {
+		return 0, nil, errWTFrameTooLarge
+	}
+	var buf bytes.Buffer
+	buf.Grow(int(min(length, wtEagerPayloadBytes)))
+	if _, err := io.CopyN(&buf, r, length); err != nil {
+		return 0, nil, err
+	}
+	return int(hdr[0]), buf.Bytes(), nil
 }
 
 func encodeWTFrameHeader(messageType, length int) ([wtFrameHeaderBytes]byte, error) {
@@ -245,28 +316,25 @@ func (s *Server) dispatchWTRPCEnvelope(ctx context.Context, conn *wsConnection, 
 	return resp, nil
 }
 
-func (s *Server) runWTDatagramReader(session *webtransport.Session, conn *wsConnection) {
-	ctx := session.Context()
+func (s *Server) runWTDatagramReader(ctx context.Context, session *webtransport.Session, conn *wsConnection) {
 	for {
 		payload, err := session.ReceiveDatagram(ctx)
 		if err != nil {
 			return
 		}
-		env, binaryFormat, err := s.decodeWSEnvelope(websocket.BinaryMessage, payload)
-		if err != nil {
-			continue
-		}
-		if binaryFormat {
-			conn.setBinaryFormat(true)
-		}
-		env.Normalize()
-		if err := env.MaterializePayload(); err != nil {
-			continue
-		}
-		if !conn.isAuthenticated() && !s.isWSGuestAllowedEvent(env.EventType) {
-			continue
-		}
-		_ = s.dispatchWSRequest(ctx, conn, env)
+		s.handleWTDatagram(ctx, conn, payload)
+	}
+}
+
+// handleWTDatagram drops a bad or refused datagram. The lane is unreliable by contract.
+func (s *Server) handleWTDatagram(ctx context.Context, conn *wsConnection, payload []byte) {
+	defer s.recoverWTPanic(conn, "datagram")
+	env, err := s.admitWTEnvelope(conn, websocket.BinaryMessage, payload)
+	if err != nil {
+		return
+	}
+	if err := s.dispatchWSRequest(ctx, conn, env); err != nil {
+		s.log.Warn("webtransport datagram dispatch failed", "event_type", env.EventType, "error", err.Error())
 	}
 }
 
@@ -275,11 +343,13 @@ type wtRawConn struct {
 	session  *webtransport.Session
 	maxBytes int64
 
-	streamMu sync.Mutex
-	stream   *webtransport.Stream
-	writeMu  sync.Mutex
-	readMu   sync.Mutex
-	closeOnce sync.Once
+	streamMu      sync.Mutex
+	stream        *webtransport.Stream
+	writeDeadline time.Time // Applied when the stream opens.
+	readDeadline  time.Time
+	writeMu       sync.Mutex
+	readMu        sync.Mutex
+	closeOnce     sync.Once
 }
 
 func newWTRawConn(session *webtransport.Session, maxBytes int64) *wtRawConn {
@@ -303,6 +373,12 @@ func (c *wtRawConn) ensureStream(ctx context.Context) (*webtransport.Stream, err
 	stream, err := c.session.OpenStreamSync(streamCtx)
 	if err != nil {
 		return nil, err
+	}
+	if !c.writeDeadline.IsZero() {
+		_ = stream.SetWriteDeadline(c.writeDeadline)
+	}
+	if !c.readDeadline.IsZero() {
+		_ = stream.SetReadDeadline(c.readDeadline)
 	}
 	c.stream = stream
 	return stream, nil
@@ -357,24 +433,12 @@ func (c *wtRawConn) ReadMessage() (int, []byte, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
 
-	var header [wtFrameHeaderBytes]byte
-	if _, err := io.ReadFull(stream, header[:]); err != nil {
-		return 0, nil, err
-	}
-	msgType := int(header[0])
-	length := int64(binary.BigEndian.Uint32(header[1:]))
-	if length < 0 || length > c.maxBytes {
-		return 0, nil, errors.New("webtransport frame exceeds read limit")
-	}
-	payload := make([]byte, length)
-	if _, err := io.ReadFull(stream, payload); err != nil {
-		return 0, nil, err
-	}
-	return msgType, payload, nil
+	return readWTFrame(stream, c.maxBytes)
 }
 
 func (c *wtRawConn) SetWriteDeadline(t time.Time) error {
 	c.streamMu.Lock()
+	c.writeDeadline = t
 	stream := c.stream
 	c.streamMu.Unlock()
 	if stream == nil {
@@ -385,6 +449,7 @@ func (c *wtRawConn) SetWriteDeadline(t time.Time) error {
 
 func (c *wtRawConn) SetReadDeadline(t time.Time) error {
 	c.streamMu.Lock()
+	c.readDeadline = t
 	stream := c.stream
 	c.streamMu.Unlock()
 	if stream == nil {
@@ -406,20 +471,4 @@ func (c *wtRawConn) Close() error {
 		err = c.session.CloseWithError(0, "closed")
 	})
 	return err
-}
-
-// sendWTDatagram sends an unreliable datagram when the underlying conn is a WebTransport session.
-func sendWTDatagram(conn *wsConnection, env events.Envelope) bool {
-	if conn == nil {
-		return false
-	}
-	wtConn, ok := conn.conn.(*wtRawConn)
-	if !ok {
-		return false
-	}
-	raw, err := env.ToBinary()
-	if err != nil {
-		return false
-	}
-	return wtConn.session.SendDatagram(raw) == nil
 }

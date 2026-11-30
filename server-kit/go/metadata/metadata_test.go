@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -535,6 +536,26 @@ func TestFromTransportProtoExtras(t *testing.T) {
 	if _, err := FromTransportProto(&foundationpb.Metadata{ExtrasJson: []byte(`{"a":"\x41"}`)}); err == nil {
 		t.Fatal("want error for Go-only escape in extras")
 	}
+}
+
+// FuzzNormalizeTagPart compares the fast path with the original regexp pipeline.
+func FuzzNormalizeTagPart(f *testing.F) {
+	pattern := regexp.MustCompile(`^[a-z0-9._:-]+$`)
+	space := regexp.MustCompile(`\s+`)
+	for _, seed := range []string{"", "ops", " Ops Team ", "a\u00a0b", "\u212Aelvin", "..x--", "a\vb", "tab\tend", "x\n", "\xff"} {
+		f.Add(seed, 8)
+	}
+	f.Fuzz(func(t *testing.T, value string, limit int) {
+		limit = 1 + (limit&0x7fffffff)%128
+		want := strings.Trim(space.ReplaceAllString(strings.ToLower(strings.TrimSpace(value)), "_"), "._:-")
+		if len(want) > limit {
+			want = strings.Trim(want[:limit], "._:-")
+		}
+		got := normalizeTagPart(value, limit)
+		if got != want || isTagToken(got) != pattern.MatchString(want) {
+			t.Fatalf("normalizeTagPart(%q, %d) = %q, want %q", value, limit, got, want)
+		}
+	})
 }
 
 func BenchmarkNormalizeStringSet(b *testing.B) {

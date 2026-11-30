@@ -803,3 +803,26 @@ func BenchmarkAllowedRequestHeaders(b *testing.B) {
 		}
 	}
 }
+
+func TestRequestTokenQueryOnlyOnRealtimeUpgrades(t *testing.T) {
+	cases := []struct {
+		name, method, upgrade string
+		major                 int
+		want                  string
+	}{
+		{"websocket", http.MethodGet, "websocket", 1, "tok"},
+		{"webtransport", http.MethodConnect, "", 3, "tok"},
+		{"http1 connect", http.MethodConnect, "", 1, ""},
+		{"plain get", http.MethodGet, "", 3, ""},
+	}
+	for _, tc := range cases {
+		r := httptest.NewRequest(http.MethodGet, "/wt?access_token=tok", nil)
+		r.Method, r.ProtoMajor = tc.method, tc.major
+		if tc.upgrade != "" {
+			r.Header.Set("Upgrade", tc.upgrade)
+		}
+		if got := requestToken(r); got != tc.want {
+			t.Errorf("%s: token = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

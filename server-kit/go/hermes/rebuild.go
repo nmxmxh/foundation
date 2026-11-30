@@ -126,5 +126,6 @@ func (p *partition) bulkLoadFrom(ctx context.Context, load func(database.RecordV
 	p.rejectedApplies.Store(next.rejectedApplies.Load())
 	p.indexCompactions.Store(next.indexCompactions.Load())
 	result.Epoch = p.epoch.Add(1)
+	p.horizon.published()
 	return result, nil
 }

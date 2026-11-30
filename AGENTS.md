@@ -216,6 +216,7 @@ A row with 0 apps is a candidate for an experimental area. Check it before you b
 | `slo` | 4 | SLO thresholds and breach evaluation, used by `connector`. |
 | `wsrouting` | 12 | Redis-backed WebSocket routing across server instances. Opt-in: active only after `httpserver` `WithRouter`. |
 | `adapter` | 2 | Outbound external service adapters (push, OAuth, messaging, email, SMS). |
+| `sampling` | 0 | Mergeable randomized quasi-Monte Carlo estimates with a measured standard error. |
 | `scratch` | 12 | Zero-allocation linear bump arena for frame-scoped hot paths. |
 
 NOTE: Native compute dispatch (Rust units over FFI, process pools, and the shared-memory epoch transport) is

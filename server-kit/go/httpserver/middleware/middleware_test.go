@@ -174,4 +174,15 @@ func TestWithLazyScratchArenaMiddleware(t *testing.T) {
 	if rrWS.Code != http.StatusOK {
 		t.Fatalf("ws handler code = %d, want 200", rrWS.Code)
 	}
+
+	// A WebTransport session outlives its handler, so both arena lanes must skip it.
+	connect := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/wt", nil)
+	connect.Method = http.MethodConnect
+	for _, wrap := range []func(http.Handler) http.Handler{WithLazyScratchArena, WithScratchArena} {
+		wrap(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			if scratch.FromContext(r.Context()) != nil {
+				t.Fatal("expected nil arena on a WebTransport session")
+			}
+		})).ServeHTTP(httptest.NewRecorder(), connect)
+	}
 }

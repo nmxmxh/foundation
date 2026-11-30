@@ -171,35 +171,17 @@ func (c *HandlerExecutionController) Wrap(handler HandlerFunc) HandlerFunc {
 		return NewHandlerExecutionController(defaultConcurrencyOptions()).Wrap(handler)
 	}
 
-	return func(ctx context.Context, payload extension.Object) (any, error) {
-		if c.adaptive != nil {
-			if err := c.adaptive.Acquire(ctx); err != nil {
-				return nil, err
-			}
-			start := time.Now()
-			if c.limiter != nil {
-				if err := c.limiter.Wait(ctx); err != nil {
-					c.adaptive.Release(time.Since(start), err)
-					return nil, err
-				}
-			}
-			res, err := handler(ctx, payload)
-			c.adaptive.Release(time.Since(start), err)
-			return res, err
-		}
-
-		if err := acquireSlot(ctx, c.workerSem, c.acquireTimeout); err != nil {
+	return func(ctx context.Context, payload extension.Object) (res any, err error) {
+		slot, err := c.enter(ctx)
+		if err != nil {
 			return nil, err
 		}
-		defer releaseSlot(c.workerSem)
-
-		if c.limiter != nil {
-			if err := c.limiter.Wait(ctx); err != nil {
-				return nil, err
-			}
-		}
-
-		return handler(ctx, payload)
+		completed := false
+		// A deferred release returns the slot when the handler panics.
+		defer func() { slot.leave(err, completed) }()
+		res, err = handler(ctx, payload)
+		completed = true
+		return res, err
 	}
 }
 
@@ -209,35 +191,58 @@ func (c *HandlerExecutionController) WrapTyped(handler TypedHandlerFunc) TypedHa
 		return NewHandlerExecutionController(defaultConcurrencyOptions()).WrapTyped(handler)
 	}
 
-	return func(ctx context.Context, payload proto.Message) (proto.Message, error) {
-		if c.adaptive != nil {
-			if err := c.adaptive.Acquire(ctx); err != nil {
-				return nil, err
-			}
-			start := time.Now()
-			if c.limiter != nil {
-				if err := c.limiter.Wait(ctx); err != nil {
-					c.adaptive.Release(time.Since(start), err)
-					return nil, err
-				}
-			}
-			res, err := handler(ctx, payload)
-			c.adaptive.Release(time.Since(start), err)
-			return res, err
-		}
-
-		if err := acquireSlot(ctx, c.workerSem, c.acquireTimeout); err != nil {
+	return func(ctx context.Context, payload proto.Message) (res proto.Message, err error) {
+		slot, err := c.enter(ctx)
+		if err != nil {
 			return nil, err
 		}
-		defer releaseSlot(c.workerSem)
+		completed := false
+		// A deferred release returns the slot when the handler panics.
+		defer func() { slot.leave(err, completed) }()
+		res, err = handler(ctx, payload)
+		completed = true
+		return res, err
+	}
+}
 
-		if c.limiter != nil {
-			if err := c.limiter.Wait(ctx); err != nil {
-				return nil, err
-			}
+// executionSlot is one admitted handler call. It is a value so a call allocates nothing.
+type executionSlot struct {
+	controller *HandlerExecutionController
+	start      time.Time
+}
+
+// enter admits one call. The service clock starts after the rate limiter, because
+// time spent waiting for a token says nothing about downstream load.
+func (c *HandlerExecutionController) enter(ctx context.Context) (executionSlot, error) {
+	if c.adaptive != nil {
+		if err := c.adaptive.Acquire(ctx); err != nil {
+			return executionSlot{}, err
 		}
+	} else if err := acquireSlot(ctx, c.workerSem, c.acquireTimeout); err != nil {
+		return executionSlot{}, err
+	}
+	if c.limiter != nil {
+		if err := c.limiter.Wait(ctx); err != nil {
+			executionSlot{controller: c}.leave(nil, false)
+			return executionSlot{}, err
+		}
+	}
+	slot := executionSlot{controller: c}
+	if c.adaptive != nil {
+		slot.start = time.Now()
+	}
+	return slot, nil
+}
 
-		return handler(ctx, payload)
+// leave returns the slot. A call that did not complete gives no latency sample.
+func (s executionSlot) leave(err error, completed bool) {
+	switch {
+	case s.controller.adaptive == nil:
+		releaseSlot(s.controller.workerSem)
+	case completed:
+		s.controller.adaptive.Release(time.Since(s.start), err)
+	default:
+		s.controller.adaptive.Discard()
 	}
 }
 
@@ -246,7 +251,7 @@ func defaultConcurrencyOptions() ConcurrencyOptions {
 		MaxConcurrent:  64,
 		RequestsPerSec: 0,
 		TargetLatency:  defaultAdaptiveTargetLatency,
-		AcquireTimeout: 125 * time.Millisecond,
+		AcquireTimeout: 250 * time.Millisecond,
 	}
 }
 

@@ -60,6 +60,7 @@ github.com/nmxmxh/ovasabi_foundation/server-kit/go/redis|47.0|service
 github.com/nmxmxh/ovasabi_foundation/server-kit/go/registry|86.5|95.0
 github.com/nmxmxh/ovasabi_foundation/server-kit/go/resilience|87.3|95.0
 github.com/nmxmxh/ovasabi_foundation/server-kit/go/retry|93.6|95.0
+github.com/nmxmxh/ovasabi_foundation/server-kit/go/sampling|100.0|95.0
 github.com/nmxmxh/ovasabi_foundation/server-kit/go/scaling|100.0|95.0
 github.com/nmxmxh/ovasabi_foundation/server-kit/go/scratch|100.0|95.0
 github.com/nmxmxh/ovasabi_foundation/server-kit/go/security|91.2|95.0

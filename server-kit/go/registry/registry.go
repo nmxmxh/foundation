@@ -129,7 +129,7 @@ func (r *ServiceRegistry) Register(eventType string, handler bootstrap.HandlerFu
 	return r.RegisterWithOptions(eventType, handler, ConcurrencyOptions{
 		MaxConcurrent:  64,
 		RequestsPerSec: 0,
-		AcquireTimeout: 125 * time.Millisecond,
+		AcquireTimeout: 250 * time.Millisecond,
 	})
 }
 

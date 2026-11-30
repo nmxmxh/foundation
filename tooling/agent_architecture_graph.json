@@ -425,6 +425,65 @@
       ]
     },
     {
+      "capability": "sampling_estimates",
+      "owner": "server-kit/sampling",
+      "risk": "tier2",
+      "paths": [
+        "server-kit/go/sampling/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/sampling"
+      ],
+      "entrypoints": [
+        "sampling.Plan",
+        "sampling.Estimate"
+      ],
+      "invariants": [
+        "BoundedMemory",
+        "DeterministicReplay"
+      ],
+      "consumers": [],
+      "ownerDocs": [
+        "docs/quantum_mimetic_state_research.md"
+      ],
+      "fastChecks": [
+        "check-coding-practices"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "coverage"
+      ]
+    },
+    {
+      "capability": "deterministic_simulation",
+      "owner": "server-kit/dst",
+      "risk": "tier2",
+      "paths": [
+        "server-kit/go/dst/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/dst"
+      ],
+      "entrypoints": [
+        "dst.Sim",
+        "dst.Explore"
+      ],
+      "invariants": [
+        "DeterministicReplay"
+      ],
+      "consumers": [],
+      "ownerDocs": [
+        "docs/testing_practices.md"
+      ],
+      "fastChecks": [
+        "check-coding-practices"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "coverage"
+      ]
+    },
+    {
       "capability": "vector_and_string_kernels",
       "owner": "server-kit/vectorstr",
       "risk": "tier1",

@@ -91,7 +91,7 @@ func hrEnvInts(t *testing.T, name string, def []int) []int {
 		return def
 	}
 	var out []int
-	for _, part := range strings.Split(raw, ",") {
+	for part := range strings.SplitSeq(raw, ",") {
 		n, err := strconv.Atoi(strings.TrimSpace(part))
 		if err != nil || n <= 0 || n > 100000 {
 			t.Fatalf("bad %s value %q", name, part)

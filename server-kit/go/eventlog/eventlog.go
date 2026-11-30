@@ -33,6 +33,7 @@ var (
 	ErrStreamRequired   = errors.New("eventlog stream is required")
 	ErrAppenderRequired = errors.New("eventlog stream appender is required")
 	ErrPublishClaimLost = errors.New("eventlog publish claim was lost")
+	ErrBatchTooLarge    = errors.New("eventlog batch is too large")
 )
 
 type StreamAppender interface {
@@ -173,13 +174,18 @@ func buildAppendBatchArrays(envelopes []events.Envelope) (appendBatchArrays, err
 		out.payloads[i] = entry.Envelope
 		out.metadatas[i] = metadataJSON
 		out.occurredAts[i] = entry.OccurredAt
-		out.sourceNodes[i] = strings.TrimSpace(envelope.SourceNodeID)
+		out.sourceNodes[i] = envelope.SourceNodeID
 	}
 	return out, nil
 }
 
+// MaxAppendBatch bounds the rows of one AppendBatch statement.
+const MaxAppendBatch = 4096
+
 // AppendBatch persists many typed event envelopes in one unnest statement.
 // Callers retain exact input order and receive populated ID and CreatedAt fields.
+// IDs increase in input order, because the relay publishes in ID order.
+// One bad row, for example a repeated event ID, rejects the whole batch.
 func AppendBatch(ctx context.Context, db database.DBTX, envelopes []events.Envelope) ([]Entry, error) {
 	if db == nil {
 		return nil, ErrStoreRequired
@@ -190,6 +196,9 @@ func AppendBatch(ctx context.Context, db database.DBTX, envelopes []events.Envel
 	}
 	if len(envelopes) == 0 {
 		return nil, nil
+	}
+	if len(envelopes) > MaxAppendBatch {
+		return nil, fmt.Errorf("%w: %d rows, limit %d", ErrBatchTooLarge, len(envelopes), MaxAppendBatch)
 	}
 	if len(envelopes) == 1 {
 		entry, err := Append(ctx, db, envelopes[0])
@@ -230,6 +239,7 @@ func AppendBatch(ctx context.Context, db database.DBTX, envelopes []events.Envel
 				schema_version, payload_encoding, envelope, metadata,
 				occurred_at, source_node_id
 			FROM input
+			ORDER BY ord
 			RETURNING id, event_id, created_at
 		)
 		SELECT ins.id, ins.event_id, ins.created_at
