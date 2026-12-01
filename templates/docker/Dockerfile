@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.10
+# syntax=docker/dockerfile:1.10-labs
 
 # =============================================================================
 # Multi-stage Dockerfile for Ovasabi Foundation Go Projects

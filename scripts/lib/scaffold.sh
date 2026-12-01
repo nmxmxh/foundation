@@ -530,6 +530,14 @@ scaffold_sync_foundation_modules() {
             mkdir -p "$PROJECT_PATH/foundation"
             scaffold_copy_tree "$FOUNDATION_DIR/runtime-sdk" "$PROJECT_PATH/foundation"
         fi
+    elif [[ "$PROFILE" == "full" || "$PROFILE" == "backend" || -f "$PROJECT_PATH/backend/go.mod" ]]; then
+        # The generated go.mod and Dockerfile reference runtime-sdk/go in every Go
+        # profile. Without WASM, vendor the Go module only: no Rust, TS, or protocols.
+        if [[ "${DRY_RUN:-false}" == "true" ]]; then
+            foundation_log_info "[DRY RUN] Would refresh foundation/runtime-sdk/go"
+        else
+            scaffold_copy_tree "$FOUNDATION_DIR/runtime-sdk/go" "$PROJECT_PATH/foundation/runtime-sdk"
+        fi
     fi
 
     if [[ "${WITH_NATIVE:-false}" == "true" ]]; then

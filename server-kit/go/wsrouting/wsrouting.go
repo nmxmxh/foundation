@@ -51,11 +51,11 @@ type Router struct {
 	registerSF        singleflight.Group
 
 	// Local connection tracking for this server instance
-	mu          sync.RWMutex
-	connections map[string]*ConnectionInfo
-	order       []string
-	orderIndex  map[string]int
-	byDevice     map[string]string
+	mu           sync.RWMutex
+	connections  map[string]*ConnectionInfo
+	order        []string
+	orderIndex   map[string]int
+	byDevice     map[string]deviceRoute
 	byUser       map[string]map[string]struct{}
 	secureRoutes *SecureRouteMaplet
 }
@@ -153,7 +153,7 @@ func NewRouter(client redis.Client, serverID string, opts ...RouterOption) *Rout
 		connections:       make(map[string]*ConnectionInfo),
 		order:             make([]string, 0),
 		orderIndex:        make(map[string]int),
-		byDevice:          make(map[string]string),
+		byDevice:          make(map[string]deviceRoute),
 		byUser:            make(map[string]map[string]struct{}),
 	}
 
@@ -293,7 +293,9 @@ func clampRegistrationBatchSize(size int) int {
 }
 
 func (r *Router) registerRoute(ctx context.Context, info ConnectionInfo) error {
-	_, err, _ := r.registerSF.Do(info.DeviceID, func() (any, error) {
+	// The key holds the user. If it did not, a guest that uses the same device ID at the same
+	// time could suppress the user route of a signed-in connection.
+	_, err, _ := r.registerSF.Do(info.DeviceID+"\x00"+info.UserID, func() (any, error) {
 		regCtx := ctx
 		if ctx != nil && ctx.Done() != nil {
 			regCtx = context.WithoutCancel(ctx)
@@ -349,9 +351,11 @@ func (r *Router) Unregister(ctx context.Context, connectionID string) error {
 		r.removeConnectionOrderLocked(connectionID)
 	}
 	delete(r.connections, connectionID)
+	deviceStillConnected := exists && r.byDevice[info.DeviceID].current != ""
 	r.mu.Unlock()
 
-	if !exists || r.client == nil {
+	// The route is for the device on this server, so it ends with the last connection.
+	if !exists || deviceStillConnected || r.client == nil {
 		return nil
 	}
 
@@ -430,10 +434,11 @@ func (r *Router) GetLocalConnection(connectionID string) (*ConnectionInfo, bool)
 }
 
 // GetLocalConnectionByDevice returns connection info by device ID.
+// When a device has more than one connection, it returns the one that deviceRoute selects.
 func (r *Router) GetLocalConnectionByDevice(deviceID string) (*ConnectionInfo, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	connectionID := r.byDevice[deviceID]
+	connectionID := r.byDevice[deviceID].current
 	info := r.connections[connectionID]
 	if info != nil {
 		copy := *info
@@ -520,7 +525,7 @@ func (r *Router) ResolveDeviceConnection(ctx context.Context, deviceID string) (
 		return "", false, err
 	}
 	r.mu.RLock()
-	connectionID := r.byDevice[deviceID]
+	connectionID := r.byDevice[deviceID].current
 	found := r.connections[connectionID] != nil
 	r.mu.RUnlock()
 	if !found {
@@ -556,10 +561,10 @@ func (r *Router) ResolveTargetsInto(ctx context.Context, target TargetedDelivery
 
 	case "device":
 		r.mu.RLock()
-		connectionID := r.byDevice[target.TargetID]
-		if r.connections[connectionID] != nil {
+		r.forEachDeviceTargetLocked(target.TargetID, func(connectionID string) bool {
 			connectionIDs = append(connectionIDs, connectionID)
-		}
+			return true
+		})
 		r.mu.RUnlock()
 
 	case "user":
@@ -621,9 +626,7 @@ func (r *Router) ForEachTarget(ctx context.Context, target TargetedDelivery, fn 
 			visitIndexed(target.TargetID)
 		}
 	case "device":
-		if connectionID := r.byDevice[target.TargetID]; connectionID != "" {
-			visitIndexed(connectionID)
-		}
+		r.forEachDeviceTargetLocked(target.TargetID, visitIndexed)
 	case "user":
 		for connectionID := range r.byUser[target.TargetID] {
 			if !visitIndexed(connectionID) {
@@ -679,9 +682,19 @@ func (r *Router) ForEachTargetBatch(ctx context.Context, target TargetedDelivery
 			emit(one[:])
 		}
 	case "device":
-		if connectionID := r.byDevice[target.TargetID]; connectionID != "" {
-			one := [1]string{connectionID}
-			emit(one[:])
+		var stack [DefaultTargetBatchSize]string
+		chunk := stack[:0]
+		stopped := false
+		r.forEachDeviceTargetLocked(target.TargetID, func(connectionID string) bool {
+			chunk = append(chunk, connectionID)
+			if len(chunk) == batchSize {
+				stopped = !emit(chunk)
+				chunk = chunk[:0]
+			}
+			return !stopped
+		})
+		if !stopped {
+			emit(chunk)
 		}
 	case "user":
 		var stack [DefaultTargetBatchSize]string
@@ -722,10 +735,11 @@ func (r *Router) estimateTargetCountLocked(target TargetedDelivery) int {
 		}
 		return 1
 	case "device":
-		if connectionID := r.byDevice[target.TargetID]; connectionID != "" && r.connections[connectionID] != nil {
-			return 1
+		route := r.byDevice[target.TargetID]
+		if route.current == "" {
+			return 0
 		}
-		return 0
+		return 1 + len(route.others)
 	case "user":
 		return len(r.byUser[target.TargetID])
 	case "broadcast":
@@ -800,7 +814,7 @@ func (r *Router) addIndexesLocked(info *ConnectionInfo) {
 		return
 	}
 	if info.DeviceID != "" {
-		r.byDevice[info.DeviceID] = info.ConnectionID
+		r.addDeviceRouteLocked(info)
 	}
 	if info.UserID != "" {
 		if r.byUser[info.UserID] == nil {
@@ -814,8 +828,8 @@ func (r *Router) removeIndexesLocked(info *ConnectionInfo) {
 	if info == nil {
 		return
 	}
-	if info.DeviceID != "" && r.byDevice[info.DeviceID] == info.ConnectionID {
-		delete(r.byDevice, info.DeviceID)
+	if info.DeviceID != "" {
+		r.removeDeviceRouteLocked(info)
 	}
 	if info.UserID != "" {
 		delete(r.byUser[info.UserID], info.ConnectionID)

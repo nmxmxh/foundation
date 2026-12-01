@@ -451,6 +451,11 @@ func RequireCapabilities(authorizer *Authorizer, capabilities ...string) func(ht
 	}
 }
 
+// IsPublicPath reports whether path matches a system or configured public prefix.
+func IsPublicPath(path string, publicPaths []string) bool {
+	return isPublicPath(path, publicPaths)
+}
+
 func isPublicPath(path string, publicPaths []string) bool {
 	if path == "" {
 		return false

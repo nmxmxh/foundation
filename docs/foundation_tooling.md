@@ -79,7 +79,7 @@ All automated checks are run via `make lint` or specific `make check-*` targets.
 | `check-scaffold-manifest` | `tests/scaffold_manifest_test.sh` | Shell | Asserts that `templates/scaffold.manifest.tsv` columns, modes, and features are structurally valid. |
 | `check-init-project` | `tests/init_project_test.sh` | Shell | Simulates a fresh project initialization and checks files against the manifest. |
 | `check-update-project` | `tests/update_project_test.sh` | Shell | Verifies that updating a project successfully replaces foundation code and deletes retired directories. |
-| `check-scaffold-smoke` | `tests/scaffold_smoke_test.sh` | Shell | Performs a full build, lint, and test cycle on a newly generated scaffold. |
+| `check-scaffold-smoke` | `tests/scaffold_smoke_test.sh` | Shell | Performs a full build, lint, and test cycle on a newly generated scaffold. Runs `go vet ./...` on generated `full` and `backend` projects. |
 | `check-scaffold-idempotency` | `tests/scaffold_idempotency_test.sh` | Shell | Asserts a fresh `init.sh` followed by a default `update-project.sh` produces zero tracked drift beyond the `.foundation` `LAST_UPDATED` stamp. |
 | `check-scaffold-seed-drift` | `tests/scaffold_seed_drift_test.sh` | Shell | Proves the seed-ledger contract: silence while templates are unchanged, warnings when templates evolve, `--acknowledge-seed-drift` re-baselining, and reseed-on-delete. |
 | **Enforcement & Policy** | | | |

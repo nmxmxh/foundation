@@ -86,13 +86,13 @@ func TestWebTransportStreamPerRPC(t *testing.T) {
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h3"}},
 		QUICConfig:      &quic.Config{EnableDatagrams: true, EnableStreamResetPartialDelivery: true, Allow0RTT: true},
 	}
-	defer dialer.Close()
+	defer func() { _ = dialer.Close() }()
 
 	_, session, err := dialer.Dial(ctx, baseURL+"/wt?format=binary", nil)
 	if err != nil {
 		t.Fatalf("Dial() error = %v", err)
 	}
-	defer session.CloseWithError(0, "done")
+	defer func() { _ = session.CloseWithError(0, "done") }()
 
 	// Consume server control stream ack.
 	ctrlStream, err := session.AcceptStream(ctx)
@@ -209,7 +209,7 @@ func freeTCPPort(t *testing.T) int {
 	if err != nil {
 		t.Fatalf("net.Listen() error = %v", err)
 	}
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	return l.Addr().(*net.TCPAddr).Port
 }
 
@@ -263,13 +263,13 @@ func BenchmarkWebTransportDatagramSend(b *testing.B) {
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h3"}},
 		QUICConfig:      &quic.Config{EnableDatagrams: true, EnableStreamResetPartialDelivery: true},
 	}
-	defer dialer.Close()
+	defer func() { _ = dialer.Close() }()
 
 	_, session, err := dialer.Dial(ctx, baseURL+"/wt?format=binary", nil)
 	if err != nil {
 		b.Fatalf("Dial() error = %v", err)
 	}
-	defer session.CloseWithError(0, "done")
+	defer func() { _ = session.CloseWithError(0, "done") }()
 
 	payload, _ := (events.Envelope{
 		EventType:     "identity:ping:v1:requested",
@@ -309,7 +309,7 @@ func BenchmarkWebSocketFrameSend(b *testing.B) {
 	if err != nil {
 		b.Fatalf("WS Dial() error = %v", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	payload, _ := (events.Envelope{
 		EventType:     "identity:ping:v1:requested",
@@ -333,7 +333,7 @@ func freeTCPPortBench(b *testing.B) int {
 	if err != nil {
 		b.Fatalf("net.Listen() error = %v", err)
 	}
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	return l.Addr().(*net.TCPAddr).Port
 }
 

@@ -182,9 +182,34 @@ fmt.Printf("Server %s has %d connections\n", health.ServerID, health.LocalConnec
 | Type | Description |
 |------|-------------|
 | `connection` | Specific connection by ID |
-| `device` | All connections for a device |
+| `device` | All connections of the user that holds the device, or all its guests if no user does |
 | `user` | All connections for a user |
 | `broadcast` | All local connections |
+
+### Connection Identity
+
+`httpserver` generates each connection ID. The ID is the registry key and the router key.
+The `connection_id` and `deviceId` query parameters are labels, and two sockets can have the same label.
+
+- The open acknowledgement returns the generated ID in `connection_id`.
+- It returns the query value, if there is one, in `client_connection_id`.
+- `httpserver` delivers a device target to a label only when the event also names the user. Alone, a device target must hold the generated ID.
+- In `wsrouting`, the first user that signs in holds the device until its last connection ends.
+- A `wsrouting` device target reaches each connection of that user. If no user holds the device, it reaches each guest.
+- `ResolveDeviceConnection` returns the newest connection of that user. If no user holds the device, it returns the newest guest.
+- The router publishes `wsroute:unregister` when the last local connection of a device ends.
+
+**WARNING:** A client selects its device ID, so a device ID is not a credential. Send private data to a user target.
+
+### Command Authorization and Token Expiry
+
+`performDispatch` enforces the same RBAC policy across HTTP routes, `POST /v1/dispatch`, `/ws`, and WebTransport.
+
+- Each command resolves its declared `HTTPRoute` policy (`RequiredCapability`, `Permission`, `IsPublic`) by event type.
+- If no route is declared, `enforceRBAC` derives the capability and permission from the event name.
+- RBAC is skipped only for public route events, the guest allow-set (`AddUnauthenticatedWSEvent` and `:ping:v1:requested`), and connection-auth handshake events.
+- Unauthenticated HTTP and WebSocket dispatches clear client-supplied `user_id`, `organization_id`, `role_id`, and `session_id` metadata fields.
+- Live WebSocket and WebTransport connections clear their auth state and return `token_expired` when the access token expires.
 
 ## WebSocket Metrics
 

@@ -39,7 +39,7 @@ if grep -Fq 'RUN go mod download' "$f" \
     && ! grep -Fq 'touch /tmp/deps-ready' "$f" \
     && ! grep -Fq -- '-gomod,target=/go/pkg/mod' <<<"$builder" \
     && grep -Fq 'COPY --exclude=frontend --exclude=rust --exclude=docs' "$f" \
-    && grep -Fq '# syntax=docker/dockerfile:1.10' "$f" \
+    && grep -Fq '# syntax=docker/dockerfile:1.10-labs' "$f" \
     && grep -Fq 'FROM node:24-alpine AS frontend-builder' "$f"; then
     pass "legacy Dockerfile gets the complete cache group"
 else

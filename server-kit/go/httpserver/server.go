@@ -99,8 +99,9 @@ type Server struct {
 	log      kitlogger.Logger
 	jwt      *auth.JWTManager
 	rbac     *security.Authorizer
-	routes   []registry.HTTPRoute
-	apiDocs  *apidocs.Handler
+	routes        []registry.HTTPRoute
+	routePolicies map[string]wsRoutePolicy
+	apiDocs       *apidocs.Handler
 
 	// Public paths that bypass authentication
 	publicPaths []string
@@ -380,10 +381,12 @@ func (s *Server) ConfigureWebSocket(enabled bool, maxConnections int, authRequir
 func (s *Server) SetHTTPRoutes(routes []registry.HTTPRoute) {
 	if len(routes) == 0 {
 		s.routes = []registry.HTTPRoute{}
+		s.routePolicies = nil
 		return
 	}
 	s.routes = make([]registry.HTTPRoute, len(routes))
 	copy(s.routes, routes)
+	s.routePolicies = buildRoutePolicyIndex(s.routes)
 }
 
 // AddPublicPath adds a path that bypasses authentication
@@ -776,15 +779,7 @@ func (s *Server) wrapRouteRBAC(route registry.HTTPRoute, next http.HandlerFunc) 
 }
 
 func (s *Server) isPublicPath(path string) bool {
-	if strings.TrimSpace(path) == "" {
-		return false
-	}
-	for _, publicPath := range s.publicPaths {
-		if strings.HasPrefix(path, publicPath) {
-			return true
-		}
-	}
-	return false
+	return security.IsPublicPath(path, s.publicPaths)
 }
 
 func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
@@ -1121,8 +1116,17 @@ func (s *Server) performDispatch(r *http.Request, req httpapi.DispatchRequest) (
 
 	ctx := metadata.IntoContext(r.Context(), md)
 
-	if !s.isPublicPath(r.URL.Path) {
-		if accessErr := s.enforceRBAC(ctx, eventType, req.RequiredCapability, req.RequiredPermission); accessErr != nil {
+	policy, hasPolicy := s.routePolicyForEvent(eventType)
+	if !s.isDispatchRBACExempt(ctx, r.URL.Path, eventType, policy, hasPolicy) {
+		requiredCap := req.RequiredCapability
+		if strings.TrimSpace(requiredCap) == "" && hasPolicy {
+			requiredCap = policy.requiredCapability
+		}
+		requiredPerm := req.RequiredPermission
+		if strings.TrimSpace(requiredPerm) == "" && hasPolicy {
+			requiredPerm = policy.requiredPermission
+		}
+		if accessErr := s.enforceRBAC(ctx, eventType, requiredCap, requiredPerm); accessErr != nil {
 			return dispatchExecution{EventType: eventType, CorrelationID: req.CorrelationID, Metadata: md}, false, accessErr
 		}
 	}
@@ -1206,21 +1210,117 @@ func enrichMetadataFromAuthContext(ctx context.Context, md *metadata.EnvelopeMet
 	userID := strings.TrimSpace(security.GetUserIDFromContext(ctx))
 	orgID := strings.TrimSpace(security.GetOrganizationIDFromContext(ctx))
 	roleID := strings.TrimSpace(security.GetRoleFromContext(ctx))
-	if userID == "" && orgID == "" && roleID == "" {
+	if userID == "" {
+		// Clear client-supplied identity fields when the request is unauthenticated.
+		if md.GlobalContext != nil {
+			md.GlobalContext.UserID = ""
+			md.GlobalContext.OrganizationID = ""
+			md.GlobalContext.RoleID = ""
+			md.GlobalContext.SessionID = ""
+		}
 		return
 	}
 
 	if md.GlobalContext == nil {
 		md.GlobalContext = &metadata.GlobalContext{}
 	}
-	if userID != "" {
-		md.GlobalContext.UserID = userID
+	md.GlobalContext.UserID = userID
+	md.GlobalContext.OrganizationID = orgID
+	md.GlobalContext.RoleID = roleID
+	md.GlobalContext.SessionID = strings.TrimSpace(security.GetSessionIDFromContext(ctx))
+}
+
+type wsDispatchContextKey struct{}
+
+type wsRoutePolicy struct {
+	requiredCapability string
+	requiredPermission string
+	isPublic           bool
+	path               string
+}
+
+func withWSDispatchContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, wsDispatchContextKey{}, true)
+}
+
+func isWSDispatchContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
 	}
-	if orgID != "" {
-		md.GlobalContext.OrganizationID = orgID
+	ok, _ := ctx.Value(wsDispatchContextKey{}).(bool)
+	return ok
+}
+
+func buildRoutePolicyIndex(routes []registry.HTTPRoute) map[string]wsRoutePolicy {
+	index := make(map[string]wsRoutePolicy, len(routes))
+	for _, route := range routes {
+		eventType := strings.TrimSpace(route.EventType)
+		if eventType == "" {
+			continue
+		}
+		policy := wsRoutePolicy{
+			requiredCapability: strings.TrimSpace(route.RequiredCapability),
+			requiredPermission: strings.TrimSpace(route.Permission),
+			isPublic:           route.IsPublic,
+			path:               strings.TrimSpace(route.Path),
+		}
+		if existing, ok := index[eventType]; ok {
+			if !existing.isPublic && policy.isPublic {
+				continue
+			}
+			if existing.isPublic && !policy.isPublic {
+				index[eventType] = policy
+				continue
+			}
+			if existing.requiredCapability == "" {
+				existing.requiredCapability = policy.requiredCapability
+			}
+			if existing.requiredPermission == "" {
+				existing.requiredPermission = policy.requiredPermission
+			}
+			index[eventType] = existing
+			continue
+		}
+		index[eventType] = policy
 	}
-	if roleID != "" {
-		md.GlobalContext.RoleID = roleID
+	return index
+}
+
+func (s *Server) routePolicyForEvent(eventType string) (wsRoutePolicy, bool) {
+	if s.routePolicies == nil {
+		return wsRoutePolicy{}, false
+	}
+	policy, ok := s.routePolicies[strings.TrimSpace(eventType)]
+	return policy, ok
+}
+
+func (s *Server) isPublicRouteEvent(eventType string) bool {
+	policy, ok := s.routePolicyForEvent(eventType)
+	if !ok {
+		return false
+	}
+	return policy.isPublic || (policy.path != "" && s.isPublicPath(policy.path))
+}
+
+func (s *Server) isDispatchRBACExempt(ctx context.Context, path, eventType string, policy wsRoutePolicy, hasPolicy bool) bool {
+	if hasPolicy && (policy.isPublic || (policy.path != "" && s.isPublicPath(policy.path))) {
+		return true
+	}
+	if isWSDispatchContext(ctx) {
+		return s.isWSGuestAllowedEvent(eventType) || isWSAuthHandshakeEvent(eventType)
+	}
+	return s.isPublicPath(path)
+}
+
+func isWSAuthHandshakeEvent(eventType string) bool {
+	switch strings.TrimSpace(eventType) {
+	case "identity:authenticate_connection:v1:requested",
+		"identity:refresh_connection:v1:requested",
+		"identity:bind_connection_token:v1:requested",
+		"identity:logout_connection:v1:requested":
+		return true
+	default:
+		return false
 	}
 }
 

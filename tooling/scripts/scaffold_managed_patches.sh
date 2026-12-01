@@ -742,7 +742,7 @@ patch_docker_build_cache() {
       my @trees = grep { my $t = $_; $doc !~ /^\s*COPY --from=builder \/app\/\Q$t\E(\/|\s)/m } qw(frontend rust docs);
       my $exclude = join(" ", (map { "--exclude=$_" } @trees), "--exclude=**/node_modules", "--exclude=**/target");
       $n += s{^COPY \. \.$}{# Go inputs only: edits to excluded trees keep the Go layers cached.\nCOPY $exclude . .}m;
-      $n += s{^# syntax=docker/dockerfile:1\.[0-9]+$}{# syntax=docker/dockerfile:1.10}m;
+      $n += s{^# syntax=docker/dockerfile:1\.[0-9]+(?:-labs)?$}{# syntax=docker/dockerfile:1.10-labs}m;
       exit(1) unless $n == 6;
       # A builder that still mounts the module cache would hide the layer.
       exit(1) if /AS builder.*?--mount=type=cache,id=\$\{CACHE_NAMESPACE\}-gomod/s;
@@ -753,6 +753,11 @@ patch_docker_build_cache() {
       echo "[WARN] ${file#$target/} has a customised Go build stage; apply the go-deps download and COPY --exclude fix by hand (see templates/docker/Dockerfile)"
     fi
     rm -f "$work"
+  fi
+
+  if grep -Fq 'COPY --exclude=' "$file" && grep -Fqx '# syntax=docker/dockerfile:1.10' "$file"; then
+    replace_in_file "$file" '# syntax=docker/dockerfile:1.10' '# syntax=docker/dockerfile:1.10-labs' \
+      "Dockerfile enables labs syntax for COPY --exclude"
   fi
 
   replace_in_file "$file" 'FROM node:22-alpine AS frontend-builder' 'FROM node:24-alpine AS frontend-builder' \
@@ -1354,14 +1359,9 @@ replace github.com/nmxmxh/ovasabi_foundation/server-kit/go => ./foundation/serve
       replace_in_file "$file" "$PATCH_SEARCH" "$PATCH_REPLACE" "Go module replace directive: runtime-sdk"
     fi
   fi
-  if ! grep -Fq 'github.com/nmxmxh/ovasabi_foundation/runtime-sdk/go v0.0.0' "$file"; then
-    if grep -Fq 'github.com/nmxmxh/ovasabi_foundation/server-kit/go' "$file"; then
-      PATCH_SEARCH='github.com/nmxmxh/ovasabi_foundation/server-kit/go v0.0.0'
-      PATCH_REPLACE='github.com/nmxmxh/ovasabi_foundation/runtime-sdk/go v0.0.0
-	github.com/nmxmxh/ovasabi_foundation/server-kit/go v0.0.0'
-      replace_in_file "$file" "$PATCH_SEARCH" "$PATCH_REPLACE" "Go module require dependency: runtime-sdk"
-    fi
-  fi
+  # Do not force a require entry for runtime-sdk/go here. go mod tidy removes
+  # unused requires on apps that do not import runtime-sdk/go, which would make
+  # every subsequent update re-add the line and break idempotence.
 }
 
 # @since 0.0.1

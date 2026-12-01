@@ -15,6 +15,34 @@ trap cleanup EXIT
 
 "$FOUNDATION_DIR/init.sh" smoke_project --project-dir "$PROJECT_DIR" --skip-deps >/dev/null
 
+test_step "vet the generated full-profile Go module"
+(cd "$PROJECT_DIR" && go vet ./...)
+
+# The backend profile has no WASM, but its go.mod still replaces runtime-sdk/go.
+# A missing vendored module makes every Go command fail in that profile.
+test_step "generate and vet a backend-profile project"
+BACKEND_DIR="$TMP_DIR/smoke_backend_v1"
+"$FOUNDATION_DIR/init.sh" smoke_backend backend --project-dir "$BACKEND_DIR" --no-docker --skip-deps >/dev/null
+assert_backend_profile() {
+    local ASSERT_ROOT="$BACKEND_DIR"
+    assert_contains ".foundation" "^WITH_WASM=false$"
+    assert_file "foundation/runtime-sdk/go/go.mod"
+    assert_absent "foundation/runtime-sdk/rust"
+    assert_absent "foundation/runtime-sdk/ts"
+    assert_absent "foundation/runtime-sdk/protocols"
+    assert_contains "go.work" "\\./foundation/runtime-sdk/go"
+    (cd "$BACKEND_DIR" && go vet ./...)
+}
+assert_backend_profile
+
+# Old projects can lack WITH_WASM metadata. The vendored Go module alone must
+# not make an update infer a WASM project and copy the Rust and TS trees.
+test_step "update a backend-profile project without WASM metadata"
+grep -v '^WITH_WASM=' "$BACKEND_DIR/.foundation" >"$TMP_DIR/backend.foundation"
+cp "$TMP_DIR/backend.foundation" "$BACKEND_DIR/.foundation"
+"$FOUNDATION_DIR/scripts/update-project.sh" "$BACKEND_DIR" --skip-deps >/dev/null
+assert_backend_profile
+
 (
     cd "$PROJECT_DIR"
     make lifecycle-contracts >/dev/null

@@ -1178,7 +1178,7 @@ func TestWSSubscribeWithoutApplicationHandlers(t *testing.T) {
 func TestWSForwardingWorksWithoutApplicationHandlers(t *testing.T) {
 	srv, s := newWSTestServer(t, map[string]wsHandler{})
 	conn := dialWS(t, srv, "deviceId=dev_forward")
-	_ = readEnv(t, conn) // ack
+	connectionID := ackConnectionID(t, conn)
 
 	sendEnv(t, conn, requested(wsEventSubscribe,
 		extension.Object{"pattern": extension.String("billing:*")}))
@@ -1189,7 +1189,7 @@ func TestWSForwardingWorksWithoutApplicationHandlers(t *testing.T) {
 	s.forwardEventToConnections(context.Background(), events.Envelope{
 		EventType:     "billing:invoice:v1:created",
 		Payload:       extension.Object{"amount": extension.Int(100)},
-		Metadata:      userMetadata("", "dev_forward"),
+		Metadata:      userMetadata("", connectionID),
 		CorrelationID: "corr_nohandlers",
 		Timestamp:     time.Now().UTC(),
 		SchemaVersion: events.EnvelopeSchemaVersion,

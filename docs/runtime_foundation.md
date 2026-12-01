@@ -181,6 +181,7 @@ coordination substrate.
 
 The Go browser compatibility shim and its build targets were retired on 2026-09-24.
 Browser communication uses `@ovasabi/runtime-transport` directly. `WITH_WASM` now selects the Rust runtime SDK.
+Without `WITH_WASM`, a Go profile vendors `foundation/runtime-sdk/go` only, because `go.mod` replaces that module.
 
 The shared build requires nightly Rust with `rust-src` to rebuild allocator synchronization with atomics.
 `RUST_WASM_TOOLCHAIN` selects the build toolchain. Pin it in CI for reproducible artifacts.

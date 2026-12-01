@@ -208,6 +208,9 @@ func (s *Server) admitWTEnvelope(conn *wsConnection, msgType int, payload []byte
 		return env, domainerr.Validation("invalid_envelope", "invalid envelope")
 	}
 	if !conn.isAuthenticated() && !s.isWSGuestAllowedEvent(env.EventType) {
+		if !s.wsAuthRequired && s.isPublicRouteEvent(env.EventType) {
+			return env, nil
+		}
 		if s.wsAuthRequired {
 			return env, domainerr.Unauthorized("auth_required", "authentication required")
 		}

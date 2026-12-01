@@ -216,7 +216,8 @@ fi
 WITH_DOCKER="${WITH_DOCKER_OVERRIDE:-$(foundation_infer_flag WITH_DOCKER "$docker_default")}"
 
 wasm_default="false"
-if [[ "$PROFILE" == "full" || -d "$PROJECT_PATH/foundation/runtime-sdk" ]]; then
+# Every Go profile vendors runtime-sdk/go. Only the Rust workspace marks a WASM project.
+if [[ "$PROFILE" == "full" || -d "$PROJECT_PATH/foundation/runtime-sdk/rust" ]]; then
     wasm_default="true"
 fi
 WITH_WASM="${WITH_WASM_OVERRIDE:-$(foundation_infer_flag WITH_WASM "$wasm_default")}"
