@@ -869,6 +869,35 @@ NOTE: `cascade.ts` changed between the HEAD digest baseline and this change.
 The `MinimalAlert` and `MinimalImage` digests changed because of earlier `ui-minimal` drift.
 HEAD's own cascade code gives the same new digests, so the rewrite did not cause the change.
 
+### Sustained-Load, Entropy, and Recovery Pass (2026-12-08, confirmed 2026-12-10)
+
+Measured on Apple M1 Pro (`arm64`, 6 performance cores and 2 efficiency cores, `ANGLE Metal` WebGPU, macOS) with `make bench-sustained`.
+The 2026-12-08 run used `FOUNDATION_SUSTAINED_SOAK=1` (`250 ms` to `60 s` windows).
+Two quick-mode replication runs followed on 2026-12-10, then two more runs of the fixed Go lane.
+Artifacts live in `benchmark-results/sustained_20261208T174812Z` and `benchmark-results/sustained_confirm_20261210_*`.
+
+Confirmed findings. Each row held in every valid run.
+
+| Lane / Benchmark | Comparison | Measured Result (range across runs) | Observation |
+| --- | --- | --- | --- |
+| `sustainedPower.gpu.test.ts` (Metal 3 WebGPU) | First `20 ms` after a `300 ms` idle against steady state | Wake p50 `1.2-2.5 ms` against steady `0.7-1.1 ms` in 8 of 9 windows | The first passes after idle run up to 3x slower. The wake lasts about one frame at 40 Hz. |
+| `sustainedPower.gpu.test.ts` (Metal 3 WebGPU) | `l2_stride` and `dram_stream` probes after a `1 s` burst, `0-200 ms` gap | `0-50 ms`: `0.5 ms` / `0.4 ms`. Rested: `1.3-1.5 ms` / `0.7-0.9 ms`. Back to rested by `100-200 ms` | The GPU holds its boosted clock for about `50 ms` after a burst. It decays within `200 ms`. |
+| `sustained_power_bench.rs` (`ovrt-ffi`, scalar FMA) | Thread knee (`1, 2, 4, 6, 8, 12` threads, `2 s` each) | Throughput plateaus at 6 threads (`2,119-2,407 ops/s`). 8 threads: `-2%` to `+7.5%`. 12 threads: `2,202-2,264 ops/s` | Past the 6 performance cores, threads add tail latency, not throughput. p95 goes `5-7 ms` (6t), `8-15 ms` (8t), `19-29 ms` (12t). |
+| `sustained_power_unix_test.go` (`runtimehost`, doorbell helper) | Process-pool knee, same worker counts | Plateaus at 6 workers (`2,161-2,554 ops/s`). Efficiency `0.82-0.86` at 4 workers | Agrees with the in-process Rust knee. `defaultProcessWorkerCount` gives 4 workers on 8 cores, which is inside the efficient range. |
+| `sustained_power_unix_test.go` (`runtimehost`) | Host `SpinIterations=4096` against `-1` (park), 6 workers, `2 ms` kernel | Pool throughput `-5%` to `-11%` with spin. Co-located `Decide` loop rate `-52%` to `-71%` | For a millisecond kernel, a host spin takes CPU from other goroutines and gives the pool nothing. This agrees with the `EpochWaitTuning` guidance. |
+| `TestSustainedHermesParallelSum` (`hermes`, `16 MiB`) | Parallel `Float64Vector.Sum` (`1..8` goroutines) | `31 GB/s` (1), `99-110 GB/s` (4), `124-130 GB/s` (6), `116-136 GB/s` (8) | Scaling flattens at 6 goroutines. The buffer fits in the system-level cache, so this is not DRAM bandwidth. |
+
+Not confirmed, or corrected:
+
+1. **Data entropy has no measurable effect.** CPU: zero and PRNG payloads were equal within run-to-run noise in Go, Rust, and `hermes` (`Float64Sum` `+0.5%` to `+2.5%`, `ScanDelim` no consistent sign). GPU: the 2026-12-08 dense-kernel p95 gap (`1.2 ms` against `1.5 ms`) did not replicate (`0.8 ms` against `0.8 ms`, `0.9 ms` against `0.9 ms`). That kernel cannot test entropy, because it rewrites its registers every round. A byte-moving `dram_stream` pair showed no difference (`0.886` against `0.893 ms` and `0.395` against `0.365 ms` mean).
+2. **The 2026-12-08 Go `runtimehost` numbers are void.** The helper kernel parked without a doorbell, so every exchange waited for `epochFallbackWake` (`5 ms`). That gave a flat `5.6 ms` per call and above 100% scaling at 12 workers on 8 cores. The `-83.5%` spin result came from that harness. The helper now parks on the stdin doorbell, as the Rust kernel does. `computeBoundViolation` fails the run when a knee row scales at full efficiency past the core count.
+3. **The 8-thread Rust peak and the 8-goroutine `hermes` drop did not replicate.** Both lanes plateau at 6 and vary by run at 8.
+4. **CPU post-burst probes (Go and Rust) are confounded.** They ran `1.3x` to `3.5x` slower than rested in every run. The rested baseline is 12 back-to-back probes, so it is cache-warm and the post-burst probe is not. The harness cannot separate cache state from clock state.
+5. **The modeled power-capped GPU row is not evidence.** `simulateMimickedPowerProfile` has fixed constants that decide its output. It is not a hardware capture.
+
+NOTE: Apple Silicon ramps clocks up from idle. It does not down-bin under a board power cap during a `60 s` soak.
+The measured limits on this machine are the performance-core count and host spin that takes CPU from co-located goroutines.
+
 ## Guardrails
 
 1. Same-process hot dispatch must stay allocation-free.

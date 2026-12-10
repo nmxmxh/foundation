@@ -93,6 +93,29 @@ Class answers "what may run here", not "what runs here":
 
 The near-data rule from both stacks applies unchanged: the affinity term makes "run where the projection lives" the default, and `RemoteComputeTicket` binds one checksummed chunk to one placement decision so storage location drives compute location.
 
+## Adaptive Concurrency and Power-Aware Control
+
+Fixed hardware constants do not transfer across silicon. Measure the knee on the target host before you set a lane's `max_concurrency`.
+
+Measured on Apple M1 Pro (see [foundation_benchmarks.md](foundation_benchmarks.md#sustained-load-entropy-and-recovery-pass-2026-12-08-confirmed-2026-12-10)):
+
+1. Compute-bound throughput plateaus at the performance-core count. Past it, only p95 latency grows.
+2. A host spin on a millisecond kernel takes CPU from co-located goroutines and does not increase pool throughput.
+3. The GPU runs up to 3x slower for about `20 ms` after an idle gap. It holds its boosted clock for about `50 ms` after a burst.
+4. Payload entropy has no measurable effect on these kernels.
+
+Apply these rules:
+
+| Rule | Evidence | Seam |
+| --- | --- | --- |
+| Do not set compute concurrency above the performance-core count without a measured knee. | Items 1 and the process-pool knee | `ProcessPoolOptions.Workers`, lane `max_concurrency` |
+| Set `EpochWaitTuning.SpinIterations` to `-1` for kernels that compute for milliseconds. | Item 2 | `EpochWaitTuning` |
+| Do not demote on one slow sample after idle. Require a burst of misses. | Item 3. The render ladder needs 6 misses, and a test pins that 3 wake samples do not demote. | `DEMOTE_AFTER` in `renderSurfaceClient.ts` |
+
+NOTE: Do not add hardware frequency queries or stateful kernel history inside `DispatchBlock::decide` or `Decide`. A slow control loop that publishes adjusted `max_concurrency` values is the correct seam, because the `ewma_ns * (max_concurrency + inflight) / max_concurrency` term then shifts load automatically. No such loop exists yet, and its thresholds are not measured.
+
+NOTE: Discrete power-capped GPUs can step clocks down under sustained load. No measurement of that exists here. The modeled profile in `sustained_power_unix_test.go` is not evidence for a co-scheduling rule.
+
 ## Invariants and conformance
 
 Mapped in `docs/specs/tla/conformance.tsv` under `DispatchPlacement`, each anchored to real code:

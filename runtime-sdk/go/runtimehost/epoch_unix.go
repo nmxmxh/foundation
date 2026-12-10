@@ -46,20 +46,15 @@ const (
 	// that an unresponsive one does not hold a core for meaningful time.
 	DefaultEpochSpinIterations = 2000
 
-	// DefaultEpochMaxSleep caps the backoff ladder, and it is small on purpose.
+	// DefaultEpochMaxSleep is kept for source compatibility and has no effect.
 	//
-	// A parked waiter overshoots the reply by up to this much, so the cap is a
-	// direct tax on every exchange the spin does not catch. It was 200us, which
-	// made this transport *slower than the pipe it replaces* for any kernel
-	// taking hundreds of microseconds to answer — measured 32% slower at 500us
-	// of service time, and reported independently at 38% from a real workload.
-	// The pipe cannot overshoot: it blocks once and the peer's write wakes it.
+	// It capped a sleep ladder, and lowering it from 200us to 20us removed a
+	// 32% regression against the pipe at 500us of service time. The doorbell
+	// park in waitForEpochChangeWithWaiter replaced that ladder: a parked
+	// waiter now wakes on the peer's pipe byte or on epochFallbackWake.
 	//
-	// A tighter cap trades accuracy for wakeups, and the trade is lopsided.
-	// Dropping to 20us costs nothing measurable at the fast end (the spin still
-	// catches those) and removes the regression at the slow end: 500us of
-	// service went 707us -> 538us, level with the pipe, and 2000us went 2.24ms
-	// -> 2.04ms, marginally ahead of it.
+	// CAUTION: A peer that does not ring the doorbell wakes only on the 5 ms
+	// fallback. Kernels must read stdin, or spin, to avoid that floor.
 	DefaultEpochMaxSleep = 20 * time.Microsecond
 )
 

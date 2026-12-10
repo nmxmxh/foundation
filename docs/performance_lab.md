@@ -136,6 +136,19 @@ service time, and results must record which service time they were taken at.
 distinguish "this knob does not work" from "that was the wrong value". Record
 the sweep, not the point.
 
+**Test sustained windows, core asymmetry, and recovery gaps.** Short bursts
+hide clock transitions and efficiency-core spillover. For compute or GPU
+changes, run `make bench-sustained` (or set `FOUNDATION_SUSTAINED_SOAK=1` for
+`0.25 s` to `60 s` windows) to measure:
+
+1. Time-bucketed throughput across `0–20 ms`, `20–40 ms`, `40–100 ms`, and steady state.
+2. Concurrency scaling across performance cores, efficiency cores, and oversubscription.
+3. Post-burst probes across `0–200 ms` cooldown gaps, plus co-located control latency.
+4. All-zero buffers against high-entropy PRNG payloads. Do this only where code paths depend on the data (branches, early exit, compression). Fixed-work kernels showed no entropy effect.
+
+A harness must prove that it measures compute. If more workers than cores
+scale at full efficiency, the latency is a wait, and the run is void.
+
 ## Variance Rules
 
 1. A single benchmark run is a smoke test, not proof.

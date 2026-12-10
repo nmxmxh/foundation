@@ -411,6 +411,49 @@ describe("the quality ladder", () => {
   });
 
   /*
+   * The GPU wake this pins.
+   *
+   * On Apple Metal the first ~20 ms of passes after an idle gap run up to 3x
+   * slower than steady state, and the clock decays again within 100-200 ms of
+   * idle (sustained pass, foundation_benchmarks.md, 2026-12-10). At 40 Hz that
+   * wake is one frame. Three over-budget wake samples must not demote a GPU
+   * that is inside its duty budget for the rest of the run.
+   */
+  const gpuWakePass = (wakeFrames: number) => {
+    let frame = 0;
+    const budgetMs = 25 * 0.5;
+    return {
+      lane: "webgpu" as const,
+      dispose: () => undefined,
+      resize: () => undefined,
+      draw: () => {
+        frame += 1;
+      },
+      gpuDutyBudgetRatio: 0.5,
+      gpuTiming: () =>
+        frame === 0
+          ? null
+          : { epoch: frame, gpuMs: frame <= wakeFrames ? budgetMs * 3 : budgetMs * 0.3, source: "timestamp" as const },
+    };
+  };
+
+  it("does not demote on a GPU cold-wake burst after idle", async () => {
+    const { scope, sent, send } = makeScope();
+    serveRenderSurface("test", { build: () => gpuWakePass(3) }, scope);
+    send(init());
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(demotions(sent)).toHaveLength(0);
+  });
+
+  it("still demotes a GPU that stays over its duty budget", async () => {
+    const { scope, sent, send } = makeScope();
+    serveRenderSurface("test", { build: () => gpuWakePass(Number.POSITIVE_INFINITY) }, scope);
+    send(init());
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(demotions(sent).length).toBeGreaterThan(0);
+  });
+
+  /*
    * The host reads the device; the worker cannot. `matchMedia` does not exist
    * in a worker, so a surface asked to work out its own opening rung would be
    * left guessing from `hardwareConcurrency` alone.

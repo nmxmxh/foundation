@@ -1,4 +1,4 @@
-.PHONY: all generate-contracts build install-ts-deps audit-ts-deps frontend-build delivery-metrics test test-go test-go-race test-ts test-rust test-rust-sdk test-native-rust test-rust-loom check-rust test-service-backed test-service-backed-load test-load-research test-bench test-bench-go test-bench-native-rust test-bench-frontend test-bench-history profile-render-surface bench-simd lint verify docker-up docker-down migrate-up help \
+.PHONY: all generate-contracts build install-ts-deps audit-ts-deps frontend-build delivery-metrics test test-go test-go-race test-ts test-rust test-rust-sdk test-native-rust test-rust-loom check-rust test-service-backed test-service-backed-load test-load-research test-bench test-bench-go test-bench-native-rust test-bench-frontend test-bench-history profile-render-surface bench-simd bench-sustained lint verify docker-up docker-down migrate-up help \
 	check-scaffold-manifest check-init-project check-update-project check-scaffold-smoke check-scaffold-idempotency check-scaffold-seed-drift check-migration-seed-policy check-lifecycle-contract-generator check-frontend-prototype-generator check-frontend-commands-generator check-agent-change \
 	check-core-validation-contract check-contract-drift check-runtime-contract-field-drift check-perfect-hash check-tsconfig-base check-agent-contract check-practice-controls check-runtime-performance-contracts check-frontend-runtime-workbench check-formal-methods check-spec-conformance check-operational-excellence check-go-fix check-go-static-analysis check-rust-static-analysis check-ts-static-analysis check-coding-practices check-testing-practices check-go-concurrency-practices \
 	check-rust-runtime-practices check-logging-practices check-metadata-practices check-dynamic-payload-practices check-database-practices check-atomic-lane-purity check-redis-practices check-river-practices check-migration-structure check-directory-ownership check-enforcement-integrity check-foundation-assets check-server-kit-module-contract check-server-kit-usage \
@@ -235,6 +235,10 @@ bench-simd:
 	@echo "Running opt-in Go SIMD columnar benchmarks (GOEXPERIMENT=simd)..."
 	@mkdir -p "$(FOUNDATION_GO_CACHE_DIR)"
 	@cd server-kit/go && GOEXPERIMENT=simd GOCACHE="$(FOUNDATION_GO_CACHE_DIR)" go test -run='TestFloat64VectorSum|TestScanDelimiter' -bench='BenchmarkColumnarFloat64Sum|BenchmarkScanDelimiter' -benchmem -count=3 ./hermes
+
+bench-sustained:
+	@echo "Running opt-in sustained-load, entropy, and recovery benchmarks..."
+	@zsh tooling/scripts/sustained_power_bench.sh .
 
 test-bench-go:
 	@echo "Running bounded Foundation benchmarks..."
@@ -641,6 +645,7 @@ help:
 	@echo "  make test-frontend-lab-contracts  Typecheck and run DOM, SSR, and Chromium contracts"
 	@echo "  make test-bench-native-rust  Run native GPU/runtime Rust benchmark simulation"
 	@echo "  make bench-simd          Run opt-in Go SIMD columnar benchmarks (GOEXPERIMENT=simd)"
+	@echo "  make bench-sustained     Run opt-in sustained CPU/GPU power, entropy, and recovery suite"
 	@echo "  make lint                Run foundation scaffold/practice checks"
 	@echo "  make check-fast          Run path-scoped tests and checks on changed files"
 	@echo "  make verify              Run lint, tests, TS typechecks, and generated scaffold smoke"

@@ -110,33 +110,31 @@ type ProcessPoolOptions struct {
 // faster or slower than the pipe it replaces, and the answer depends entirely
 // on how long your kernel takes to answer.
 //
-// A waiter spins for SpinIterations, then sleeps with exponential backoff up to
-// MaxSleep. When the kernel answers inside the spin budget the reply is caught
-// immediately and there is no syscall at all — measured 3x faster than the pipe
-// for a microsecond-scale unit. When the kernel is busy for far longer, the
-// spin is wasted work and the backoff then *overshoots* the reply, so the host
-// wakes late. A pipe read blocks once and is woken by the write; it cannot
-// overshoot. Measured against a kernel taking ~570us per call, the epoch
-// doorbell was 38% *slower*.
+// A waiter spins for SpinIterations, then parks on the peer's doorbell (a
+// pipe byte) with a periodic fallback wake. When the kernel answers inside the
+// spin budget the reply is caught immediately and there is no syscall at all —
+// measured 3x faster than the pipe for a microsecond-scale unit. When the
+// kernel is busy for far longer, the spin is wasted work that competes with
+// other goroutines for the same cores.
 //
-// The defaults now cover both regimes — DefaultEpochMaxSleep was lowered to 20us
-// precisely because a loose cap made this transport slower than the pipe for a
-// slow kernel — so most pools should leave these alone. Reach for them when:
+// Reach for these knobs when:
 //
 //   - the kernel answers in microseconds and the pool is latency-critical:
 //     raise SpinIterations to widen the window the spin catches.
 //   - the kernel computes for milliseconds and cores are contended: set
 //     SpinIterations to -1, since the spin will never catch that reply and is
-//     pure waste.
+//     pure waste. Measured 2026-12-10 on 6 workers with a 2 ms kernel: a
+//     4096-iteration spin cut a co-located goroutine loop by 52-71% and pool
+//     throughput by 5-11% (see foundation_benchmarks.md).
 //
 // Measure before and after. The crossover is a property of your kernel's
 // service time, and BenchmarkTransportServiceTimeSweep sweeps it directly.
 type EpochWaitTuning struct {
-	// SpinIterations is the busy phase before the first sleep. Zero takes the
+	// SpinIterations is the busy phase before the park. Zero takes the
 	// default; negative disables spinning entirely.
 	SpinIterations int
-	// MaxSleep caps the backoff ladder. Zero takes the default. Set it near the
-	// kernel's expected service time so the waiter does not overshoot.
+	// MaxSleep has no effect. It capped a sleep ladder that the doorbell
+	// park replaced on 2026-08-22. The field stays for source compatibility.
 	MaxSleep time.Duration
 }
 
