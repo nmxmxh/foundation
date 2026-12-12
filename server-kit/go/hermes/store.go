@@ -142,6 +142,11 @@ type partition struct {
 	// the process.
 	watermarks map[string]watermarkFence
 
+	// lastExpiryScan rate-limits the TTL sweep (guarded by mu). Reads already
+	// skip expired entries, so the sweep only reclaims memory and need not run
+	// on every apply: a full scan per apply made writes O(records).
+	lastExpiryScan time.Time
+
 	bytes            atomic.Int64
 	records          atomic.Int64
 	rejectedApplies  atomic.Int64

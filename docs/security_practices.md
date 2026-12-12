@@ -116,6 +116,36 @@ Every exposed feature should add tests for the vulnerability families it touches
 11. Pre-index static route capabilities into 64-bit `security.CapabilityMask` bitmaps. Bitwise evaluation `(ActorMask & RequiredMask) == RequiredMask` enforces fail-closed authorization in O(1) CPU time with zero heap allocations, avoiding string traversal in hot request handlers.
 12. Every projected scope names its audience. Where a record belongs to particular parties, declare `projectiongw.AudiencePolicy{Mode: AudiencePerRecord}` and set `AudienceConfig.Strict` once every scope is declared, so a scope someone forgot is refused instead of broadcast. Materialize only the fields consumers render: what was never projected cannot leak. See `docs/projection_freshness_contract.md`.
 
+## Advisory 2026-12-11: Client Address and Crawler Budgets
+
+`security.GetClientIP` read the leftmost `X-Forwarded-For` entry and trusted every peer when no checker was set.
+nginx appends to that header, so the leftmost entry is whatever the client sent.
+Any client could choose its own rate-limit key, and could have claimed a crawler's address.
+
+`GetClientIP` now reads forwarding headers only from a trusted peer, and walks `X-Forwarded-For` from the right past trusted hops.
+Without `SetTrustedProxyChecker`, loopback, private, link-local and carrier-grade NAT peers are trusted, plus CIDRs in `TRUSTED_PROXY_CIDRS`.
+That fits the generated stack: Traefik and nginx sit on the container network, and nginx appends the visitor it resolved (`REAL_IP_TRUSTED_CIDRS`, `REAL_IP_CDN`).
+A CDN that reaches the Go server directly must be named in `TRUSTED_PROXY_CIDRS`.
+
+The server's limiter is now `security.TrafficLimiter`, with three budgets:
+
+| Class | Requests | Key | Default |
+| --- | --- | --- | --- |
+| API | everything not below | API key, token, else address | `ConfigureRateLimit`, 200 a minute |
+| Document | GET or HEAD of a public document | address | 600 a minute |
+| Crawler | a document request from a verified crawler | operator | 3,000 a minute |
+
+`/robots.txt` is never limited: Google reads a 429 there as a server error and stops crawling the site for 12 hours.
+Every 429 carries `Retry-After`.
+Public documents are `security.DefaultDocumentPaths` (sitemaps, `llms.txt`, `/.well-known/`) plus the paths the app passes to `Server.ConfigurePublicDocuments`.
+
+A user agent alone never makes a crawler.
+`security.CrawlerVerifier` also requires the address to be the operator's, by its published IP list or by reverse DNS in its domain that resolves forward to the same address.
+Lists are fetched in the background once a crawler first appears and refreshed daily; a failed fetch keeps the last good copy.
+DNS checks run off the request path, and the first request from a new address is served as an ordinary visitor.
+`CRAWLER_IP_REFRESH=off` stops the list fetches; `Server.ConfigureCrawlers(false, …)` stops verification.
+Guards: `traffic_limiter_test.go`, `traffic_limit_test.go`, and `TestLivePublishedListsLoad` with `CRAWLER_LIVE_LISTS=1`.
+
 ## Advisory 2026-11-24: Rust WASM Hosts
 
 Wasmtime 36.0.20 is affected by `RUSTSEC-2026-0566`, `RUSTSEC-2026-0569`, and `RUSTSEC-2026-0571`.

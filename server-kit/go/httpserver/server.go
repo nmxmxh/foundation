@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -93,12 +94,12 @@ type Config struct {
 
 // Server is the HTTP ingress for the application.
 type Server struct {
-	cfg      *Config
-	registry *registry.ServiceRegistry
-	handler  *graceful.Handler
-	log      kitlogger.Logger
-	jwt      *auth.JWTManager
-	rbac     *security.Authorizer
+	cfg           *Config
+	registry      *registry.ServiceRegistry
+	handler       *graceful.Handler
+	log           kitlogger.Logger
+	jwt           *auth.JWTManager
+	rbac          *security.Authorizer
 	routes        []registry.HTTPRoute
 	routePolicies map[string]wsRoutePolicy
 	apiDocs       *apidocs.Handler
@@ -120,6 +121,16 @@ type Server struct {
 	apiRateLimitRequests int
 	apiRateLimitWindow   time.Duration
 	apiRedisClient       rediskit.Client
+
+	// Public documents and crawlers (ConfigurePublicDocuments, ConfigureCrawlers)
+	documentPrefixes []string
+	documentMatcher  func(path string) bool
+	documentBudget   security.Budget
+	crawlerBudget    security.Budget
+	crawlerVerify    bool
+	crawlerRefresh   bool
+	crawlerVerifier  *security.CrawlerVerifier
+	trafficLimiter   *security.TrafficLimiter
 
 	// HTTP compression
 	httpCompressionEnabled  bool
@@ -215,6 +226,8 @@ func New(cfg *Config, reg *registry.ServiceRegistry, handler ...*graceful.Handle
 		apiRateLimitEnabled:     true,
 		apiRateLimitRequests:    200,
 		apiRateLimitWindow:      time.Minute,
+		crawlerVerify:           true,
+		crawlerRefresh:          os.Getenv("CRAWLER_IP_REFRESH") != "off",
 		httpCompressionEnabled:  true,
 		httpCompressionMinBytes: 1024,
 		httpCompressionLevel:    5,
@@ -340,6 +353,41 @@ func (s *Server) ConfigureRateLimit(enabled bool, requests int, window time.Dura
 	if len(redisClient) > 0 {
 		s.apiRedisClient = redisClient[0]
 	}
+}
+
+// ConfigurePublicDocuments names the app's public document paths: pages and
+// files that search engines and AI crawlers fetch (guides, product pages,
+// feeds). GET and HEAD requests to them draw on the document budget instead of
+// the API budget, and verified crawlers draw on their operator's budget.
+// security.DefaultDocumentPaths (robots.txt, sitemaps, llms.txt,
+// /.well-known/) are always included. A trailing slash matches a subtree;
+// match, when set, catches paths a prefix cannot (localized trees).
+func (s *Server) ConfigurePublicDocuments(prefixes []string, match func(path string) bool) {
+	s.documentPrefixes = append(s.documentPrefixes, prefixes...)
+	if match != nil {
+		s.documentMatcher = match
+	}
+}
+
+// ConfigureCrawlers sets the document budget per address and the crawler
+// budget per verified operator. Zero keeps a default (600 and 3,000 a minute).
+// verify=false serves every crawler as an ordinary visitor. The published IP
+// lists are fetched in the background while the server runs unless
+// CRAWLER_IP_REFRESH=off; DNS verification works without them for Google, Bing
+// and Apple.
+func (s *Server) ConfigureCrawlers(verify bool, documentPerAddress, crawlerPerOperator int, window time.Duration) {
+	s.crawlerVerify = verify
+	s.documentBudget = security.Budget{Requests: documentPerAddress, Window: window}
+	s.crawlerBudget = security.Budget{Requests: crawlerPerOperator, Window: window}
+}
+
+// TrafficStats reports rate-limit decisions per class (api, document, crawler,
+// exempt) since the handler was built.
+func (s *Server) TrafficStats() map[string]security.TrafficStats {
+	if s.trafficLimiter == nil {
+		return nil
+	}
+	return s.trafficLimiter.Stats()
 }
 
 // ConfigureCompression sets up HTTP response compression
@@ -549,11 +597,23 @@ func (s *Server) Handler() http.Handler {
 	handler = security.CORS(s.allowedOrigins)(handler)
 
 	if s.apiRateLimitEnabled {
-		if s.apiRedisClient != nil {
-			handler = security.NewRedisRateLimiter(s.apiRedisClient, s.apiRateLimitRequests, s.apiRateLimitWindow).Limit(handler)
-		} else {
-			handler = security.NewRateLimiter(s.apiRateLimitRequests, s.apiRateLimitWindow).Limit(handler)
+		if s.crawlerVerify && s.crawlerVerifier == nil {
+			s.crawlerVerifier = security.NewCrawlerVerifier(nil)
 		}
+		var verifier *security.CrawlerVerifier
+		if s.crawlerVerify {
+			verifier = s.crawlerVerifier
+		}
+		s.trafficLimiter = security.NewTrafficLimiter(security.TrafficLimits{
+			API:              security.Budget{Requests: s.apiRateLimitRequests, Window: s.apiRateLimitWindow},
+			Document:         s.documentBudget,
+			Crawler:          s.crawlerBudget,
+			DocumentPrefixes: s.documentPrefixes,
+			IsDocument:       s.documentMatcher,
+			Verifier:         verifier,
+			Redis:            s.apiRedisClient,
+		})
+		handler = s.trafficLimiter.Limit(handler)
 	}
 
 	// Authentication is installed whenever a JWT manager is configured:
@@ -679,6 +739,9 @@ func (s *Server) buildHTTPServer(addr string) *http.Server {
 
 func (s *Server) runServer(srv *http.Server, listener net.Listener, ctx context.Context) error {
 	errChan := make(chan error, 1)
+	if s.crawlerVerifier != nil && s.crawlerRefresh {
+		s.crawlerVerifier.StartRefresh(ctx)
+	}
 	wtCleanup := s.startWebTransport(listener.Addr().String(), srv.Handler)
 	if wtCleanup != nil {
 		defer wtCleanup()

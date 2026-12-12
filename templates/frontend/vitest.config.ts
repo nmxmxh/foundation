@@ -6,7 +6,10 @@ import path from 'path'
 const serial = process.env.FOUNDATION_VITEST_SERIAL !== '0'
 const maxWorkers = Number.parseInt(process.env.FOUNDATION_VITEST_WORKERS ?? '0', 10)
 const wywOptions = {
-  include: [/ui-minimal[\\/](ts[\\/])?src[\\/].*\.[jt]sx?(?:\?.*)?$/, /[\\/]src[\\/].*\.[jt]sx?(?:\?.*)?$/],
+  include: [
+    /ui-minimal[\\/](ts[\\/])?src[\\/].*\.[jt]sx?(?:\?.*)?$/,
+    /[\\/]src[\\/].*\.[jt]sx?(?:\?.*)?$/,
+  ],
   transformLibraries: true,
   prefixer: false,
   eval: { resolver: 'hybrid' as const },
@@ -33,6 +36,11 @@ export default defineConfig({
     // Styles are extracted at build time now, so tests that assert computed styles
     // need the emitted stylesheets applied in jsdom.
     css: true,
+    // wyw-in-js keeps extracted CSS in plugin memory and registers it only while
+    // it transforms a module. Vitest 5 reuses transformed modules from disk
+    // (fsModuleCache, default on), so a cached run imports *.wyw-in-js.css that
+    // no transform registered, and every styled test file fails to load.
+    fsModuleCache: false,
     fileParallelism: !serial,
     ...(Number.isFinite(maxWorkers) && maxWorkers > 0 ? { maxWorkers } : {}),
     setupFiles: ['./src/test/setup.ts'],

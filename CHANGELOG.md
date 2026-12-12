@@ -6,6 +6,7 @@ All notable changes to Foundation will be documented in this file.
 
 ### Security
 
+- **security**, **httpserver**: **breaking change.** `GetClientIP` read the leftmost `X-Forwarded-For` entry and trusted every peer, so a client could pick its own rate-limit key. It now walks the header from the right past trusted proxies (private, loopback, link-local, CGNAT and `TRUSTED_PROXY_CIDRS`) and ignores forwarding headers from any other peer. The server limiter is now `TrafficLimiter`: public documents (`ConfigurePublicDocuments`) get their own per-address budget, verified search and AI crawlers share one budget per operator (`ConfigureCrawlers`), `/robots.txt` is never limited, and every 429 carries `Retry-After`. A crawler is verified by its operator's published IP list or by reverse-then-forward DNS, never by user agent alone. The API budget and its key are unchanged. `Server.TrafficStats` reports decisions per class. See the 2026-12-11 advisory in `docs/security_practices.md`. Guards: `traffic_limiter_test.go`, `traffic_limit_test.go`.
 - **scaffold**: a generated `backend` project can build. Its `go.mod` replaces `runtime-sdk/go`, but the scaffold copied that module only with WASM. Each Go profile now vendors `foundation/runtime-sdk/go`. Rust and TypeScript still need `WITH_WASM`. An update without `WITH_WASM` metadata infers WASM from `foundation/runtime-sdk/rust`. Guard: `check-scaffold-smoke` runs `go vet ./...` on `full` and `backend` projects.
 - **httpserver**, **security**: **breaking change.** `/ws`, WebTransport, and `POST /v1/dispatch` now enforce the event's declared `HTTPRoute` RBAC policy (or derived capability fallback) inside `performDispatch` instead of skipping RBAC on `/ws` or ignoring route permissions on `/v1/dispatch`. Unauthenticated WebSocket and HTTP dispatches now clear client-supplied `user_id`, `organization_id`, `role_id`, and `session_id` metadata fields. Live `/ws` and WebTransport connections also enforce access-token expiration (`token_expired`), and `Server.isPublicPath` now uses `security.IsPublicPath` segment-boundary matching. Guards: `ws_auth_dispatch_test.go`.
 - **httpserver**, **wsrouting**: **breaking change.** A client could silence or remove the connection of another client. The server used the `connection_id` or `deviceId` query value as the registry key, so a second socket with a known value replaced the first one. The first socket then received no broadcasts, and the drain did not close it. A guest could do this without a token. The server now generates the key, and an unregister removes only its own entry. `connection_id` in the open acknowledgement and `ConnectionClosed.ConnectionID` now hold the generated ID. The query value stays a label for device targets, in `client_connection_id` and `ConnectionClosed.ClientConnectionID`. In `wsrouting`, a device now keeps all its connections, and the first user that signs in holds it. A guest or another user cannot take the route, remove it, or receive its targets. A device target reaches each connection of that user. `wsroute:unregister` is published only for the last local connection of a device. Registrations with one device ID and different users no longer share one Redis write. Guards: `ws_connection_identity_test.go` and `device_index_test.go`, which fail on the old code.
@@ -32,6 +33,11 @@ All notable changes to Foundation will be documented in this file.
 
 ### Fixed
 
+- hermes: the TTL sweep ran over every record on every apply, making writes
+  O(records) under the partition lock. It now runs at most every TTL/256
+  (capped at 30s); reads already skipped expired records.
+
+- **templates**: `frontend/vitest.config.ts` sets `fsModuleCache: false`. wyw-in-js registers extracted CSS only while it transforms a module, and Vitest 5 reuses transformed modules from disk by default, so a cached run imported `*.wyw-in-js.css` that nothing registered and every styled test file failed to load. `.env.example` documents `REAL_IP_TRUSTED_CIDRS`, which `start.sh` already reads. Both files are `force`-owned, so a project that had fixed them locally lost the fix on every `foundation-update`.
 - **httpserver**: the `wsroute:unregister` publish always failed on a client that checks its context, because the teardown cancels the connection context first. The publish now has its own context with a 2 second limit. `TestWSUnregisterPublishesRouteAfterTheConnectionContextEnds` fails on the old code.
 - **bootstrap**: `AdaptiveConcurrencyController` lost a slot for each handler panic, fell to its floor at 0.2% timeouts, counted the rate limiter wait as latency, let fast errors hide slow calls, and could leave waiters asleep beside free slots. Each has a guard that fails on the old code.
 - **runtime-sdk (TS)**: a shared render worker leaked a GPU device. An acquisition that a release had retired could settle the state of the next one, so the first device was released twice and the second never. The new guard fails on the old code.
@@ -43,6 +49,18 @@ All notable changes to Foundation will be documented in this file.
 
 ### Added
 
+- hermes: `Query.OrderBy` (+ `Ascending`) orders a columnar WHERE read by a
+  range-indexed field. With a limit the read walks the index from one end,
+  merging its copy-on-write layers, and stops at the limit: newest-N of 40k
+  rows went from 9.5 ms to 0.28 ms with 36× less allocation, equivalence-
+  tested against collect-and-sort.
+
+- hermes: `ProjectionSpec.EvictOldest` makes a projection a rolling window — at
+  `MaxRecords` or near `MaxBytes` it retires the oldest records (by UpdatedAt,
+  1/64 of capacity per pass) instead of refusing every new record with
+  `ErrProjectionLimit` until TTL frees room.
+
+- **redis**: optional `ScoreRangeClient` with `ZRevRangeByScore` and `ZRangeByScore(key, min, max, count)`: inclusive score windows, either bound open with ±Inf, on the memory, Redis and sharded drivers. A time-scored feed can be read as of T, since T, or from T forward. Paging the newest N by rank and filtering afterwards returns nothing once more than N members sit outside the window, which is the busy case. Optional, so `SortedSetClient` implementers are unaffected. Guards: `TestMemoryClientSortedSetScoreWindows`, `TestScoreWindowRendersRedisBounds`.
 - **hermes**: `Store.GetRecordWithin` waits a bounded time for a source version and then returns the local prior with `Stale` set. It gives read-your-writes on a replica. See `docs/hermes_read_modes.md`.
 - **sampling**: mergeable randomized quasi-Monte Carlo estimates. RMS error is 31x lower than plain sampling at 16,384 evaluations in 5 dimensions, and `TestStdErrIsHonest` checks the reported error.
 - **hermes**: `TestSelectKernelsMatchScalar` compares the AVX2 selection kernels with the scalar lane.

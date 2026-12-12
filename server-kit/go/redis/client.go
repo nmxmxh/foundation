@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -146,6 +147,24 @@ type SortedSetClient interface {
 // BumpRanked, which also applies the TTL and rank cap.
 type RankedCounterClient interface {
 	ZIncrBy(ctx context.Context, key string, delta float64, member string) (float64, error)
+}
+
+// ScoreRangeClient is the optional score-window read for ranked feeds.
+//
+// ZRevRange pages by rank, which answers "the newest N". A time-scored feed is
+// also asked questions about time: "the newest N as of T" (a delayed or as-of
+// reader), "the newest N since T", or "the first N at or after T" (joining
+// to an event). Paging by rank and filtering afterwards fails exactly when the
+// feed is busiest: if more than N members sit outside the window, every page is
+// filtered to nothing.
+//
+// Both bounds are inclusive; pass math.Inf(-1) or math.Inf(1) to leave one
+// open. ZRevRangeByScore returns highest score first with ZRevRange's tie
+// order; ZRangeByScore returns lowest first with ZRange's. count <= 0 or
+// minScore > maxScore selects nothing.
+type ScoreRangeClient interface {
+	ZRevRangeByScore(ctx context.Context, key string, minScore, maxScore float64, count int64) ([]string, error)
+	ZRangeByScore(ctx context.Context, key string, minScore, maxScore float64, count int64) ([]string, error)
 }
 
 // CoordinationBatchClient is the optional round-trip amortization surface for
@@ -1031,6 +1050,41 @@ func (c *memoryClient) ZCard(_ context.Context, key string) (int64, error) {
 	defer c.mu.RUnlock()
 	c.expireIfNeededLocked(qualified, time.Now())
 	return int64(len(c.zsets[qualified])), nil
+}
+
+func (c *memoryClient) ZRevRangeByScore(_ context.Context, key string, minScore, maxScore float64, count int64) ([]string, error) {
+	return c.zrangeByScore(c.qualify(key), minScore, maxScore, count, true), nil
+}
+
+func (c *memoryClient) ZRangeByScore(_ context.Context, key string, minScore, maxScore float64, count int64) ([]string, error) {
+	return c.zrangeByScore(c.qualify(key), minScore, maxScore, count, false), nil
+}
+
+// zrangeByScore walks the ascending order (score, then member) forwards or
+// backwards, so ties come back exactly as ZRange and ZRevRange order them.
+func (c *memoryClient) zrangeByScore(qualified string, minScore, maxScore float64, count int64, reverse bool) []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	c.expireIfNeededLocked(qualified, time.Now())
+	set := c.zsets[qualified]
+	if len(set) == 0 || count <= 0 || minScore > maxScore {
+		return []string{}
+	}
+	ascending := zsetAscending(set)
+	out := make([]string, 0, min(count, int64(len(ascending))))
+	for i := range ascending {
+		member := ascending[i]
+		if reverse {
+			member = ascending[len(ascending)-1-i]
+		}
+		if score := set[member]; score >= minScore && score <= maxScore {
+			out = append(out, member)
+			if int64(len(out)) == count {
+				break
+			}
+		}
+	}
+	return out
 }
 
 func (c *memoryClient) ZIncrBy(_ context.Context, key string, delta float64, member string) (float64, error) {
@@ -1995,6 +2049,42 @@ func (c *redisClient) ZCard(ctx context.Context, key string) (int64, error) {
 	return cardinality, err
 }
 
+func (c *redisClient) ZRevRangeByScore(ctx context.Context, key string, minScore, maxScore float64, count int64) ([]string, error) {
+	if count <= 0 || minScore > maxScore {
+		return []string{}, nil
+	}
+	startedAt := time.Now()
+	members, err := c.client.ZRevRangeByScore(ctx, c.qualify(key), scoreWindow(minScore, maxScore, count)).Result()
+	recordRedisOperation("zrevrangebyscore", startedAt, err)
+	return members, err
+}
+
+func (c *redisClient) ZRangeByScore(ctx context.Context, key string, minScore, maxScore float64, count int64) ([]string, error) {
+	if count <= 0 || minScore > maxScore {
+		return []string{}, nil
+	}
+	startedAt := time.Now()
+	members, err := c.client.ZRangeByScore(ctx, c.qualify(key), scoreWindow(minScore, maxScore, count)).Result()
+	recordRedisOperation("zrangebyscore", startedAt, err)
+	return members, err
+}
+
+// scoreWindow renders inclusive bounds in Redis syntax; infinities become
+// -inf/+inf rather than strconv's "-Inf", which Redis rejects.
+func scoreWindow(minScore, maxScore float64, count int64) *goredis.ZRangeBy {
+	bound := func(v float64) string {
+		switch {
+		case math.IsInf(v, -1):
+			return "-inf"
+		case math.IsInf(v, 1):
+			return "+inf"
+		default:
+			return strconv.FormatFloat(v, 'f', -1, 64)
+		}
+	}
+	return &goredis.ZRangeBy{Min: bound(minScore), Max: bound(maxScore), Count: count}
+}
+
 func (c *redisClient) ZIncrBy(ctx context.Context, key string, delta float64, member string) (float64, error) {
 	start := time.Now()
 	score, err := c.client.ZIncrBy(ctx, c.qualify(key), delta, member).Result()
@@ -2325,6 +2415,14 @@ func (c *shardedClient) ZRemRangeByRank(ctx context.Context, key string, start, 
 
 func (c *shardedClient) ZCard(ctx context.Context, key string) (int64, error) {
 	return c.shard(key).ZCard(ctx, key)
+}
+
+func (c *shardedClient) ZRevRangeByScore(ctx context.Context, key string, minScore, maxScore float64, count int64) ([]string, error) {
+	return c.shard(key).ZRevRangeByScore(ctx, key, minScore, maxScore, count)
+}
+
+func (c *shardedClient) ZRangeByScore(ctx context.Context, key string, minScore, maxScore float64, count int64) ([]string, error) {
+	return c.shard(key).ZRangeByScore(ctx, key, minScore, maxScore, count)
 }
 
 func (c *shardedClient) ZIncrBy(ctx context.Context, key string, delta float64, member string) (float64, error) {

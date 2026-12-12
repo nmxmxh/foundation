@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/domainerr"
@@ -40,6 +41,7 @@ func (rl *RedisRateLimiter) Limit(next http.Handler) http.Handler {
 
 		ip := GetClientIP(r)
 		if !rl.Allow(r.Context(), ip) {
+			w.Header().Set("Retry-After", strconv.Itoa(max(1, int(rl.window/time.Second))))
 			domainerr.WriteHTTP(w, domainerr.RateLimited("rate_limit_exceeded", "rate limit exceeded"), domainerr.ResponseOptions{})
 			return
 		}

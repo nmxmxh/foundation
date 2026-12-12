@@ -1,9 +1,11 @@
 package hermes
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,7 +34,7 @@ func (p *partition) applyBatchObserving(ctx context.Context, events []Event, obs
 	result := ApplyResult{Epoch: p.epoch.Load()}
 	registry := p.activeRegistry()
 	publisher := newIndexPublisher()
-	p.evictExpiredLocked(registry, publisher, observe)
+	p.reclaimLocked(registry, publisher, observe, len(events))
 	var eventErrs error
 	for _, event := range events {
 		if err := ctxErr(ctx); err != nil {
@@ -81,7 +83,7 @@ func (p *partition) applyRecords(ctx context.Context, sourcePrefix string, baseV
 	defer p.publishing.Store(false)
 	registry := p.activeRegistry()
 	publisher := newIndexPublisher()
-	p.evictExpiredLocked(registry, publisher, observe)
+	p.reclaimLocked(registry, publisher, observe, len(records))
 	result := ApplyResult{Epoch: p.epoch.Load()}
 	var eventErrs error
 	for i, rec := range records {
@@ -439,11 +441,33 @@ func (p *partition) rememberTombstoneLocked(key string, source string, version u
 // version, so an observer can order it against a write it has already seen.
 //
 // The sweep is bounded by MaxRecords, not by any tenant-supplied length.
+// reclaimLocked frees room before a batch of incoming applies: the TTL sweep,
+// then, for an EvictOldest projection, enough of the oldest records that the
+// batch fits.
+func (p *partition) reclaimLocked(registry *partitionRegistry, publisher *indexPublisher, observe func(AppliedMutation), incoming int) {
+	p.evictExpiredLocked(registry, publisher, observe)
+	if p.spec.EvictOldest {
+		p.evictOldestLocked(registry, publisher, observe, incoming)
+	}
+}
+
+// expiryScanInterval is how often the TTL sweep may run: 1/256 of the TTL,
+// capped at 30s, so a record outlives its TTL in memory by under 0.4% of it
+// (reads never see it) and a 24h projection sweeps twice a minute, not on
+// every apply.
+func expiryScanInterval(ttl time.Duration) time.Duration {
+	return min(ttl/256, 30*time.Second)
+}
+
 func (p *partition) evictExpiredLocked(registry *partitionRegistry, publisher *indexPublisher, observe func(AppliedMutation)) {
 	if p.spec.TTL <= 0 {
 		return
 	}
 	now := time.Now()
+	if !p.lastExpiryScan.IsZero() && now.Sub(p.lastExpiryScan) < expiryScanInterval(p.spec.TTL) {
+		return
+	}
+	p.lastExpiryScan = now
 	registry.records.Range(func(k, v any) bool {
 		cell, ok := v.(*recordCell)
 		if !ok || cell == nil {
@@ -468,6 +492,71 @@ func (p *partition) evictExpiredLocked(registry *partitionRegistry, publisher *i
 		return true
 	})
 }
+
+// evictOldestLocked retires the oldest records (by UpdatedAt, then version)
+// when the incoming batch would not fit. It frees 1/64 of capacity beyond what
+// is needed, so the O(records) scan that finds them runs once per ~MaxRecords/64
+// inserts rather than on every one.
+func (p *partition) evictOldestLocked(registry *partitionRegistry, publisher *indexPublisher, observe func(AppliedMutation), incoming int) {
+	maxRecords := int64(p.spec.MaxRecords)
+	byteCeiling := p.spec.MaxBytes - p.spec.MaxBytes/64
+	overRecords := p.records.Load() + int64(incoming) - maxRecords
+	overBytes := p.bytes.Load() - byteCeiling
+	if overRecords <= 0 && overBytes <= 0 {
+		return
+	}
+	// Only the limit that is exceeded sets a target; asking for byte slack when
+	// only the record count is over would retire far more than 1/64.
+	var wantRecords, wantBytes int64
+	if overRecords > 0 {
+		wantRecords = overRecords + max(maxRecords/64, 1)
+	}
+	if overBytes > 0 {
+		wantBytes = overBytes + p.spec.MaxBytes/64
+	}
+
+	type candidate struct {
+		key   string
+		entry *recordEntry
+	}
+	candidates := make([]candidate, 0, p.records.Load())
+	registry.records.Range(func(k, v any) bool {
+		if cell, ok := v.(*recordCell); ok && cell != nil {
+			if entry := cell.ptr.Load(); entry != nil {
+				candidates = append(candidates, candidate{key: k.(string), entry: entry})
+			}
+		}
+		return true
+	})
+	slices.SortFunc(candidates, func(a, b candidate) int {
+		if c := a.entry.record.UpdatedAt.Compare(b.entry.record.UpdatedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.entry.version, b.entry.version)
+	})
+	var freedRecords, freedBytes int64
+	for _, c := range candidates {
+		if freedRecords >= wantRecords && freedBytes >= wantBytes {
+			break
+		}
+		p.removeIndexesLocked(publisher, registry, c.key, c.entry.record)
+		if cell, ok := registry.records.Load(c.key); ok {
+			cell.(*recordCell).ptr.Store(nil)
+		}
+		p.records.Add(-1)
+		p.bytes.Add(-c.entry.bytes)
+		p.rememberTombstoneLocked(c.key, capacityEvictionSource, c.entry.version)
+		freedRecords++
+		freedBytes += c.entry.bytes
+		if observe != nil {
+			observe(AppliedMutation{Operation: OperationDelete, Record: copyRecord(c.entry.record), Version: c.entry.version})
+		}
+	}
+}
+
+// capacityEvictionSource marks a delete that hermes produced by retiring the
+// oldest record of a full EvictOldest projection.
+const capacityEvictionSource = "hermes:capacity"
 
 // ttlExpirySource marks a delete that hermes produced by retiring a record on
 // TTL rather than by accepting a source event.

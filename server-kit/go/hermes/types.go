@@ -45,10 +45,15 @@ type ProjectionSpec struct {
 	// ColumnarPK optionally specifies the primary key column name for automatic
 	// or on-demand ColumnarTable indexing. If set, GetColumnarView and point reads
 	// can use the sealed Arrow table directly.
-	ColumnarPK       string
-	ColumnarFields   []string
-	MaxRecords       int
-	MaxBytes         int64
+	ColumnarPK     string
+	ColumnarFields []string
+	MaxRecords     int
+	MaxBytes       int64
+	// EvictOldest makes the projection a rolling window: at MaxRecords or near
+	// MaxBytes it retires its oldest records (by UpdatedAt) to admit new ones,
+	// instead of refusing every new record with ErrProjectionLimit until TTL
+	// frees room. Eviction is amortised: each pass frees 1/64 of capacity.
+	EvictOldest      bool
 	MaxIndexes       int
 	MaxRangeIndexes  int
 	MaxTombstones    int
@@ -75,6 +80,14 @@ type Query struct {
 	OrganizationID string
 	Limit          int
 	Plan           QueryPlan
+	// OrderBy names a RangeIndexedFields field to order a columnar WHERE read
+	// by, in place of the canonical UpdatedAt order. With a Limit the read
+	// walks that index from one end and stops at Limit: an ordered top-N in
+	// O(Limit + index depth) instead of collecting and sorting every match —
+	// the time-series "newest N up to a cutoff" read. Records without the
+	// field are not returned. Descending unless Ascending.
+	OrderBy   string
+	Ascending bool
 }
 
 type QueryPlan struct {

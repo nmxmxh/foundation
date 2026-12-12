@@ -4,6 +4,8 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"net/netip"
+	"os"
 	stdpath "path"
 	"strings"
 	"sync"
@@ -565,6 +567,8 @@ func cleanIP(raw string) string {
 }
 
 // TrustedProxyFunc evaluates whether a remote address belongs to a trusted proxy.
+// It is called with the connection's remote address (host:port) and with bare
+// IPs from X-Forwarded-For, so match on the host part.
 type TrustedProxyFunc func(remoteAddr string) bool
 
 var (
@@ -573,10 +577,57 @@ var (
 )
 
 // SetTrustedProxyChecker configures a global validator for reverse proxy trust.
+// With none set, loopback, private, link-local and carrier-grade NAT addresses
+// are trusted, plus any CIDRs in TRUSTED_PROXY_CIDRS (comma-separated). That
+// covers a proxy on the same host or container network (Traefik, nginx). A CDN
+// in front, such as Cloudflare, has public addresses: name its ranges there.
 func SetTrustedProxyChecker(fn TrustedProxyFunc) {
 	trustedProxyLock.Lock()
 	defer trustedProxyLock.Unlock()
 	globalTrustedProxyCheck = fn
+}
+
+var (
+	cgnatPrefix       = netip.MustParsePrefix("100.64.0.0/10")
+	envTrustedProxies = sync.OnceValue(func() []netip.Prefix {
+		return parseTrustedCIDRs(os.Getenv("TRUSTED_PROXY_CIDRS"))
+	})
+)
+
+// parseTrustedCIDRs reads a comma-separated list of prefixes or addresses.
+// Entries that parse as neither are skipped.
+func parseTrustedCIDRs(list string) []netip.Prefix {
+	var out []netip.Prefix
+	for _, raw := range strings.Split(list, ",") {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if p, err := netip.ParsePrefix(raw); err == nil {
+			out = append(out, p.Masked())
+		} else if a, err := netip.ParseAddr(raw); err == nil {
+			out = append(out, netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen()))
+		}
+	}
+	return out
+}
+
+// defaultTrustedProxy reports whether ip belongs to our own network edge.
+func defaultTrustedProxy(ip string) bool {
+	addr, err := netip.ParseAddr(cleanIP(ip))
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || cgnatPrefix.Contains(addr) {
+		return true
+	}
+	for _, p := range envTrustedProxies() {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 func isTrustedPeer(remoteAddr string) bool {
@@ -584,25 +635,52 @@ func isTrustedPeer(remoteAddr string) bool {
 	fn := globalTrustedProxyCheck
 	trustedProxyLock.RUnlock()
 	if fn == nil {
-		return true
+		return defaultTrustedProxy(remoteAddr)
 	}
 	return fn(remoteAddr)
 }
 
+// GetClientIP returns the address of the client that reached our edge.
+//
+// Forwarding headers are read only when the connection comes from a trusted
+// proxy, and X-Forwarded-For is read from the right: each proxy appends the
+// address it received from, so the rightmost address that is not one of our
+// own proxies is the client our edge saw. Entries to its left were written by
+// the client and prove nothing; reading the leftmost let anyone choose their
+// own rate-limit key, or claim a crawler's address.
 func GetClientIP(r *http.Request) string {
 	if r == nil {
 		return ""
 	}
-	if isTrustedPeer(r.RemoteAddr) {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			first, _, _ := strings.Cut(xff, ",")
-			return cleanIP(strings.TrimSpace(first))
+	peer := cleanIP(strings.TrimSpace(r.RemoteAddr))
+	if !isTrustedPeer(r.RemoteAddr) {
+		return peer
+	}
+	if hops := forwardedHops(r.Header.Values("X-Forwarded-For")); len(hops) > 0 {
+		for i := len(hops) - 1; i >= 0; i-- {
+			if !isTrustedPeer(hops[i]) {
+				return hops[i]
+			}
 		}
-		if realIP := r.Header.Get("X-Real-IP"); realIP != "" {
-			return cleanIP(strings.TrimSpace(realIP))
+		return hops[0]
+	}
+	if realIP := r.Header.Get("X-Real-IP"); realIP != "" {
+		return cleanIP(strings.TrimSpace(realIP))
+	}
+	return peer
+}
+
+// forwardedHops flattens every X-Forwarded-For header, in order.
+func forwardedHops(values []string) []string {
+	var hops []string
+	for _, v := range values {
+		for _, part := range strings.Split(v, ",") {
+			if ip := cleanIP(part); ip != "" {
+				hops = append(hops, ip)
+			}
 		}
 	}
-	return cleanIP(strings.TrimSpace(r.RemoteAddr))
+	return hops
 }
 
 type contextKey string

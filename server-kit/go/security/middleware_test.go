@@ -516,9 +516,12 @@ func TestRateLimiterClientIPAndFingerprintFallbacks(t *testing.T) {
 		t.Fatalf("unexpected api key fingerprint: %q", got)
 	}
 
+	// Behind our own proxy, the rightmost address the proxy did not add is the
+	// client; the leftmost was written by the client.
 	req = httptest.NewRequest(http.MethodGet, "https://api.example.com/v1/orders", nil)
+	req.RemoteAddr = "10.0.0.2:41000"
 	req.Header.Set("X-Forwarded-For", "198.51.100.1, 198.51.100.2")
-	if got := GetClientIP(req); got != "198.51.100.1" {
+	if got := GetClientIP(req); got != "198.51.100.2" {
 		t.Fatalf("unexpected xff client ip: %q", got)
 	}
 	req.Header.Del("X-Forwarded-For")

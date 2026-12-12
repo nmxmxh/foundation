@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"hash/fnv"
+	"math"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -1286,5 +1287,75 @@ func TestMemoryClientExtendedOperations(t *testing.T) {
 	deleted, err := adminClient.DeletePattern(ctx, "pat:*", 10)
 	if err != nil || len(deleted) != 2 {
 		t.Fatalf("DeletePattern failed: %v, %v", deleted, err)
+	}
+}
+
+// A time-scored feed is asked about windows: the newest N as of T, the newest
+// N since T, the first N at or after T. Paging the newest N by rank and
+// filtering afterwards returns nothing whenever more than N members sit outside
+// the window, which is the busy-feed case these reads exist for.
+func TestMemoryClientSortedSetScoreWindows(t *testing.T) {
+	ctx := context.Background()
+	client := NewMemoryClient("windows")
+	zc := client.(SortedSetClient)
+	reader, ok := client.(ScoreRangeClient)
+	if !ok {
+		t.Fatal("memory client must implement ScoreRangeClient")
+	}
+	const key = "feed:windows"
+	for i := 1; i <= 50; i++ {
+		if _, err := zc.ZAdd(ctx, key, float64(i), fmt.Sprintf("m%02d", i)); err != nil {
+			t.Fatalf("ZAdd: %v", err)
+		}
+	}
+	// A tie at a bound: order must match ZRange/ZRevRange (member ascending).
+	if _, err := zc.ZAdd(ctx, key, 10, "m10b"); err != nil {
+		t.Fatalf("ZAdd: %v", err)
+	}
+	inf := math.Inf(1)
+	cases := []struct {
+		name     string
+		reverse  bool
+		min, max float64
+		count    int64
+		want     []string
+	}{
+		{"newest as of 10", true, math.Inf(-1), 10, 3, []string{"m10b", "m10", "m09"}},
+		{"newest since 48", true, 48, inf, 10, []string{"m50", "m49", "m48"}},
+		{"newest inside [20,22]", true, 20, 22, 10, []string{"m22", "m21", "m20"}},
+		{"first at or after 10", false, 10, inf, 3, []string{"m10", "m10b", "m11"}},
+		{"nothing below the floor", true, math.Inf(-1), 0.5, 10, []string{}},
+		{"inverted window", true, 20, 10, 10, []string{}},
+		{"count zero", false, math.Inf(-1), inf, 0, []string{}},
+	}
+	for _, tc := range cases {
+		read := reader.ZRangeByScore
+		if tc.reverse {
+			read = reader.ZRevRangeByScore
+		}
+		got, err := read(ctx, key, tc.min, tc.max, tc.count)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if fmt.Sprint(got) != fmt.Sprint(tc.want) {
+			t.Errorf("%s = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	// The unbounded reverse window is ZRevRange.
+	all, _ := reader.ZRevRangeByScore(ctx, key, math.Inf(-1), inf, 5)
+	top, _ := zc.ZRevRange(ctx, key, 0, 4)
+	if fmt.Sprint(all) != fmt.Sprint(top) {
+		t.Errorf("open window %v differs from ZRevRange %v", all, top)
+	}
+}
+
+// Redis rejects strconv's "+Inf"; open bounds must render as -inf/+inf.
+func TestScoreWindowRendersRedisBounds(t *testing.T) {
+	w := scoreWindow(math.Inf(-1), math.Inf(1), 7)
+	if w.Min != "-inf" || w.Max != "+inf" || w.Count != 7 {
+		t.Fatalf("open window = %+v", w)
+	}
+	if w := scoreWindow(1.5, 1765540000.25, 1); w.Min != "1.5" || w.Max != "1765540000.25" {
+		t.Fatalf("finite window = %+v", w)
 	}
 }

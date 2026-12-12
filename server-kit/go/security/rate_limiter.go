@@ -1,7 +1,9 @@
 package security
 
 import (
+	"math"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -75,6 +77,7 @@ func (rl *RateLimiter) Limit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fingerprint := requestFingerprint(r)
 		if !rl.Allow(fingerprint) {
+			w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(float64(rl.bucketWidth)/float64(time.Second))))))
 			domainerr.WriteHTTP(w, domainerr.RateLimited("rate_limit_exceeded", "rate limit exceeded"), domainerr.ResponseOptions{})
 			return
 		}

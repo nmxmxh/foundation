@@ -623,9 +623,15 @@ func (p *partition) getColumnarBatchWhere(ctx context.Context, arena *scratch.Ar
 
 	// Collect with the limit lifted: an early-stopped candidate walk would
 	// truncate before filtering and break WHERE-then-LIMIT semantics.
+	registry := p.activeRegistry()
+	if entries, ok, err := p.collectOrderedEntries(ctx, registry, query, predicates); ok || err != nil {
+		if err != nil {
+			return nil, err
+		}
+		return buildRecordBatchWithArena(fields, entries, arena)
+	}
 	collectQuery := query
 	collectQuery.Limit = 0
-	registry := p.activeRegistry()
 	var entries []*recordEntry
 	var err error
 	if plan, ok := p.bestRangeCandidatePlan(registry, collectQuery, predicates); ok {
