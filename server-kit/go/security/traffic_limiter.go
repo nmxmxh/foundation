@@ -12,6 +12,7 @@ import (
 
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/domainerr"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/redis"
+	"golang.org/x/sys/cpu"
 )
 
 // TrafficLimiter applies a separate budget to each kind of request, so neither
@@ -36,6 +37,8 @@ type TrafficLimiter struct {
 	apiKey                 func(*http.Request) string
 	isDocument             func(path string) bool
 	verifier               *CrawlerVerifier
+	// Separate immutable configuration from hot per-class atomic counters.
+	_ cpu.CacheLinePad
 
 	stats [trafficClassCount]classStats
 }
@@ -64,7 +67,12 @@ func (c TrafficClass) String() string {
 	}
 }
 
-type classStats struct{ allowed, refused atomic.Uint64 }
+type classStats struct {
+	allowed atomic.Uint64
+	refused atomic.Uint64
+	// Pad each traffic class to isolate concurrent counter updates across cores.
+	_ cpu.CacheLinePad
+}
 
 // TrafficStats counts decisions for one class.
 type TrafficStats struct {

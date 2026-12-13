@@ -898,6 +898,42 @@ Not confirmed, or corrected:
 NOTE: Apple Silicon ramps clocks up from idle. It does not down-bin under a board power cap during a `60 s` soak.
 The measured limits on this machine are the performance-core count and host spin that takes CPU from co-located goroutines.
 
+### CPU and Memory Mechanical Sympathy Pass (2026-12-13)
+
+Measured warm (`-count=3 -benchmem`) on Apple M1 Pro (`darwin/arm64`, 6 performance cores and 2 efficiency cores, 128-byte cache lines, Go 1.26).
+Owning practice: [memory_cpu_sympathy_practices.md](memory_cpu_sympathy_practices.md).
+
+Command:
+
+```bash
+cd server-kit/go && go test -run=^$ -bench='BenchmarkRateLimiterAllow_HotKey|BenchmarkRateLimiterAllow_ManyKeysParallel|BenchmarkRateLimiterAllow_DisjointShardsParallel|BenchmarkTrafficLimiter_ParallelMixedClasses|BenchmarkAdaptiveLimiter_AllowRelease|BenchmarkRecordLatency_SteadyState|BenchmarkSnapshot_FullLatencyRing|BenchmarkCollector_HotPaths|BenchmarkHermesConcurrentReadWrite|BenchmarkScratchArena_64B|BenchmarkScratchArena_AllocAligned64B' -benchmem -count=3 ./security ./bootstrap ./wsmetrics ./observability ./hermes ./scratch
+```
+
+| Package / Benchmark | Before (`-count=3` range) | After (`-count=3` range) | Heap (`B/op`, `allocs/op`) | Change |
+| :--- | :--- | :--- | :--- | :--- |
+| `security` `RateLimiterAllow_HotKey` | `49.05–49.28 ns/op` | `49.11–49.55 ns/op` | `0 B, 0 -> 0 B, 0` | Single-core parity preserved |
+| `security` `RateLimiterAllow_ManyKeysParallel` | `89.31–93.21 ns/op` | `70.01–95.03 ns/op` (`70.0–77.1` warm runs 2–3) | `0 B, 0 -> 0 B, 0` | Lockstep key collisions still share locks; shard RFO removed |
+| `security` `RateLimiterAllow_DisjointShardsParallel` | `56.63–60.16 ns/op` | `11.90–14.46 ns/op` | `0 B, 0 -> 0 B, 0` | `~4.8x` faster (`-79%`), `cpu.CacheLinePad` per shard |
+| `security` `TrafficLimiter_ParallelMixedClasses` | `31.05–32.64 ns/op` | `24.74–26.98 ns/op` | `10 B, 0 -> 9–11 B, 0` | `~1.24x` faster, padded `classStats` |
+| `bootstrap` `AdaptiveLimiter_AllowRelease` | `20.85–21.34 ns/op` | `18.01–19.59 ns/op` | `0 B, 0 -> 0 B, 0` | `-13%` single-goroutine |
+| `bootstrap` `AdaptiveLimiter_AllowReleaseParallel` | `358.4–375.0 ns/op` | `258.6–262.8 ns/op` | `0 B, 0 -> 0 B, 0` | `~1.4x` faster (`-29%`), cadence padding + no-op EWMA CAS skip |
+| `bootstrap` `AdaptiveLimiter_AllowReleaseParallelVaryingLatency` | — | `195.0–209.3 ns/op` | `0 B, 0` | New varying-latency contention baseline |
+| `hermes` `HermesConcurrentReadWrite` | `145.7–160.1 ns/op` | `77.14–82.07 ns/op` | `79–82 B, 3 -> 69–72 B, 3` | `~1.9x` faster (`-48%`), COW `projectionsSnap` + `partition` split |
+| `hermes` `HermesConcurrentReadWrite_PrebuiltKeys` | `133.5–140.9 ns/op` | `54.06–57.47 ns/op` | `62–64 B, 1 -> 45–49 B, 1` | `~2.4x` faster (`-59%`) |
+| `wsmetrics` `RecordLatency_SteadyState` | `21.99–24.95 ns/op` | `19.77–20.77 ns/op` | `22 B, 0 -> 0 B, 0` | Eliminated periodic slice growth churn via fixed ring |
+| `wsmetrics` `Snapshot_FullLatencyRing` | `371,763–375,131 ns/op` | `12,131–12,861 ns/op` | `8192 B, 1 -> 8192 B, 1` | `~30x` faster (`-96.7%`), `slices.Sort` replaces O(N^2) sort |
+| `observability` `Collector_HotPaths/HTTPRequest` | `53.90–58.80 ns/op` | `28.13–28.50 ns/op` | `24 B, 1 -> 0 B, 0` | `~2.0x` faster, composite `httpRequestKey` |
+| `observability` `Collector_HotPaths/Dispatch` | `57.32–59.34 ns/op` | `41.70–41.96 ns/op` | `48 B, 1 -> 0 B, 0` | `~1.4x` faster, composite `opStateKey` |
+| `observability` `Collector_HotPaths/Worker` | `51.64–53.67 ns/op` | `29.54–31.10 ns/op` | `24 B, 1 -> 0 B, 0` | `~1.7x` faster, composite `tripleKey` |
+| `observability` `Collector_HotPaths/Concurrency` | `50.63–54.21 ns/op` | `29.24–30.21 ns/op` | `32 B, 1 -> 0 B, 0` | `~1.8x` faster, composite `tripleKey` |
+| `observability` `Collector_HotPaths/ConcurrencyGauge` | `39.82–41.35 ns/op` | `29.72–30.47 ns/op` | `16 B, 1 -> 0 B, 0` | `~1.35x` faster, composite `opStateKey` |
+| `observability` `Collector_HotPaths/ConcurrencyDuration` | `59.91–62.56 ns/op` | `49.67–49.90 ns/op` | `24 B, 1 -> 0 B, 0` | `~1.24x` faster, composite `tripleKey` |
+| `scratch` `ScratchArena_64B` | `2.967–3.272 ns/op` | `2.969–2.986 ns/op` | `0 B, 0 -> 0 B, 0` | Unchanged |
+| `scratch` `ScratchArena_AllocAligned64B` | — | `3.969–4.051 ns/op` | `0 B, 0` | New 64-byte aligned arena baseline |
+
+NOTE: `AdaptiveConcurrencyController.tryAcquire` intentionally kept its CAS loop instead of switching to add-then-rollback.
+Add-then-rollback can transiently raise `inflight` above `limit`, breaking `wakeNext` liveness and `Stats().Inflight <= Stats().Limit`.
+
 ## Guardrails
 
 1. Same-process hot dispatch must stay allocation-free.

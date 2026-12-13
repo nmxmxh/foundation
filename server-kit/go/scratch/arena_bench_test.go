@@ -56,6 +56,19 @@ func BenchmarkScratchArena_64B(b *testing.B) {
 	}
 }
 
+func BenchmarkScratchArena_AllocAligned64B(b *testing.B) {
+	arena := New(64 * 1024)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; b.Loop(); i++ {
+		if arena.Available() < 128 {
+			arena.Reset()
+		}
+		buf, _ := arena.AllocAligned(64, 64)
+		sinkByteSlice = buf
+	}
+}
+
 func BenchmarkHeapAlloc_4KB(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()

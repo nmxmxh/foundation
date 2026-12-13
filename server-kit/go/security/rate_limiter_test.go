@@ -3,9 +3,13 @@ package security
 import (
 	"fmt"
 	"math/rand/v2"
+	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/cpu"
 )
 
 // TestRateLimiterNeverExceedsLimitInAnyWindow checks the sliding window against
@@ -95,6 +99,22 @@ func TestRateLimiterAllowDoesNotAllocateForKnownKeys(t *testing.T) {
 	}
 }
 
+// TestRateLimiterCacheLineIsolation prevents false sharing between shards and config.
+// Sabotage: removing cpu.CacheLinePad from rateShard or RateLimiter fails this test.
+func TestRateLimiterCacheLineIsolation(t *testing.T) {
+	padSize := reflect.TypeFor[cpu.CacheLinePad]().Size()
+	if got := reflect.TypeFor[rateShard]().Size(); got < padSize {
+		t.Fatalf("rateShard size = %d bytes, want >= %d", got, padSize)
+	}
+	shardsField, ok := reflect.TypeFor[RateLimiter]().FieldByName("shards")
+	if !ok {
+		t.Fatal("RateLimiter missing shards field")
+	}
+	if shardsField.Offset < padSize {
+		t.Fatalf("RateLimiter.shards offset = %d, want >= %d", shardsField.Offset, padSize)
+	}
+}
+
 func BenchmarkRateLimiterAllow_HotKey(b *testing.B) {
 	rl := NewRateLimiter(200, time.Minute)
 	b.ReportAllocs()
@@ -115,6 +135,35 @@ func BenchmarkRateLimiterAllow_ManyKeysParallel(b *testing.B) {
 		for pb.Next() {
 			rl.Allow(keys[i&(len(keys)-1)])
 			i++
+		}
+	})
+}
+
+func BenchmarkRateLimiterAllow_DisjointShardsParallel(b *testing.B) {
+	rl := NewRateLimiter(1_000_000, time.Minute)
+	shardKeys := make([]string, rateLimiterShards)
+	found := 0
+	for n := 0; found < rateLimiterShards; n++ {
+		k := fmt.Sprintf("shard-key-%d", n)
+		target := rl.shardFor(k)
+		for idx := range rl.shards {
+			if &rl.shards[idx] == target && shardKeys[idx] == "" {
+				shardKeys[idx] = k
+				found++
+				break
+			}
+		}
+	}
+	for _, k := range shardKeys {
+		rl.Allow(k)
+	}
+	var workerID atomic.Uint64
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		key := shardKeys[int(workerID.Add(1)-1)%rateLimiterShards]
+		for pb.Next() {
+			rl.Allow(key)
 		}
 	})
 }

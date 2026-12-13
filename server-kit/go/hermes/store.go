@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -11,9 +12,15 @@ import (
 	"time"
 
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/database"
+	"golang.org/x/sys/cpu"
 )
 
 type Store struct {
+	// Publish immutable projection map snapshots for lock-free reads.
+	projectionsSnap atomic.Pointer[map[string]*partition]
+	obsCount        atomic.Int64
+	_               cpu.CacheLinePad
+
 	mu          sync.RWMutex
 	projections map[string]*partition
 
@@ -81,18 +88,18 @@ func (s *Store) Observe(fn AppliedBatchObserver) func() {
 	s.obsSeq++
 	id := s.obsSeq
 	s.observers[id] = fn
+	s.obsCount.Store(int64(len(s.observers)))
 	s.obsMu.Unlock()
 	return func() {
 		s.obsMu.Lock()
 		delete(s.observers, id)
+		s.obsCount.Store(int64(len(s.observers)))
 		s.obsMu.Unlock()
 	}
 }
 
 func (s *Store) hasObservers() bool {
-	s.obsMu.RLock()
-	defer s.obsMu.RUnlock()
-	return len(s.observers) > 0
+	return s.obsCount.Load() > 0
 }
 
 // collector returns an apply observe callback that appends accepted mutations to
@@ -123,13 +130,18 @@ func (s *Store) notify(projection string, mutations []AppliedMutation) {
 }
 
 type partition struct {
-	spec       ProjectionSpec
-	mu         sync.Mutex
-	epoch      atomic.Uint64
-	watermark  atomic.Uint64
-	registry   atomic.Pointer[partitionRegistry]
-	publishing atomic.Bool
-	horizon    horizonGate
+	// Place read-hot fields first on dedicated cache lines for shared reads.
+	registry       atomic.Pointer[partitionRegistry]
+	publishing     atomic.Bool
+	sealedColumnar atomic.Pointer[map[sealedColumnarKey]*sealedColumnarEntry]
+	spec           ProjectionSpec
+	_              cpu.CacheLinePad
+
+	// Isolate writer-mutated state from concurrent lock-free readers.
+	mu        sync.Mutex
+	epoch     atomic.Uint64
+	watermark atomic.Uint64
+	horizon   horizonGate
 
 	tombstones map[string]tombstoneEntry
 	tombOrder  []string
@@ -152,10 +164,8 @@ type partition struct {
 	rejectedApplies  atomic.Int64
 	indexCompactions atomic.Int64
 
-	// sealedColumnar maps a tenant-scoped key to a sealed table. Copy-on-write: readers load
-	// without locks, and writers replace the whole map under sealedMu.
-	sealedColumnar atomic.Pointer[map[sealedColumnarKey]*sealedColumnarEntry]
-	sealedMu       sync.Mutex
+	// sealedMu serializes copy-on-write replacements of sealedColumnar.
+	sealedMu sync.Mutex
 }
 
 type partitionRegistry struct {
@@ -270,10 +280,12 @@ type indexSnapshot struct {
 }
 
 func NewStore(specs ...ProjectionSpec) (*Store, error) {
+	empty := map[string]*partition{}
 	store := &Store{
 		projections:    map[string]*partition{},
 		maxProjections: defaultMaxProjections,
 	}
+	store.projectionsSnap.Store(&empty)
 	for _, spec := range specs {
 		if err := store.Register(spec); err != nil {
 			return nil, err
@@ -289,6 +301,9 @@ func (s *Store) Register(spec ProjectionSpec) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.projections == nil {
+		s.projections = map[string]*partition{}
+	}
 	if _, exists := s.projections[normalized.Name]; exists {
 		return nil
 	}
@@ -296,6 +311,8 @@ func (s *Store) Register(spec ProjectionSpec) error {
 		return fmt.Errorf("%w: store already holds the maximum of %d projections", ErrProjectionLimit, s.maxProjectionsLocked())
 	}
 	s.projections[normalized.Name] = newPartition(normalized)
+	snap := maps.Clone(s.projections)
+	s.projectionsSnap.Store(&snap)
 	return nil
 }
 
@@ -470,9 +487,11 @@ func (s *Store) ForEachView(ctx context.Context, projection string, query Query,
 
 func (s *Store) partition(name string) (*partition, error) {
 	name = strings.TrimSpace(name)
-	s.mu.RLock()
-	part, ok := s.projections[name]
-	s.mu.RUnlock()
+	snap := s.projectionsSnap.Load()
+	if snap == nil {
+		return nil, ErrProjectionNotFound
+	}
+	part, ok := (*snap)[name]
 	if !ok {
 		return nil, ErrProjectionNotFound
 	}

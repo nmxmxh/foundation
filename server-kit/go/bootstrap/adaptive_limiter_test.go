@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/extension"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/protoapi/testprotos"
+	"golang.org/x/sys/cpu"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -223,6 +225,70 @@ func BenchmarkAdaptiveLimiter_AllowRelease(b *testing.B) {
 			b.Fatal(err)
 		}
 		ctrl.Release(2*time.Millisecond, nil)
+	}
+}
+
+func BenchmarkAdaptiveLimiter_AllowReleaseParallel(b *testing.B) {
+	ctrl := NewAdaptiveConcurrencyController(ConcurrencyOptions{
+		MinConcurrent: 64,
+		MaxConcurrent: 512,
+		TargetLatency: 125 * time.Millisecond,
+	})
+	ctx := context.Background()
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			if err := ctrl.Acquire(ctx); err != nil {
+				b.Error(err)
+				return
+			}
+			ctrl.Release(2*time.Millisecond, nil)
+		}
+	})
+}
+
+func BenchmarkAdaptiveLimiter_AllowReleaseParallelVaryingLatency(b *testing.B) {
+	ctrl := NewAdaptiveConcurrencyController(ConcurrencyOptions{
+		MinConcurrent: 64,
+		MaxConcurrent: 512,
+		TargetLatency: 125 * time.Millisecond,
+	})
+	ctx := context.Background()
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		i := 0
+		for pb.Next() {
+			if err := ctrl.Acquire(ctx); err != nil {
+				b.Error(err)
+				return
+			}
+			ctrl.Release(time.Duration(1+i%7)*time.Millisecond, nil)
+			i++
+		}
+	})
+}
+
+// TestAdaptiveConcurrencyControllerCacheLineIsolation guards hot atomic isolation.
+// Sabotage: removing any cpu.CacheLinePad between hot bands fails this test.
+func TestAdaptiveConcurrencyControllerCacheLineIsolation(t *testing.T) {
+	padSize := reflect.TypeFor[cpu.CacheLinePad]().Size()
+	typ := reflect.TypeFor[AdaptiveConcurrencyController]()
+	ordered := []string{"limit", "inflight", "peakInflight", "completions", "ewmaNs", "satErrors"}
+	var prevOffset uintptr
+	for i, name := range ordered {
+		field, ok := typ.FieldByName(name)
+		if !ok {
+			t.Fatalf("missing field %s", name)
+		}
+		if i == 0 && field.Offset < padSize {
+			t.Fatalf("%s offset = %d, want >= %d", name, field.Offset, padSize)
+		}
+		if i > 0 && field.Offset-prevOffset < padSize {
+			t.Fatalf("%s-%s gap = %d, want >= %d", ordered[i-1], name, field.Offset-prevOffset, padSize)
+		}
+		prevOffset = field.Offset
 	}
 }
 

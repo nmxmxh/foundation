@@ -4,6 +4,7 @@
 package wsmetrics
 
 import (
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -12,7 +13,7 @@ import (
 )
 
 // Collector aggregates WebSocket metrics for a server instance.
-// Hot atomic groups are padded to 64-byte cache lines to prevent false sharing.
+// Hot atomic groups use cache-line padding to prevent false sharing.
 type Collector struct {
 	serverID string
 	_        cpu.CacheLinePad
@@ -42,9 +43,10 @@ type Collector struct {
 	authFailures        atomic.Int64
 	_                   cpu.CacheLinePad
 
-	// Latency tracking (protected by mutex)
+	// Latency tracking uses a fixed ring buffer protected by mu.
 	mu                sync.RWMutex
 	latencySamples    []time.Duration
+	latencyHead       int
 	maxLatencySamples int
 }
 
@@ -121,17 +123,27 @@ func (c *Collector) RecordAuthFailure() {
 	c.authFailures.Add(1)
 }
 
-// RecordLatency records a message processing latency sample.
+// RecordLatency records a message processing latency sample in a fixed ring.
 func (c *Collector) RecordLatency(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	// Circular buffer behavior
-	if len(c.latencySamples) >= c.maxLatencySamples {
-		// Remove oldest sample
-		c.latencySamples = c.latencySamples[1:]
+	if c.maxLatencySamples <= 0 {
+		return
 	}
-	c.latencySamples = append(c.latencySamples, d)
+	if len(c.latencySamples) > c.maxLatencySamples {
+		c.latencySamples = c.latencySamples[:c.maxLatencySamples]
+		c.latencyHead %= c.maxLatencySamples
+	}
+	if len(c.latencySamples) < c.maxLatencySamples {
+		c.latencySamples = append(c.latencySamples, d)
+		return
+	}
+	c.latencySamples[c.latencyHead] = d
+	c.latencyHead++
+	if c.latencyHead >= c.maxLatencySamples {
+		c.latencyHead = 0
+	}
 }
 
 // Snapshot represents a point-in-time view of all metrics.
@@ -220,6 +232,7 @@ func (c *Collector) Reset() {
 
 	c.mu.Lock()
 	c.latencySamples = c.latencySamples[:0]
+	c.latencyHead = 0
 	c.mu.Unlock()
 }
 
@@ -231,8 +244,8 @@ func calculatePercentiles(samples []time.Duration) (p50, p95, p99 time.Duration)
 		return 0, 0, 0
 	}
 
-	// Sort samples using insertion sort for small arrays, or quicksort-style for larger
-	sortDurations(samples)
+	// Sort the copied slice in O(N log N) without allocations.
+	slices.Sort(samples)
 
 	p50 = samples[percentileIndex(n, 50)]
 	p95 = samples[percentileIndex(n, 95)]
@@ -254,16 +267,6 @@ func percentileIndex(n, percentile int) int {
 		idx = n - 1
 	}
 	return idx
-}
-
-// sortDurations sorts a slice of durations in ascending order.
-func sortDurations(samples []time.Duration) {
-	n := len(samples)
-	for i := 1; i < n; i++ {
-		for j := i; j > 0 && samples[j-1] > samples[j]; j-- {
-			samples[j-1], samples[j] = samples[j], samples[j-1]
-		}
-	}
 }
 
 // ConnectionsActive returns the current active connection count.

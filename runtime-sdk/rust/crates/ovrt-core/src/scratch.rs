@@ -2,11 +2,13 @@
 //! Provides O(1) aligned bump allocations and O(1) reset with zero heap churn.
 
 pub const DEFAULT_SCRATCH_CAPACITY: usize = 64 * 1024; // 64 KiB
+pub const MAX_SCRATCH_ALIGN: usize = 4096;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ScratchError {
     CapacityExceeded { requested: usize, remaining: usize },
     ZeroAllocation,
+    InvalidAlignment { align: usize },
 }
 
 impl std::fmt::Display for ScratchError {
@@ -19,6 +21,12 @@ impl std::fmt::Display for ScratchError {
                 )
             }
             ScratchError::ZeroAllocation => write!(f, "scratch arena requested zero bytes"),
+            ScratchError::InvalidAlignment { align } => {
+                write!(
+                    f,
+                    "scratch arena alignment {align} must be a power of two up to {MAX_SCRATCH_ALIGN}"
+                )
+            }
         }
     }
 }
@@ -89,6 +97,41 @@ impl ScratchArena {
 
         self.head = next_head;
         Ok(&mut self.buffer[aligned_head..next_head])
+    }
+
+    /// Reserves a slice whose starting address aligns to `align` bytes.
+    /// `align` must be a power of two from 1 through 4096.
+    pub fn alloc_bytes_aligned(
+        &mut self,
+        length: usize,
+        align: usize,
+    ) -> Result<&mut [u8], ScratchError> {
+        if align == 0 || !align.is_power_of_two() || align > MAX_SCRATCH_ALIGN {
+            return Err(ScratchError::InvalidAlignment { align });
+        }
+        if length == 0 {
+            return Err(ScratchError::ZeroAllocation);
+        }
+        let base_addr = self.buffer.as_ptr() as usize;
+        let cur_addr = base_addr.wrapping_add(self.head);
+        let mask = align - 1;
+        let pad = (align - (cur_addr & mask)) & mask;
+        let start = self.head.checked_add(pad).ok_or(ScratchError::CapacityExceeded {
+            requested: length,
+            remaining: self.remaining(),
+        })?;
+        let next_head = start.checked_add(length).ok_or(ScratchError::CapacityExceeded {
+            requested: length,
+            remaining: self.buffer.len().saturating_sub(start),
+        })?;
+        if next_head > self.buffer.len() {
+            return Err(ScratchError::CapacityExceeded {
+                requested: length,
+                remaining: self.buffer.len().saturating_sub(start),
+            });
+        }
+        self.head = next_head;
+        Ok(&mut self.buffer[start..next_head])
     }
 
     /// alloc_copy copies data into the arena and returns an immutable borrowed view.
@@ -191,5 +234,36 @@ mod tests {
         assert_eq!(arena.allocated(), 4);
 
         assert_eq!(arena.commit(0), Err(ScratchError::ZeroAllocation));
+    }
+
+    #[test]
+    fn test_scratch_arena_alloc_bytes_aligned() {
+        let mut arena = ScratchArena::with_capacity(4096);
+        let _ = arena.alloc_bytes(3).expect("offset head");
+        for align in [8, 16, 32, 64, 128] {
+            let slice = arena.alloc_bytes_aligned(24, align).expect("aligned alloc");
+            assert_eq!(slice.len(), 24);
+            assert_eq!(slice.as_ptr() as usize % align, 0);
+        }
+
+        assert_eq!(
+            arena.alloc_bytes_aligned(16, 0),
+            Err(ScratchError::InvalidAlignment { align: 0 })
+        );
+        assert_eq!(
+            arena.alloc_bytes_aligned(16, 3),
+            Err(ScratchError::InvalidAlignment { align: 3 })
+        );
+        assert_eq!(
+            arena.alloc_bytes_aligned(16, MAX_SCRATCH_ALIGN * 2),
+            Err(ScratchError::InvalidAlignment { align: MAX_SCRATCH_ALIGN * 2 })
+        );
+        assert_eq!(arena.alloc_bytes_aligned(0, 64), Err(ScratchError::ZeroAllocation));
+
+        let mut tiny = ScratchArena::with_capacity(64);
+        assert!(matches!(
+            tiny.alloc_bytes_aligned(128, 64),
+            Err(ScratchError::CapacityExceeded { requested: 128, .. })
+        ));
     }
 }

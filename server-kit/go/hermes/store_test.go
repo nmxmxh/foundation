@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -14,6 +15,7 @@ import (
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/database"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/extension"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/worker"
+	"golang.org/x/sys/cpu"
 )
 
 func TestStoreApplyGetListCountAndCopies(t *testing.T) {
@@ -1443,4 +1445,61 @@ func TestStoreMaxProjectionsDefaultIsBounded(t *testing.T) {
 	if got := store.MaxProjections(); got != defaultMaxProjections {
 		t.Fatalf("MaxProjections after reset = %d, want %d", got, defaultMaxProjections)
 	}
+}
+
+// TestStoreAndPartitionCacheLineIsolation guards reader-hot pointers against writer RFOs.
+// Sabotage: removing cpu.CacheLinePad from Store or partition fails this test.
+func TestStoreAndPartitionCacheLineIsolation(t *testing.T) {
+	padSize := reflect.TypeFor[cpu.CacheLinePad]().Size()
+	storeMu, ok := reflect.TypeFor[Store]().FieldByName("mu")
+	if !ok || storeMu.Offset < padSize {
+		t.Fatalf("Store.mu offset = %d, want >= %d", storeMu.Offset, padSize)
+	}
+	partMu, ok := reflect.TypeFor[partition]().FieldByName("mu")
+	if !ok || partMu.Offset < padSize {
+		t.Fatalf("partition.mu offset = %d, want >= %d", partMu.Offset, padSize)
+	}
+	regField, ok := reflect.TypeFor[partition]().FieldByName("registry")
+	if !ok || regField.Offset >= partMu.Offset {
+		t.Fatalf("partition.registry offset = %d must precede partition.mu offset = %d", regField.Offset, partMu.Offset)
+	}
+}
+
+func TestStoreConcurrentRegisterReadAndObserve(t *testing.T) {
+	var zeroStore Store
+	if _, err := zeroStore.partition("missing"); !errors.Is(err, ErrProjectionNotFound) {
+		t.Fatalf("zero Store partition = %v, want ErrProjectionNotFound", err)
+	}
+	spec := ProjectionSpec{
+		Name: "p0", Domain: "signals", Collection: "ticks",
+		MaxRecords: 1024, MaxBytes: 8 << 20,
+	}
+	if err := zeroStore.Register(spec); err != nil {
+		t.Fatalf("zero Store Register: %v", err)
+	}
+	cancel := zeroStore.Observe(func(string, []AppliedMutation) {})
+	if !zeroStore.hasObservers() {
+		t.Fatal("expected active observer")
+	}
+	cancel()
+	if zeroStore.hasObservers() {
+		t.Fatal("expected zero observers after cancel")
+	}
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for i := 1; i <= 32; i++ {
+			next := spec
+			next.Name = "p" + strconv.Itoa(i)
+			_ = zeroStore.Register(next)
+		}
+	})
+	for range 4 {
+		wg.Go(func() {
+			for range 200 {
+				_, _, _ = zeroStore.GetRecord(t.Context(), "p0", Query{OrganizationID: "org_1"}, "missing", Fence{})
+			}
+		})
+	}
+	wg.Wait()
 }

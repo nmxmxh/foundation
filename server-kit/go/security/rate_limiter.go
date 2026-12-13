@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/domainerr"
+	"golang.org/x/sys/cpu"
 )
 
 const (
@@ -33,6 +34,8 @@ type rateShard struct {
 	mu   sync.Mutex
 	keys map[string]*rateState
 	ops  uint32
+	// Pad each shard to one cache line to prevent false sharing across cores.
+	_ cpu.CacheLinePad
 }
 
 // RateLimiter is a sliding-window rate limiter keyed by request fingerprint.
@@ -43,11 +46,14 @@ type rateShard struct {
 // limit requests in any window-length interval, and recovery can lag by up to
 // window/rateSubBuckets. Rejected requests are not counted.
 type RateLimiter struct {
-	shards      [rateLimiterShards]rateShard
+	// Keep read-only fields before shards so reader lines stay shared across cores.
 	limit       uint32
 	window      time.Duration
 	bucketWidth int64
 	shardCap    int
+	_           cpu.CacheLinePad
+
+	shards [rateLimiterShards]rateShard
 }
 
 func NewRateLimiter(limit int, window time.Duration) *RateLimiter {

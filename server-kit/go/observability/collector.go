@@ -10,24 +10,35 @@ import (
 type Collector struct {
 	mu sync.RWMutex
 
-	httpRequests          map[string]int64
-	dispatchCount         map[string]int64
-	dispatchDurationMicro map[string]int64
+	httpRequests          map[httpRequestKey]int64
+	dispatchCount         map[opStateKey]int64
+	dispatchDurationMicro map[opStateKey]int64
 	redisCount            map[opStateKey]int64
 	redisDurationMicro    map[opStateKey]int64
 	databaseCount         map[opStateKey]int64
 	databaseDurationMicro map[opStateKey]int64
 	databasePool          map[string]DatabasePoolPressure
-	workerCount           map[string]int64
+	workerCount           map[tripleKey]int64
 	workerQueueDepth      map[string]int64
-	concurrencyCount      map[string]int64
-	concurrencyGauge      map[string]int64
-	concurrencyDuration   map[string]int64
-	concurrencySamples    map[string]int64
+	concurrencyCount      map[tripleKey]int64
+	concurrencyGauge      map[opStateKey]int64
+	concurrencyDuration   map[tripleKey]int64
+	concurrencySamples    map[tripleKey]int64
 	traceEvents           map[string]*traceBuffer
 	traceOrder            []string
 	maxTraceCorrelations  int
 	maxTraceEvents        int
+}
+
+// httpRequestKey keys HTTP request counters without hot-path string formatting.
+type httpRequestKey struct {
+	method string
+	path   string
+	status int
+}
+
+func (k httpRequestKey) String() string {
+	return k.method + " " + k.path + " " + itoa(k.status)
 }
 
 // opStateKey keys per-operation counters without allocating an
@@ -40,6 +51,17 @@ type opStateKey struct {
 
 func (k opStateKey) String() string {
 	return k.operation + "|" + k.state
+}
+
+// tripleKey keys three-part bounded counters without hot-path string allocation.
+type tripleKey struct {
+	first  string
+	second string
+	third  string
+}
+
+func (k tripleKey) String() string {
+	return k.first + "|" + k.second + "|" + k.third
 }
 
 type traceBuffer struct {
@@ -111,20 +133,20 @@ type TraceMetricsSummary struct {
 
 func NewCollector() *Collector {
 	return &Collector{
-		httpRequests:          map[string]int64{},
-		dispatchCount:         map[string]int64{},
-		dispatchDurationMicro: map[string]int64{},
+		httpRequests:          map[httpRequestKey]int64{},
+		dispatchCount:         map[opStateKey]int64{},
+		dispatchDurationMicro: map[opStateKey]int64{},
 		redisCount:            map[opStateKey]int64{},
 		redisDurationMicro:    map[opStateKey]int64{},
 		databaseCount:         map[opStateKey]int64{},
 		databaseDurationMicro: map[opStateKey]int64{},
 		databasePool:          map[string]DatabasePoolPressure{},
-		workerCount:           map[string]int64{},
+		workerCount:           map[tripleKey]int64{},
 		workerQueueDepth:      map[string]int64{},
-		concurrencyCount:      map[string]int64{},
-		concurrencyGauge:      map[string]int64{},
-		concurrencyDuration:   map[string]int64{},
-		concurrencySamples:    map[string]int64{},
+		concurrencyCount:      map[tripleKey]int64{},
+		concurrencyGauge:      map[opStateKey]int64{},
+		concurrencyDuration:   map[tripleKey]int64{},
+		concurrencySamples:    map[tripleKey]int64{},
 		traceEvents:           map[string]*traceBuffer{},
 		traceOrder:            []string{},
 		maxTraceCorrelations:  1024,
@@ -142,7 +164,7 @@ func (c *Collector) RecordHTTPRequest(method, path string, status int) {
 	if c == nil {
 		return
 	}
-	key := method + " " + path + " " + itoa(status)
+	key := httpRequestKey{method: method, path: path, status: status}
 	c.mu.Lock()
 	c.httpRequests[key]++
 	c.mu.Unlock()
@@ -158,7 +180,7 @@ func (c *Collector) RecordDispatch(eventType, state string, duration time.Durati
 	if state == "" {
 		state = "unknown"
 	}
-	key := eventType + "|" + state
+	key := opStateKey{operation: eventType, state: state}
 	c.mu.Lock()
 	c.dispatchCount[key]++
 	c.dispatchDurationMicro[key] += duration.Microseconds()
@@ -231,7 +253,7 @@ func (c *Collector) RecordWorker(kind, queue, state string) {
 	if state == "" {
 		state = "unknown"
 	}
-	key := kind + "|" + queue + "|" + state
+	key := tripleKey{first: kind, second: queue, third: state}
 	c.mu.Lock()
 	c.workerCount[key]++
 	c.mu.Unlock()
@@ -265,7 +287,7 @@ func (c *Collector) RecordConcurrency(component, primitive, state string) {
 	if state == "" {
 		state = "unknown"
 	}
-	key := component + "|" + primitive + "|" + state
+	key := tripleKey{first: component, second: primitive, third: state}
 	c.mu.Lock()
 	c.concurrencyCount[key]++
 	c.mu.Unlock()
@@ -284,7 +306,7 @@ func (c *Collector) RecordConcurrencyGauge(component, name string, value int64) 
 	if value < 0 {
 		value = 0
 	}
-	key := component + "|" + name
+	key := opStateKey{operation: component, state: name}
 	c.mu.Lock()
 	c.concurrencyGauge[key] = value
 	c.mu.Unlock()
@@ -303,7 +325,7 @@ func (c *Collector) RecordConcurrencyDuration(component, operation, state string
 	if state == "" {
 		state = "unknown"
 	}
-	key := component + "|" + operation + "|" + state
+	key := tripleKey{first: component, second: operation, third: state}
 	c.mu.Lock()
 	c.concurrencySamples[key]++
 	c.concurrencyDuration[key] += duration.Microseconds()
@@ -383,25 +405,19 @@ func (c *Collector) Snapshot() Snapshot {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
-	http := cloneMap(c.httpRequests)
-	dispatch := cloneMap(c.dispatchCount)
-	dispatchAvgMicro := map[string]int64{}
-	for key, count := range c.dispatchCount {
-		if count <= 0 {
-			continue
-		}
-		dispatchAvgMicro[key] = c.dispatchDurationMicro[key] / count
-	}
-	redis := stringifyOpStateMap(c.redisCount)
-	redisAvgMicro := averageOpStateMap(c.redisCount, c.redisDurationMicro)
-	database := stringifyOpStateMap(c.databaseCount)
-	databaseAvgMicro := averageOpStateMap(c.databaseCount, c.databaseDurationMicro)
+	http := stringifyKeyMap(c.httpRequests)
+	dispatch := stringifyKeyMap(c.dispatchCount)
+	dispatchAvgMicro := averageKeyMap(c.dispatchCount, c.dispatchDurationMicro)
+	redis := stringifyKeyMap(c.redisCount)
+	redisAvgMicro := averageKeyMap(c.redisCount, c.redisDurationMicro)
+	database := stringifyKeyMap(c.databaseCount)
+	databaseAvgMicro := averageKeyMap(c.databaseCount, c.databaseDurationMicro)
 	databasePool := cloneDatabasePoolMap(c.databasePool)
-	worker := cloneMap(c.workerCount)
+	worker := stringifyKeyMap(c.workerCount)
 	queueDepth := cloneMap(c.workerQueueDepth)
-	concurrency := cloneMap(c.concurrencyCount)
-	concurrencyGauge := cloneMap(c.concurrencyGauge)
-	concurrencyAvgMicro := averageMap(c.concurrencySamples, c.concurrencyDuration)
+	concurrency := stringifyKeyMap(c.concurrencyCount)
+	concurrencyGauge := stringifyKeyMap(c.concurrencyGauge)
+	concurrencyAvgMicro := averageKeyMap(c.concurrencySamples, c.concurrencyDuration)
 	traceCount := len(c.traceEvents)
 	traceEvents := 0
 	for _, buf := range c.traceEvents {
@@ -450,20 +466,20 @@ func (c *Collector) Reset() {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.httpRequests = map[string]int64{}
-	c.dispatchCount = map[string]int64{}
-	c.dispatchDurationMicro = map[string]int64{}
+	c.httpRequests = map[httpRequestKey]int64{}
+	c.dispatchCount = map[opStateKey]int64{}
+	c.dispatchDurationMicro = map[opStateKey]int64{}
 	c.redisCount = map[opStateKey]int64{}
 	c.redisDurationMicro = map[opStateKey]int64{}
 	c.databaseCount = map[opStateKey]int64{}
 	c.databaseDurationMicro = map[opStateKey]int64{}
 	c.databasePool = map[string]DatabasePoolPressure{}
-	c.workerCount = map[string]int64{}
+	c.workerCount = map[tripleKey]int64{}
 	c.workerQueueDepth = map[string]int64{}
-	c.concurrencyCount = map[string]int64{}
-	c.concurrencyGauge = map[string]int64{}
-	c.concurrencyDuration = map[string]int64{}
-	c.concurrencySamples = map[string]int64{}
+	c.concurrencyCount = map[tripleKey]int64{}
+	c.concurrencyGauge = map[opStateKey]int64{}
+	c.concurrencyDuration = map[tripleKey]int64{}
+	c.concurrencySamples = map[tripleKey]int64{}
 	c.traceEvents = map[string]*traceBuffer{}
 	c.traceOrder = []string{}
 }
@@ -502,23 +518,11 @@ func cloneMap(in map[string]int64) map[string]int64 {
 	return out
 }
 
-func averageMap(counts, durations map[string]int64) map[string]int64 {
-	out := map[string]int64{}
-	if len(counts) == 0 {
-		return out
-	}
-	for key, count := range counts {
-		if count <= 0 {
-			continue
-		}
-		out[key] = durations[key] / count
-	}
-	return out
-}
-
-// stringifyOpStateMap materializes the exported "operation|state" string keys
-// at snapshot time so the hot record path never pays the concatenation.
-func stringifyOpStateMap(in map[opStateKey]int64) map[string]int64 {
+// stringifyKeyMap formats composite metric keys on snapshot so hot paths avoid allocation.
+func stringifyKeyMap[K interface {
+	comparable
+	String() string
+}](in map[K]int64) map[string]int64 {
 	out := make(map[string]int64, len(in))
 	for key, value := range in {
 		out[key.String()] = value
@@ -526,7 +530,10 @@ func stringifyOpStateMap(in map[opStateKey]int64) map[string]int64 {
 	return out
 }
 
-func averageOpStateMap(counts, durations map[opStateKey]int64) map[string]int64 {
+func averageKeyMap[K interface {
+	comparable
+	String() string
+}](counts, durations map[K]int64) map[string]int64 {
 	out := map[string]int64{}
 	for key, count := range counts {
 		if count <= 0 {

@@ -207,6 +207,51 @@ func TestRecordOpStateDoesNotAllocate(t *testing.T) {
 	}
 }
 
+// TestRecordHotPathsDoNotAllocate guards composite struct metric keys against allocation.
+func TestRecordHotPathsDoNotAllocate(t *testing.T) {
+	c := NewCollector()
+	c.RecordHTTPRequest("GET", "/v1/orders", 200)
+	c.RecordDispatch("orders:create:v1:requested", "success", time.Millisecond)
+	c.RecordWorker("job", "default", "success")
+	c.RecordConcurrency("registry", "goroutine", "started")
+	c.RecordConcurrencyGauge("registry", "active", 4)
+	c.RecordConcurrencyDuration("registry", "dispatch", "ok", time.Millisecond)
+
+	checks := []struct {
+		name string
+		fn   func()
+	}{
+		{"RecordHTTPRequest", func() { c.RecordHTTPRequest("GET", "/v1/orders", 200) }},
+		{"RecordDispatch", func() { c.RecordDispatch("orders:create:v1:requested", "success", time.Millisecond) }},
+		{"RecordWorker", func() { c.RecordWorker("job", "default", "success") }},
+		{"RecordConcurrency", func() { c.RecordConcurrency("registry", "goroutine", "started") }},
+		{"RecordConcurrencyGauge", func() { c.RecordConcurrencyGauge("registry", "active", 4) }},
+		{"RecordConcurrencyDuration", func() { c.RecordConcurrencyDuration("registry", "dispatch", "ok", time.Millisecond) }},
+	}
+	for _, tc := range checks {
+		if allocs := testing.AllocsPerRun(1000, tc.fn); allocs != 0 {
+			t.Fatalf("%s allocs/op = %.1f, want 0", tc.name, allocs)
+		}
+	}
+
+	snap := c.Snapshot()
+	if snap.HTTP.RequestCount["GET /v1/orders 200"] == 0 {
+		t.Fatal("http snapshot lost formatted key contract")
+	}
+	if snap.Worker.Count["job|default|success"] == 0 {
+		t.Fatal("worker snapshot lost formatted key contract")
+	}
+	if snap.Concurrency.Count["registry|goroutine|started"] == 0 {
+		t.Fatal("concurrency count snapshot lost formatted key contract")
+	}
+	if snap.Concurrency.Gauge["registry|active"] != 4 {
+		t.Fatal("concurrency gauge snapshot lost formatted key contract")
+	}
+	if snap.Concurrency.AvgDurationMicro["registry|dispatch|ok"] == 0 {
+		t.Fatal("concurrency avg duration snapshot lost formatted key contract")
+	}
+}
+
 // hijackableWriter is a ResponseWriter that supports Hijack, like a real HTTP/1.1 connection.
 type hijackableWriter struct {
 	http.ResponseWriter
@@ -256,4 +301,51 @@ func TestHTTPMiddlewareConnectPassthroughAndUnwrap(t *testing.T) {
 	if count["CONNECT /wt 200"] != 1 || count["GET /stream 202"] != 1 {
 		t.Fatalf("unexpected counts: %+v", count)
 	}
+}
+
+func BenchmarkCollector_HotPaths(b *testing.B) {
+	c := NewCollector()
+	c.RecordHTTPRequest("GET", "/v1/orders", 200)
+	c.RecordDispatch("orders:create:v1:requested", "success", time.Millisecond)
+	c.RecordWorker("job", "default", "success")
+	c.RecordConcurrency("registry", "goroutine", "started")
+	c.RecordConcurrencyGauge("registry", "active", 4)
+	c.RecordConcurrencyDuration("registry", "dispatch", "ok", time.Millisecond)
+
+	b.Run("HTTPRequest", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			c.RecordHTTPRequest("GET", "/v1/orders", 200)
+		}
+	})
+	b.Run("Dispatch", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			c.RecordDispatch("orders:create:v1:requested", "success", time.Millisecond)
+		}
+	})
+	b.Run("Worker", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			c.RecordWorker("job", "default", "success")
+		}
+	})
+	b.Run("Concurrency", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			c.RecordConcurrency("registry", "goroutine", "started")
+		}
+	})
+	b.Run("ConcurrencyGauge", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			c.RecordConcurrencyGauge("registry", "active", 4)
+		}
+	})
+	b.Run("ConcurrencyDuration", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			c.RecordConcurrencyDuration("registry", "dispatch", "ok", time.Millisecond)
+		}
+	})
 }

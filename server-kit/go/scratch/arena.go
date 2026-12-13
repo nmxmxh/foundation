@@ -19,10 +19,18 @@ var (
 	// ErrPointerType indicates that a typed allocation requested a type that holds Go pointers.
 	// The arena buffer is a []byte, so the GC does not scan it for pointers.
 	ErrPointerType = errors.New("scratch arena cannot hold types that contain Go pointers")
+
+	// ErrInvalidAlignment indicates an alignment outside the 8-byte to 4096-byte power-of-two range.
+	ErrInvalidAlignment = errors.New("scratch alignment must be a power of two between 8 and 4096")
 )
 
-// DefaultCapacity is the default buffer size for scratch arenas (64 KiB).
-const DefaultCapacity = 64 * 1024
+const (
+	// DefaultCapacity is the default buffer size for scratch arenas (64 KiB).
+	DefaultCapacity = 64 * 1024
+
+	minArenaAlign = 8
+	maxArenaAlign = 4096
+)
 
 // Arena is a single-worker linear bump allocator for frame-scoped operations.
 // It provides zero-heap allocations, O(1) allocation, and O(0) reset.
@@ -84,6 +92,52 @@ func (a *Arena) Alloc(size int) ([]byte, error) {
 	start := a.head
 	a.head += aligned
 	return a.buf[start : start+size : start+aligned], nil
+}
+
+// AllocAligned reserves size bytes aligned to align (power of two, 8 to 4096).
+func (a *Arena) AllocAligned(size, align int) ([]byte, error) {
+	if align < minArenaAlign || align > maxArenaAlign || align&(align-1) != 0 {
+		return nil, ErrInvalidAlignment
+	}
+	if size < 0 {
+		return nil, ErrNegativeAlloc
+	}
+	if size == 0 {
+		return nil, nil
+	}
+	if size > len(a.buf) || a.head >= len(a.buf) {
+		return nil, fmt.Errorf("%w: requested %d bytes, available %d",
+			ErrArenaFull, size, len(a.buf)-a.head)
+	}
+	mask := uintptr(align - 1)                      // #nosec G115 -- align validated in [8, 4096].
+	addr := uintptr(unsafe.Pointer(&a.buf[a.head])) // #nosec G103 -- alignment offset calculation.
+	pad := int((uintptr(align) - (addr & mask)) & mask) // #nosec G115 -- pad is strictly below align.
+	aligned := align8(size)
+	if pad > len(a.buf)-a.head || aligned > len(a.buf)-a.head-pad {
+		return nil, fmt.Errorf("%w: requested %d bytes, available %d",
+			ErrArenaFull, size, len(a.buf)-a.head)
+	}
+	start := a.head + pad
+	a.head = start + aligned
+	return a.buf[start : start+size : start+aligned], nil
+}
+
+// pageAlignedSubslice returns the largest page-aligned interior slice of raw.
+func pageAlignedSubslice(raw []byte, pageSize int) []byte {
+	if len(raw) == 0 || pageSize <= 0 || pageSize&(pageSize-1) != 0 {
+		return nil
+	}
+	mask := uintptr(pageSize - 1)            // #nosec G115 -- pageSize is a positive power of two.
+	addr := uintptr(unsafe.Pointer(&raw[0])) // #nosec G103 -- page boundary alignment calculation.
+	start := int((uintptr(pageSize) - (addr & mask)) & mask) // #nosec G115 -- start is strictly below pageSize.
+	if start >= len(raw) {
+		return nil
+	}
+	alignedLen := (len(raw) - start) &^ (pageSize - 1)
+	if alignedLen == 0 {
+		return nil
+	}
+	return raw[start : start+alignedLen]
 }
 
 // Reset rewinds the allocation pointer to the beginning.
@@ -171,6 +225,40 @@ func AllocSlice[T any](a *Arena, count int) ([]T, error) {
 	}
 	clear(raw)
 	return unsafe.Slice((*T)(unsafe.Pointer(&raw[0])), count), nil // #nosec G103 -- arena typed slice view.
+}
+
+// AllocSliceAligned allocates count elements of T aligned to align bytes.
+//
+// WARNING: T must be pointer-free (no string, slice, map, pointer, interface,
+// chan, or func fields). The GC does not scan arena memory.
+func AllocSliceAligned[T any](a *Arena, count, align int) ([]T, error) {
+	if align < minArenaAlign || align > maxArenaAlign || align&(align-1) != 0 {
+		return nil, ErrInvalidAlignment
+	}
+	if count < 0 {
+		return nil, ErrNegativeAlloc
+	}
+	if count == 0 {
+		return nil, nil
+	}
+	if !PointerFree[T]() {
+		return nil, ErrPointerType
+	}
+	var zero T
+	elemSize := int(unsafe.Sizeof(zero))
+	if elemSize == 0 {
+		return make([]T, count), nil
+	}
+	if count > len(a.buf)/elemSize {
+		return nil, fmt.Errorf("%w: requested %d elements of %d bytes, available %d",
+			ErrArenaFull, count, elemSize, len(a.buf)-a.head)
+	}
+	raw, err := a.AllocAligned(elemSize*count, align)
+	if err != nil {
+		return nil, err
+	}
+	clear(raw)
+	return unsafe.Slice((*T)(unsafe.Pointer(&raw[0])), count), nil // #nosec G103 -- aligned arena typed slice view.
 }
 
 var pointerFreeCache sync.Map // reflect.Type -> bool

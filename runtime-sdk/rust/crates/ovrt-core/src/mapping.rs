@@ -95,6 +95,18 @@ mod unix {
                     std::io::Error::last_os_error()
                 ));
             }
+            #[cfg(target_os = "linux")]
+            {
+                const HUGE_PAGE_SIZE: usize = 2 * 1024 * 1024;
+                if len >= HUGE_PAGE_SIZE {
+                    // SAFETY: `addr` and `len` come from the successful `mmap`
+                    // above, so the range is page-aligned and live. Advisory
+                    // failure is non-fatal when transparent huge pages are off.
+                    unsafe {
+                        let _ = libc::madvise(addr, len, libc::MADV_HUGEPAGE);
+                    }
+                }
+            }
             Ok(Self { ptr: addr.cast::<u8>(), len })
         }
 

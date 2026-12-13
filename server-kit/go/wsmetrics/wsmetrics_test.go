@@ -294,3 +294,66 @@ func TestZeroUptime(t *testing.T) {
 		t.Error("BytesPerSecond(0) should return 0")
 	}
 }
+
+func TestRecordLatencyZeroAllocSteadyState(t *testing.T) {
+	c := NewCollector("zero-alloc")
+	for i := range 1000 {
+		c.RecordLatency(time.Duration(i+1) * time.Microsecond)
+	}
+	allocs := testing.AllocsPerRun(2000, func() {
+		c.RecordLatency(500 * time.Microsecond)
+	})
+	if allocs != 0 {
+		t.Fatalf("steady-state RecordLatency allocs/op = %.1f, want 0", allocs)
+	}
+}
+
+func TestLatencyCircularBufferKeepsNewestSamples(t *testing.T) {
+	c := NewCollector("ring")
+	c.maxLatencySamples = 5
+	for i := 1; i <= 10; i++ {
+		c.RecordLatency(time.Duration(i) * time.Millisecond)
+	}
+	snap := c.Snapshot()
+	if snap.LatencyP50 != 8*time.Millisecond || snap.LatencyP99 != 10*time.Millisecond {
+		t.Fatalf("unexpected wrapped percentiles: p50=%v p99=%v", snap.LatencyP50, snap.LatencyP99)
+	}
+
+	// Cover shrinking maxLatencySamples below current length and zero cap.
+	c.maxLatencySamples = 3
+	c.RecordLatency(20 * time.Millisecond)
+	if len(c.latencySamples) != 3 {
+		t.Fatalf("shrunk ring length = %d, want 3", len(c.latencySamples))
+	}
+	c.maxLatencySamples = 0
+	c.RecordLatency(30 * time.Millisecond)
+	if len(c.latencySamples) != 3 {
+		t.Fatalf("zero-cap RecordLatency altered ring length to %d", len(c.latencySamples))
+	}
+}
+
+func BenchmarkRecordLatency_SteadyState(b *testing.B) {
+	c := NewCollector("bench")
+	for i := range 1000 {
+		c.RecordLatency(time.Duration(i+1) * time.Microsecond)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		c.RecordLatency(250 * time.Microsecond)
+	}
+}
+
+func BenchmarkSnapshot_FullLatencyRing(b *testing.B) {
+	c := NewCollector("bench")
+	for i := range 1000 {
+		c.RecordLatency(time.Duration((i*37)%1000+1) * time.Microsecond)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	var sink Snapshot
+	for b.Loop() {
+		sink = c.Snapshot()
+	}
+	_ = sink
+}

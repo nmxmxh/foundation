@@ -17,6 +17,7 @@ Related docs:
 - `foundation/docs/foundation_benchmarks.md`
 - `foundation/docs/game_runtime_practices.md`
 - `foundation/docs/go_concurrency_bug_practices.md`
+- `foundation/docs/memory_cpu_sympathy_practices.md`
 - `foundation/docs/performance_lab.md`
 - `foundation/docs/runtime_foundation.md`
 - `foundation/docs/rust_runtime_practices.md`
@@ -209,31 +210,25 @@ Modern cores hide some latency with pipelining, speculation, out-of-order
 execution, caches, and SIMD, but Foundation hot paths still need layouts the
 hardware can feed predictably.
 
-1. Count cache lines, not just fields or bytes. Use 64-byte cache lines as the
-   default review budget unless target hardware proves otherwise.
+1. Count cache lines, not just fields or bytes. Account for 64-byte cache lines on x86-64 and 128-byte cache lines on Apple Silicon and ARM64. Use `golang.org/x/sys/cpu.CacheLinePad` in Go and `#[repr(align(128))]` in Rust instead of hardcoded 64-byte arrays.
 2. Prefer contiguous typed slices, byte buffers, and structure-of-arrays layouts
    for scan-heavy or vector-capable loops. Avoid pointer-heavy object graphs,
    map iteration, interface boxing, and JSON object materialization inside tight
    loops unless a profile shows the cost is irrelevant.
-3. Keep independent hot counters, queue cursors, and ring slots away from false
-   sharing. Contended atomics and producer/consumer cursors should be sharded,
-   padded, or otherwise isolated when benchmarks show cache-line bouncing.
+3. Separate fields inside hot shared structs into four cadence tiers: immutable config, read-mostly pointers, co-mutated lock state, and per-shard contended counters. Add `reflect` layout tests (`CP-38`) to prevent false sharing regressions.
 4. Separate hot predictable paths from cold exceptional paths. Unpredictable
    branches, polymorphic dispatch, and repeated type switches belong outside
    per-record loops when a branch-miss profile shows pressure.
-5. Treat branchless code, manual prefetch, alignment tricks, and SIMD as
-   measured specializations, not style defaults. They require scalar parity
-   tests, realistic payload benchmarks, and tail-handling coverage.
+5. Treat branchless code, manual prefetch, non-temporal streaming, alignment tricks, and SIMD as measured specializations, not style defaults. Verify software prefetch with useful/late counters, issue a store fence after non-temporal writes, and avoid strided non-temporal stores that break write combining.
 6. Batch sizes must fit the working set, not only network or API convenience.
-   For runtime/database scans, benchmark powers of two around L1/L2-friendly
-   windows and the product's real payload sizes.
+   Tile loops to L1d and the per-core fair share of LLC (`LLC_size / shared_cpu_count`), and avoid power-of-two strides that trigger set-associative conflict misses (for example, 4,096-byte strides on a 32 KiB 8-way L1d).
 7. More goroutines or workers do not automatically create useful memory-level
-   parallelism. Parallel scans need independent memory streams, bounded fanout,
-   and cache-miss/branch-miss evidence; otherwise they can amplify cache and
-   scheduler pressure.
+   parallelism. Past LLC capacity, parallel threads saturate memory bandwidth without increasing throughput. Size pools to measured scaling knees.
 8. Native/runtime benchmark reports for CPU-bound claims should include, where
-   available, cycles, instructions, IPC, cache misses, branch misses, TLB misses,
-   allocation counts, and p95/p99 latency.
+   available, counter ratios from `memory_cpu_sympathy_practices.md`: CPI, L1d/LLC miss rates, DTLB/ITLB miss rates, branch-miss rate, page faults, allocation counts, and p95/p99 latency.
+9. Place the critical lookup pointer, state tag, or immutable configuration at struct offset 0 for critical-word-first cache delivery. On read-heavy bounded maps where `sync.RWMutex` reader counts bounce across cores, publish immutable snapshots via `atomic.Pointer` or `ArcSwap`.
+10. Prefer native atomic arithmetic (`atomic.Int64.Add`, `fetch_add`) over CAS retry loops for counters. When a CAS loop is required, skip the store when the next value equals the current value to avoid redundant RFO transactions.
+11. Preserve security boundaries during microarchitectural tuning. Keep ASLR active, ban self-modifying code, keep Tier 1 crypto constant-time against cache and SMT side channels, and retain tenant-safe buffer clearing. See [memory_cpu_sympathy_practices.md](memory_cpu_sympathy_practices.md).
 
 ### Concurrency discipline
 
@@ -464,6 +459,7 @@ behavior is part of the performance contract.
 6. Prefer page-aligned slabs and descriptor reuse for hot arenas. Repeatedly
    allocating and discarding large backing regions can trade heap pressure for
    page-fault pressure.
+7. Trim Go byte slices inward to OS page boundaries before calling `MADV_HUGEPAGE` on Linux (`server-kit/go/scratch` `AdviseHugePage`). Advise `MADV_HUGEPAGE` on Linux `MAP_SHARED` mappings of at least 2 MiB (`runtime-sdk/rust/crates/ovrt-core/src/mapping.rs`). Cloud VMs pay nested EPT or NPT page-walk costs on TLB misses, so huge pages and pre-fault warmup deliver larger gains. See [memory_cpu_sympathy_practices.md](memory_cpu_sympathy_practices.md).
 
 ## Rust and native compute
 

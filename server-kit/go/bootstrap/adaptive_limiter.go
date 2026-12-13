@@ -6,6 +6,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"golang.org/x/sys/cpu"
 )
 
 const (
@@ -31,26 +33,44 @@ type AdaptiveLimiterStats struct {
 // AdaptiveConcurrencyController dynamically tunes concurrency between
 // MinConcurrent and MaxConcurrent based on EWMA latency against TargetLatency
 // and explicit saturation signals (CP-16).
+// Group fields by write cadence with cache-line padding to prevent false sharing.
 type AdaptiveConcurrencyController struct {
+	// Immutable configuration stays in shared cache state across cores.
 	minConcurrent int64
 	maxConcurrent int64
 	targetNs      int64
 	acquireWait   time.Duration
 	isSatErr      func(error) bool
+	wakeCh        chan struct{}
+	timers        sync.Pool
+	_             cpu.CacheLinePad
 
-	inflight     atomic.Int64
-	limit        atomic.Int64
+	// Read-mostly concurrency limit changes only during window adjustments.
+	limit atomic.Int64
+	_     cpu.CacheLinePad
+
+	// Hot acquire and release slot counter.
+	inflight atomic.Int64
+	_        cpu.CacheLinePad
+
+	// Read-mostly high-water mark updated only on new peaks or resets.
 	peakInflight atomic.Int64
-	ewmaNs       atomic.Int64
-	completions  atomic.Int64
+	_            cpu.CacheLinePad
+
+	// Release completion counter updated once per completed request.
+	completions atomic.Int64
+	_           cpu.CacheLinePad
+
+	// Exponentially weighted latency sample updated on completion.
+	ewmaNs atomic.Int64
+	_      cpu.CacheLinePad
+
+	// Cold saturation counters and adjustment lock.
 	satErrors    atomic.Int64
 	shedTotal    atomic.Int64
 	satTotal     atomic.Int64
 	lastAdjustNs atomic.Int64
-
-	adjustMu sync.Mutex
-	wakeCh   chan struct{}
-	timers   sync.Pool
+	adjustMu     sync.Mutex
 }
 
 // NewAdaptiveConcurrencyController constructs a bounded CP-16 adaptive limiter.
@@ -261,6 +281,9 @@ func (c *AdaptiveConcurrencyController) updateEWMA(sampleNs int64, failed bool) 
 			next = sampleNs
 		} else {
 			next = (old*7 + sampleNs) / 8
+		}
+		if next == old {
+			return
 		}
 		if c.ewmaNs.CompareAndSwap(old, next) {
 			return

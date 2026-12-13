@@ -17,6 +17,7 @@ pre-answered questions without scanning multiple files.
 | **appkit** | Planned `server-kit/go/appkit` package that extracts foundation-owned runtime wiring out of project-owned composition roots, preventing drift. | `foundation_project_standardization.md` |
 | **Bounded work** | The invariant that all loops, retries, queue depths, Redis waits, request handling, and worker execution have finite caps or deadlines (CP-02). | `coding_practices.md` |
 | **Bulk** | `server-kit/go/bulk` — bounded large-payload and resumable multipart upload helpers with idempotent part replay. | `transfer_lane.md` |
+| **Cache-line padding** | Isolating independent hot variables on distinct CPU cache lines using `golang.org/x/sys/cpu.CacheLinePad` in Go or `#[repr(align(128))]` in Rust to prevent false sharing across 64-byte x86-64 and 128-byte ARM64 lines. | `memory_cpu_sympathy_practices.md` |
 | **Cap'n Proto** | Zero-copy serialization format used for runtime contracts: SAB layouts, syscalls, compute capsules, and chunk descriptors. | `runtime_sab_capnp_contracts.md` |
 | **Capability planner** | Runtime decision layer that selects an eligible execution lane from workload shape, trust, locality, platform capability, deadline, budgets, and fallback requirements while preserving the visible contract. | `runtime_foundation.md` |
 | **Chain** | `server-kit/go/chain` — bounded parallel fan-out of operations with critical-failure checks. No fleet app uses it yet. | `coding_practices.md` |
@@ -24,8 +25,10 @@ pre-answered questions without scanning multiple files.
 | **ColumnarTable** | `server-kit/go/hermes.ColumnarTable` — contiguous Arrow-style columnar serving table (Go heap vectors) with indexed primary key lookup and zero-copy `ColumnarRowView` accessors. The cache is scoped per tenant and table shape. | `hermes_read_modes.md` |
 | **Command bus** | `createCommandBus` in `@ovasabi/runtime-transport` — resolves an event type to a route and dispatches it over HTTP or WebSocket. | `frontend_command_registry.md` |
 | **Config-contracts** | Cross-language configuration schemas shared between frontend and backend, ensuring validated parity. | `foundation_architecture_contract.md` |
+| **Conflict miss** | A cache eviction caused when multiple hot memory addresses map to the same set-associative cache index (often triggered by power-of-two strides such as 4,096 bytes on a 32 KiB 8-way L1d). | `memory_cpu_sympathy_practices.md` |
 | **Correlation ID** | A unique identifier carried through every mutating command, all workers, events, logs, and traces. Required by the nervous system lifecycle. | `foundation_nervous_system.md` |
 | **Create mode** | Scaffold manifest mode: file is seeded once during project generation, then project-owned. Existing files are preserved during updates. | `scaffold_manifest.md` |
+| **Critical word** | The first word a CPU needs from a fetched cache line. Placing critical lookup pointers or immutable config at struct offset 0 benefits from critical-word-first delivery. | `memory_cpu_sympathy_practices.md` |
 | **Degradation** | `server-kit/go/degradation` — health monitoring with automatic state transitions (normal → degraded → unavailable) and configurable fallback. | `foundation_guide.md` |
 | **Domain service** | Application-owned business logic under `internal/service/<domain>`. Foundation provides execution lanes; the domain owns meaning. | `foundation_architecture_contract.md` |
 | **Envelope** | `RuntimeEnvelope` — the universal message wrapper carrying identity, metadata, tenant scope, correlation, and payload across all transport lanes. | `foundation_nervous_system.md` |
@@ -33,6 +36,7 @@ pre-answered questions without scanning multiple files.
 | **Event lifecycle** | The `<domain>:<action>[:vN]:requested → :success / :failed` pattern. Every mutating command must produce these terminal bookend events. | `foundation_nervous_system.md` |
 | **Eventlog** | `server-kit/go/eventlog` — append-only lifecycle evidence store for traces, inspection, and contract verification. | `foundation_guide.md` |
 | **Extension** | `server-kit/go/extension` — typed payload wrappers for event bus payloads, supporting direct struct serialization without JSON round-trips. | `foundation_guide.md` |
+| **False sharing** | Cache-coherency thrashing where two cores write independent variables stored on the same cache line, triggering repeated MESI invalidations and RFO bus traffic. | `memory_cpu_sympathy_practices.md` |
 | **Feature flags** | `server-kit/go/featureflags` — structured feature toggles with percentage rollouts, user/org targeting, and environment overrides. | `foundation_guide.md` |
 | **Force mode** | Scaffold manifest mode: foundation-managed baseline, overwritten only when `--force` is used or the file does not exist. | `scaffold_manifest.md` |
 | **Foundation Core** | This repository — the shared infrastructure containing `server-kit`, `runtime-transport`, `runtime-sdk`, and related modules. | `AGENTS.md` |
@@ -54,6 +58,7 @@ pre-answered questions without scanning multiple files.
 | **Lifecycle manifest** | Machine-readable JSON at `docs/references/lifecycle/lifecycle_contract.json` derived from protobuf request/response pairs. | `foundation_nervous_system.md` |
 | **Managed scaffold** | Files generated and synchronized from `templates/scaffold.manifest.tsv` — Makefile, CI, Docker, config, checks, and baseline wiring. | `foundation_architecture_contract.md` |
 | **Maplet** | `server-kit/go/metadata` — approximate cuckoo-hashed key-value tables (`WideMaplet`, `CountingMaplet`, `LatticeMaplet`). Absent keys can match and stored keys can alias. Never use one for authorization, rate limits, routing, or deduplication. | `coding_practices.md` 20c |
+| **Mechanical sympathy** | Designing data layouts, concurrency primitives, and allocators in harmony with CPU cache geometry, MESI coherency, virtual memory TLBs, and DRAM row buffers. | `memory_cpu_sympathy_practices.md` |
 | **Metadata** | `server-kit/go/metadata` — context-aware request metadata: correlation ID, tenant ID, request ID, user, session, tags, locale, and trace fields. | `foundation_guide.md` |
 | **Movement accounting** | Counts executed payload operations within an explicit measurement boundary. Allocation counts, declared copies, and hardware traffic remain separate evidence. | `performance_lab.md` |
 | **Money** | `server-kit/go/money` — integer minor-unit financial arithmetic with checked operations. Floats are forbidden for ledger balances. | `coding_practices.md` |
@@ -72,6 +77,7 @@ pre-answered questions without scanning multiple files.
 | **Registry** | `server-kit/go/registry` — central route registration, dispatch, metrics, and queue management for HTTP and WebSocket handlers. | `foundation_guide.md` |
 | **Resilience** | `server-kit/go/resilience` — coordinated dependency model: health, circuit breakers, retry, degradation, and failure-drill behavior. | `foundation_guide.md` |
 | **Retry policy** | `server-kit/go/retry` — exponential backoff with jitter, max attempts, context-aware cancellation, and preset policies. | `foundation_guide.md` |
+| **RFO (Request For Ownership)** | A MESI cache-coherency transaction issued when a core writes to a shared or uncached line, invalidating copies on sibling cores before the write proceeds. | `memory_cpu_sympathy_practices.md` |
 | **River** | Go-based background job queue used for durable worker execution with bounded retries and dead-letter support. | `foundation_guide.md` |
 | **Route catalog** | Machine-readable JSON projection of all registered server routes, used to generate `runtimeRoutes.ts` for the frontend. | `frontend_command_registry.md` |
 | **Ranked window** | A Redis sorted set grown only through `rediskit.BumpRanked` (ranked counters) or `rediskit.TrimRankedWindow` (window indexes with payload rows); members carry no TTL, so every writer trims. Enforced by `redis_practices_check`. | `redis_practices.md` |
@@ -289,7 +295,7 @@ The recommended facade that wires the generated route registry, HTTP/WS transpor
 | GPU / WebGPU | `gpu_practices.md`, `game_runtime_practices.md`, `render_surface_lane.md` |
 | Canvas / Render Surface | `render_surface_lane.md`, `game_runtime_practices.md`, `styling_design_practices.md` |
 | Security / auth | `security_practices.md`, `coding_practices.md` (CP-18, CP-20, CP-29), `ai_threat_model.md` |
-| Performance optimization | `performance_practices.md`, `performance_lab.md`, `foundation_benchmarks.md` |
+| Performance optimization | `performance_practices.md`, `memory_cpu_sympathy_practices.md`, `performance_lab.md`, `foundation_benchmarks.md` |
 | Scaffold / template | `scaffold_manifest.md`, `foundation_architecture_contract.md` |
 | AI / model integration | `ai_practices.md`, `ai_threat_model.md` |
 | Hermes / projections | `hermes_hotplane.md`, `hermes_read_modes.md`, `projection_freshness_contract.md` |

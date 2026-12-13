@@ -7,9 +7,13 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/cpu"
 )
 
 const googlebotUA = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"
@@ -214,3 +218,53 @@ func TestLivePublishedListsLoad(t *testing.T) {
 }
 
 func testingEnv(k string) string { return os.Getenv(k) }
+
+// TestTrafficLimiterCacheLineIsolation prevents false sharing across class counters.
+// Sabotage: removing cpu.CacheLinePad from classStats or TrafficLimiter fails this test.
+func TestTrafficLimiterCacheLineIsolation(t *testing.T) {
+	padSize := reflect.TypeFor[cpu.CacheLinePad]().Size()
+	if got := reflect.TypeFor[classStats]().Size(); got < padSize {
+		t.Fatalf("classStats size = %d bytes, want >= %d", got, padSize)
+	}
+	statsField, ok := reflect.TypeFor[TrafficLimiter]().FieldByName("stats")
+	if !ok {
+		t.Fatal("TrafficLimiter missing stats field")
+	}
+	if statsField.Offset < padSize {
+		t.Fatalf("TrafficLimiter.stats offset = %d, want >= %d", statsField.Offset, padSize)
+	}
+}
+
+type discardResponseWriter struct {
+	header http.Header
+	status int
+}
+
+func (w *discardResponseWriter) Header() http.Header         { return w.header }
+func (w *discardResponseWriter) Write(p []byte) (int, error) { return len(p), nil }
+func (w *discardResponseWriter) WriteHeader(code int)        { w.status = code }
+
+func BenchmarkTrafficLimiter_ParallelMixedClasses(b *testing.B) {
+	tl := NewTrafficLimiter(TrafficLimits{
+		API:      Budget{Requests: 1_000_000, Window: time.Minute},
+		Document: Budget{Requests: 1_000_000, Window: time.Minute},
+		Crawler:  Budget{Requests: 1_000_000, Window: time.Minute},
+	})
+	h := tl.Limit(okHandler)
+	reqs := []*http.Request{
+		trafficRequest(http.MethodGet, "/v1/orders", "203.0.113.10", ""),
+		trafficRequest(http.MethodGet, "/llms.txt", "203.0.113.11", ""),
+		trafficRequest(http.MethodGet, "/robots.txt", "203.0.113.12", ""),
+		trafficRequest(http.MethodGet, "/v1/items", "203.0.113.13", ""),
+	}
+	var workerID atomic.Uint64
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		req := reqs[int(workerID.Add(1)-1)%len(reqs)]
+		w := &discardResponseWriter{header: make(http.Header)}
+		for pb.Next() {
+			h.ServeHTTP(w, req)
+		}
+	})
+}

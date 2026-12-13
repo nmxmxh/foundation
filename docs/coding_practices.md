@@ -243,6 +243,11 @@ Requirements:
     footprint. Use cumulative and live profile views under load; do not justify
     pooling, unsafe reuse, or complex ownership solely from RSS or a sampled
     profile percentage.
+41. Separate hot shared struct fields by access cadence: immutable config, read-mostly pointers, co-mutated lock state, and contended per-shard counters. Pad across cache lines with `golang.org/x/sys/cpu.CacheLinePad` in Go or `#[repr(align(128))]` in Rust, not hardcoded 64-byte arrays. Guard critical layouts with `reflect` offset tests (`CP-38`).
+42. On read-heavy bounded registries where `sync.RWMutex` reader counts bounce across cores, publish immutable snapshots through `atomic.Pointer` (Go) or `ArcSwap` (Rust) while keeping explicit cardinality bounds.
+43. Prefer direct atomic arithmetic (`atomic.Add`, `fetch_add`) over CAS retry loops for counters. When a CAS loop is required, skip the CAS when the next value equals the old value to avoid unnecessary RFO traffic.
+44. Place critical lookup pointers or state tags at offset 0 of hot structs. Place pointer-carrying Go fields before scalars for early GC scan termination. Avoid power-of-two strides that trigger L1d conflict misses.
+45. Preserve ASLR, enforce W^X (no self-modifying code), keep Tier 1 crypto constant-time against cache and SMT side channels, and retain tenant-safe buffer clearing when tuning memory paths. See [memory_cpu_sympathy_practices.md](memory_cpu_sympathy_practices.md).
 
 Enforcement:
 
@@ -1131,7 +1136,8 @@ Requirements:
    It covers the whole body read, not one read.
 8. Every new request-path package carries an allocation ceiling test.
 9. Hot parsing loops and columnar scans must operate with zero heap allocations (`AllocsPerRun == 0`). Prefer stack scanners (`parseEncodingScores`), Arrow buffer slice views (`BytesSlice`), linear scratch arenas (`scratch.Arena`), Bounds Check Elimination (BCE) hoisting, and 64-bit SWAR/SIMD delimiter kernels over dynamic maps or per-element `string` materialization.
-10. Memory mappings for shared arenas and bulk projection slabs exceeding 2 MiB should use 2 MiB alignment and `MADV_HUGEPAGE` advice on supported platforms to minimize TLB translation misses.
+10. Align mappings of 2 MiB or larger inward to OS page boundaries before calling `MADV_HUGEPAGE` on Linux (`scratch.AdviseHugePage`, `ovrt_core::SharedMapping`). Alignment prevents `EINVAL` and reduces TLB misses.
+11. Use fixed circular rings instead of reslicing and appending (`s = s[1:]`) in bounded telemetry paths. Sort latency copies with `slices.Sort`, and key bounded counter maps by composite structs instead of string concatenation.
 
 Rationale:
 

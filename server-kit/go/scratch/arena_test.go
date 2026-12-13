@@ -537,3 +537,132 @@ func TestAllocFailsWhenRemainingSpaceIsTooSmall(t *testing.T) {
 		t.Fatalf("typed alloc past remaining space: got %v, want ErrArenaFull", err)
 	}
 }
+
+func TestArena_AllocAligned(t *testing.T) {
+	a := New(8192)
+	if _, err := a.Alloc(7); err != nil {
+		t.Fatalf("offset head: %v", err)
+	}
+	for _, align := range []int{8, 16, 32, 64, 128, 256, 4096} {
+		a.Reset()
+		if _, err := a.Alloc(7); err != nil {
+			t.Fatalf("offset head for align %d: %v", align, err)
+		}
+		buf, err := a.AllocAligned(24, align)
+		if err != nil {
+			t.Fatalf("AllocAligned(%d): %v", align, err)
+		}
+		addr := uintptr(unsafe.Pointer(&buf[0]))
+		if addr%uintptr(align) != 0 {
+			t.Fatalf("align %d: address %x not aligned", align, addr)
+		}
+	}
+
+	for _, bad := range []int{0, 4, 3, 12, 8192} {
+		if _, err := a.AllocAligned(16, bad); !errors.Is(err, ErrInvalidAlignment) {
+			t.Fatalf("align %d: got %v, want ErrInvalidAlignment", bad, err)
+		}
+	}
+	if _, err := a.AllocAligned(-1, 64); !errors.Is(err, ErrNegativeAlloc) {
+		t.Fatalf("negative size: got %v, want ErrNegativeAlloc", err)
+	}
+	if buf, err := a.AllocAligned(0, 64); err != nil || buf != nil {
+		t.Fatalf("zero size: got %v, %v", buf, err)
+	}
+	if _, err := a.AllocAligned(16384, 64); !errors.Is(err, ErrArenaFull) {
+		t.Fatalf("oversize alloc: got %v, want ErrArenaFull", err)
+	}
+
+	// Exhaust remaining space so pad + aligned exceeds available bytes.
+	small := New(64)
+	if _, err := small.Alloc(48); err != nil {
+		t.Fatalf("fill small: %v", err)
+	}
+	if _, err := small.AllocAligned(24, 64); !errors.Is(err, ErrArenaFull) {
+		t.Fatalf("remaining overflow: got %v, want ErrArenaFull", err)
+	}
+
+	allocs := testing.AllocsPerRun(100, func() {
+		a.Reset()
+		if _, err := a.AllocAligned(64, 64); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("AllocAligned allocs/run = %.1f, want 0", allocs)
+	}
+}
+
+func TestAllocSliceAligned(t *testing.T) {
+	a := New(4096)
+	if _, err := a.Alloc(8); err != nil {
+		t.Fatalf("offset head: %v", err)
+	}
+	items, err := AllocSliceAligned[sampleStruct](a, 8, 64)
+	if err != nil {
+		t.Fatalf("AllocSliceAligned: %v", err)
+	}
+	if addr := uintptr(unsafe.Pointer(&items[0])); addr%64 != 0 {
+		t.Fatalf("slice address %x not 64-byte aligned", addr)
+	}
+
+	if _, err := AllocSliceAligned[uint64](a, 4, 3); !errors.Is(err, ErrInvalidAlignment) {
+		t.Fatalf("invalid align: got %v, want ErrInvalidAlignment", err)
+	}
+	if _, err := AllocSliceAligned[uint64](a, -1, 64); !errors.Is(err, ErrNegativeAlloc) {
+		t.Fatalf("negative count: got %v, want ErrNegativeAlloc", err)
+	}
+	if s, err := AllocSliceAligned[uint64](a, 0, 64); err != nil || s != nil {
+		t.Fatalf("zero count: got %v, %v", s, err)
+	}
+	if _, err := AllocSliceAligned[string](a, 2, 64); !errors.Is(err, ErrPointerType) {
+		t.Fatalf("pointer type: got %v, want ErrPointerType", err)
+	}
+	if s, err := AllocSliceAligned[struct{}](a, 3, 64); err != nil || len(s) != 3 {
+		t.Fatalf("zero-size elem: len=%d err=%v", len(s), err)
+	}
+	if _, err := AllocSliceAligned[uint64](a, math.MaxInt/4, 64); !errors.Is(err, ErrArenaFull) {
+		t.Fatalf("count overflow: got %v, want ErrArenaFull", err)
+	}
+	small := New(64)
+	if _, err := small.Alloc(48); err != nil {
+		t.Fatalf("fill small: %v", err)
+	}
+	if _, err := AllocSliceAligned[uint64](small, 4, 64); !errors.Is(err, ErrArenaFull) {
+		t.Fatalf("remaining overflow: got %v, want ErrArenaFull", err)
+	}
+}
+
+func TestPageAlignedSubslice(t *testing.T) {
+	if got := pageAlignedSubslice(nil, 4096); got != nil {
+		t.Fatalf("empty input = %v, want nil", got)
+	}
+	if got := pageAlignedSubslice(make([]byte, 8192), 0); got != nil {
+		t.Fatalf("zero page size = %v, want nil", got)
+	}
+	if got := pageAlignedSubslice(make([]byte, 8192), 3000); got != nil {
+		t.Fatalf("non-power-of-two page size = %v, want nil", got)
+	}
+
+	// Build a slice whose interior cannot fit one aligned page.
+	raw := make([]byte, 128)
+	misaligned := raw[1:64]
+	if got := pageAlignedSubslice(misaligned, 64); got != nil {
+		t.Fatalf("sub-page span = %d, want nil", len(got))
+	}
+	tiny := make([]byte, 16)
+	if got := pageAlignedSubslice(tiny[1:8], 64); got != nil {
+		t.Fatalf("start past len = %d, want nil", len(got))
+	}
+
+	// Build a slice spanning multiple aligned pages from an unaligned start.
+	big := make([]byte, 3*4096)
+	unaligned := big[17:]
+	aligned := pageAlignedSubslice(unaligned, 4096)
+	if len(aligned) == 0 || len(aligned)%4096 != 0 {
+		t.Fatalf("aligned length = %d, want positive multiple of 4096", len(aligned))
+	}
+	if addr := uintptr(unsafe.Pointer(&aligned[0])); addr%4096 != 0 {
+		t.Fatalf("aligned address %x not page-aligned", addr)
+	}
+}
