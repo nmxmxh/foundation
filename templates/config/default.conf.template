@@ -27,6 +27,23 @@ server {
     server_name _;
     root /usr/share/nginx/html;
     index index.html;
+    # Behind a TLS-terminating proxy nginx listens on plain HTTP; relative
+    # Location headers keep redirects on the scheme and host the client used.
+    absolute_redirect off;
+
+    # The bare domain is the one canonical host. Redirect www. to apex so
+    # crawlers never index duplicate copies across both hosts, keeping /sw.js
+    # reachable so any existing service worker on www can retire itself.
+    set $www_canonical "";
+    if ($host ~* ^www\.(.+)$) {
+        set $www_canonical $1;
+    }
+    if ($uri = /sw.js) {
+        set $www_canonical "";
+    }
+    if ($www_canonical != "") {
+        return 301 https://$www_canonical$request_uri;
+    }
 
     charset utf-8;
 
@@ -51,9 +68,24 @@ server {
         return 200 "healthy\n";
     }
 
+    # /index.html is the homepage under a second name. Redirect permanently to /
+    # so crawlers do not report it as an alternate page with proper canonical.
     location = /index.html {
+        return 301 /;
+    }
+
+    location = / {
+        try_files /index.html =404;
         expires -1;
         add_header Cache-Control "no-store, no-cache, must-revalidate" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Cross-Origin-Opener-Policy "same-origin" always;
+        add_header Cross-Origin-Embedder-Policy "require-corp" always;
+        add_header Cross-Origin-Resource-Policy "same-origin" always;
+        add_header Origin-Agent-Cluster "?1" always;
+        add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
     }
 
     location = /sw.js {
@@ -169,8 +201,32 @@ server {
         access_log off;
     }
 
+    # Trailing slashes are not a second address. ^~ prefix blocks above (/api/,
+    # /v1/) win before regexes, so API paths are untouched while every page
+    # route redirects permanently to its canonical non-slash URL.
+    location ~ ^(?<no_slash>/.+)/$ {
+        return 301 $no_slash$is_args$args;
+    }
+
+    location @spa {
+        internal;
+        try_files /index.html =404;
+        expires -1;
+        add_header Cache-Control "no-store, no-cache, must-revalidate" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Cross-Origin-Opener-Policy "same-origin" always;
+        add_header Cross-Origin-Embedder-Policy "require-corp" always;
+        add_header Cross-Origin-Resource-Policy "same-origin" always;
+        add_header Origin-Agent-Cluster "?1" always;
+        add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
+    }
+
     location / {
-        try_files $uri $uri/ /index.html;
+        # No bare $uri/ term: that issues a directory redirect back to the
+        # trailing-slash form stripped above, which would loop.
+        try_files $uri $uri/index.html @spa;
         expires -1;
         add_header Cache-Control "no-store, no-cache, must-revalidate" always;
     }

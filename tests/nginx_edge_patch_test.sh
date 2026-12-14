@@ -48,7 +48,7 @@ seed_legacy_project() {
 # template. static_precompression adds gzip_static, which the edge patch does not.
 # nginx_client_identity raises the /v1/ burst and adds the real-IP block.
 run_patch() {
-    bash "$PATCHER" "$1" --only nginx_edge_transport,static_precompression,nginx_client_identity 2>&1
+    bash "$PATCHER" "$1" --only nginx_edge_transport,static_precompression,nginx_client_identity,nginx_seo_canonical 2>&1
 }
 
 # Prints the distinct directives of an nginx file, ignoring comments and order.

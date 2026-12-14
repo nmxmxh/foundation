@@ -2285,6 +2285,102 @@ nginx_replace_once() {
 }
 
 # @since 0.0.1
+patch_nginx_seo_canonical() {
+  local server_conf="$target/config/default.conf.template"
+
+  nginx_replace_once "$server_conf" 'www_canonical' \
+    '    root /usr/share/nginx/html;
+    index index.html;
+
+    charset utf-8;' \
+    '    root /usr/share/nginx/html;
+    index index.html;
+    # Behind a TLS-terminating proxy nginx listens on plain HTTP; relative
+    # Location headers keep redirects on the scheme and host the client used.
+    absolute_redirect off;
+
+    # The bare domain is the one canonical host. Redirect www. to apex so
+    # crawlers never index duplicate copies across both hosts, keeping /sw.js
+    # reachable so any existing service worker on www can retire itself.
+    set $www_canonical "";
+    if ($host ~* ^www\.(.+)$) {
+        set $www_canonical $1;
+    }
+    if ($uri = /sw.js) {
+        set $www_canonical "";
+    }
+    if ($www_canonical != "") {
+        return 301 https://$www_canonical$request_uri;
+    }
+
+    charset utf-8;' \
+    "nginx disables absolute redirects and redirects www. to the canonical apex host"
+
+  nginx_replace_once "$server_conf" 'location = / {' \
+    '    location = /index.html {
+        expires -1;
+        add_header Cache-Control "no-store, no-cache, must-revalidate" always;
+    }' \
+    '    # /index.html is the homepage under a second name. Redirect permanently to /
+    # so crawlers do not report it as an alternate page with proper canonical.
+    location = /index.html {
+        return 301 /;
+    }
+
+    location = / {
+        try_files /index.html =404;
+        expires -1;
+        add_header Cache-Control "no-store, no-cache, must-revalidate" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Cross-Origin-Opener-Policy "same-origin" always;
+        add_header Cross-Origin-Embedder-Policy "require-corp" always;
+        add_header Cross-Origin-Resource-Policy "same-origin" always;
+        add_header Origin-Agent-Cluster "?1" always;
+        add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
+    }' \
+    "nginx redirects /index.html permanently to / and serves / explicitly"
+
+  nginx_replace_once "$server_conf" 'no_slash' \
+    '    location / {
+        try_files $uri $uri/ /index.html;
+        expires -1;
+        add_header Cache-Control "no-store, no-cache, must-revalidate" always;
+    }' \
+    '    # Trailing slashes are not a second address. ^~ prefix blocks above (/api/,
+    # /v1/) win before regexes, so API paths are untouched while every page
+    # route redirects permanently to its canonical non-slash URL.
+    location ~ ^(?<no_slash>/.+)/$ {
+        return 301 $no_slash$is_args$args;
+    }
+
+    location @spa {
+        internal;
+        try_files /index.html =404;
+        expires -1;
+        add_header Cache-Control "no-store, no-cache, must-revalidate" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Cross-Origin-Opener-Policy "same-origin" always;
+        add_header Cross-Origin-Embedder-Policy "require-corp" always;
+        add_header Cross-Origin-Resource-Policy "same-origin" always;
+        add_header Origin-Agent-Cluster "?1" always;
+        add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
+    }
+
+    location / {
+        # No bare $uri/ term: that issues a directory redirect back to the
+        # trailing-slash form stripped above, which would loop.
+        try_files $uri $uri/index.html @spa;
+        expires -1;
+        add_header Cache-Control "no-store, no-cache, must-revalidate" always;
+    }' \
+    "nginx strips trailing slashes on page routes and serves SPA fallback via @spa"
+}
+
+# @since 0.0.1
 patch_nginx_client_identity() {
   local global_conf="$target/config/nginx.conf"
   local server_conf="$target/config/default.conf.template"
@@ -4302,7 +4398,7 @@ if [[ "${2:-}" == "--only" ]]; then
   [[ ${#selected_patches[@]} -gt 0 && ${#selected_patches[@]} -le 32 ]] || exit 2
   for name in "${selected_patches[@]}"; do
     case "$name" in
-      frontend_linaria|browser_wasm_build|retire_go_wasm|rust_unit_output|runtime_native_dockerfile|tsconfig_base_dockerfile|nginx_edge_transport|wasm_speed_profile|go_security|rust_security|compose_tcp_idle_restart|static_precompression|service_worker_push|worker_eventlog_maintenance|product_agent_guide|nginx_client_identity|docker_build_cache|agent_guide_api_names) ;;
+      frontend_linaria|browser_wasm_build|retire_go_wasm|rust_unit_output|runtime_native_dockerfile|tsconfig_base_dockerfile|nginx_edge_transport|wasm_speed_profile|go_security|rust_security|compose_tcp_idle_restart|static_precompression|service_worker_push|worker_eventlog_maintenance|product_agent_guide|nginx_client_identity|nginx_seo_canonical|docker_build_cache|agent_guide_api_names) ;;
       *) printf 'unsupported selected patch: %s\n' "$name" >&2; exit 2 ;;
     esac
   done
@@ -4374,6 +4470,7 @@ patch_remove_base_ui_dependency
 patch_frontend_nginx_security_headers
 patch_nginx_edge_transport
 patch_nginx_client_identity
+patch_nginx_seo_canonical
 patch_wasm_speed_profile
 patch_env_example_hermes_warm_scopes
 patch_startup_projection_warming
