@@ -360,3 +360,76 @@ func TestPublicPathSegmentBoundary(t *testing.T) {
 		t.Fatal("/ws should be public")
 	}
 }
+
+func TestBuiltinWSAuthHandshakeWithoutURLToken(t *testing.T) {
+	var ran atomic.Int32
+	s, jm, adminEvent, _, _ := newCrossLaneAuthServer(t, &ran)
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+
+	adminToken, err := jm.GenerateAccessToken(auth.Claims{
+		UserID:         "u_admin",
+		Role:           "admin",
+		OrganizationID: "org_1",
+		SessionID:      "sess_1",
+		Capabilities:   []string{"*"},
+	}, 10*time.Minute)
+	if err != nil {
+		t.Fatalf("admin token: %v", err)
+	}
+
+	// Connect with NO token in the URL query string.
+	conn := dialWS(t, srv, "")
+	_ = ackConnectionID(t, conn)
+
+	// 1. Guest cannot invoke protected admin event.
+	sendEnv(t, conn, requested(adminEvent, extension.Object{}))
+	if resp := readEnv(t, conn); !strings.HasSuffix(resp.EventType, ":failed") {
+		t.Fatalf("guest admin event = %q, want :failed", resp.EventType)
+	}
+	if ran.Load() != 0 {
+		t.Fatalf("admin handler ran %d times for guest", ran.Load())
+	}
+
+	// 2. Invalid token in built-in auth handshake is rejected.
+	sendEnv(t, conn, requested("identity:authenticate_connection:v1:requested", extension.Object{
+		"access_token": extension.String("not-a-valid-jwt"),
+	}))
+	if resp := readEnv(t, conn); resp.EventType != "identity:authenticate_connection:v1:failed" {
+		t.Fatalf("invalid auth response = %q, want identity:authenticate_connection:v1:failed", resp.EventType)
+	}
+
+	// 3. Valid JWT authenticates the connection natively without any app-registered handler.
+	sendEnv(t, conn, requested("identity:authenticate_connection:v1:requested", extension.Object{
+		"access_token": extension.String(adminToken),
+	}))
+	authResp := readEnv(t, conn)
+	if authResp.EventType != "identity:authenticate_connection:v1:success" {
+		t.Fatalf("valid auth response = %q, want identity:authenticate_connection:v1:success (payload=%v)", authResp.EventType, authResp.Payload)
+	}
+	if uid, _ := authResp.Payload.GetString("user_id"); uid != "u_admin" {
+		t.Fatalf("auth response user_id = %q, want u_admin", uid)
+	}
+
+	// 4. Protected admin event now succeeds on the authenticated connection.
+	sendEnv(t, conn, requested(adminEvent, extension.Object{}))
+	if resp := readEnv(t, conn); !strings.HasSuffix(resp.EventType, ":success") {
+		t.Fatalf("authenticated admin event = %q, want :success", resp.EventType)
+	}
+	if ran.Load() != 1 {
+		t.Fatalf("admin handler ran %d times, want 1", ran.Load())
+	}
+
+	// 5. Built-in logout clears connection identity immediately.
+	sendEnv(t, conn, requested("identity:logout_connection:v1:requested", extension.Object{}))
+	if resp := readEnv(t, conn); resp.EventType != "identity:logout_connection:v1:success" {
+		t.Fatalf("logout response = %q, want identity:logout_connection:v1:success", resp.EventType)
+	}
+	sendEnv(t, conn, requested(adminEvent, extension.Object{}))
+	if resp := readEnv(t, conn); !strings.HasSuffix(resp.EventType, ":failed") {
+		t.Fatalf("post-logout admin event = %q, want :failed", resp.EventType)
+	}
+	if ran.Load() != 1 {
+		t.Fatalf("admin handler ran %d times after logout, want 1", ran.Load())
+	}
+}

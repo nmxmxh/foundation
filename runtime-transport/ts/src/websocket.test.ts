@@ -64,6 +64,21 @@ class MockWebSocket {
           });
         }, 5);
       }
+      if (eventType === 'identity:authenticate_connection:v1:requested' || eventType === 'identity:logout_connection:v1:requested') {
+        const successType = eventType.replace(/:requested$/, ':success');
+        setTimeout(() => {
+          this.onmessage?.({
+            data: JSON.stringify({
+              event_type: successType,
+              payload: { authenticated: eventType.includes('authenticate') },
+              metadata: { correlation_id: correlationId },
+              correlation_id: correlationId,
+              schema_version: 1,
+              timestamp: new Date().toISOString()
+            })
+          });
+        }, 5);
+      }
     } catch (e) {}
   }
   
@@ -431,6 +446,71 @@ describe('WebSocketTransport Resilience', () => {
     sockets[0].onmessage?.({ data: toBuffer(encodeRuntimeEnvelope(small)) });
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(seen).toEqual(["asset:first:v1:success", "asset:second:v1:success"]);
+    transport.close();
+  });
+
+  it("authenticates in-band via getAccessToken without URL query tokens and supports live syncAuth", async () => {
+    const sockets: MockWebSocket[] = [];
+    let currentToken: string | null = "jwt-initial";
+    const transport = createWebSocketTransport({
+      url: "ws://localhost:8080/ws",
+      preferBinary: false,
+      reconnect: { enabled: false },
+      getAccessToken: () => currentToken,
+      createSocket: (url) => {
+        const socket = new MockWebSocket(url);
+        sockets.push(socket);
+        return socket as any;
+      },
+    });
+
+    await transport.ready(new AbortController().signal);
+    expect(sockets).toHaveLength(1);
+    // No credentials in the WebSocket URL query string.
+    const parsedUrl = new URL(sockets[0].url);
+    expect(parsedUrl.searchParams.get("access_token")).toBeNull();
+    expect(parsedUrl.searchParams.get("token")).toBeNull();
+
+    // First frame sent on connect was in-band authenticate_connection with the JWT.
+    const sent = sockets[0].sentMessages.map((raw) => tryDecodeRuntimeEnvelope(raw));
+    expect(sent).toHaveLength(1);
+    expect(sent[0].eventType).toBe("identity:authenticate_connection:v1:requested");
+    expect((sent[0].payload as any).access_token).toBe("jwt-initial");
+
+    // Live token refresh via syncAuth updates auth in-place without reconnecting.
+    currentToken = "jwt-refreshed";
+    await transport.syncAuth();
+    expect(sockets).toHaveLength(1);
+    const afterRefresh = tryDecodeRuntimeEnvelope(sockets[0].sentMessages[1]);
+    expect(afterRefresh.eventType).toBe("identity:authenticate_connection:v1:requested");
+    expect((afterRefresh.payload as any).access_token).toBe("jwt-refreshed");
+
+    // Live logout via syncAuth sends logout_connection in-place.
+    currentToken = null;
+    await transport.syncAuth();
+    const afterLogout = tryDecodeRuntimeEnvelope(sockets[0].sentMessages[2]);
+    expect(afterLogout.eventType).toBe("identity:logout_connection:v1:requested");
+
+    transport.close();
+  });
+
+  it("connects as guest when getAccessToken returns null", async () => {
+    const sockets: MockWebSocket[] = [];
+    const transport = createWebSocketTransport({
+      url: "ws://localhost:8080/ws",
+      preferBinary: false,
+      reconnect: { enabled: false },
+      getAccessToken: () => null,
+      createSocket: (url) => {
+        const socket = new MockWebSocket(url);
+        sockets.push(socket);
+        return socket as any;
+      },
+    });
+
+    await transport.ready(new AbortController().signal);
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0].sentMessages).toHaveLength(0);
     transport.close();
   });
 });

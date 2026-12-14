@@ -37,6 +37,13 @@ export type WebSocketTransportOptions = {
   onEnvelope?: (envelope: RuntimeEnvelope<unknown>) => void;
   readyWhenEnvelope?: (envelope: RuntimeEnvelope<unknown>) => boolean;
   /**
+   * Optional bearer access-token provider used to authenticate the socket
+   * in-band via `identity:authenticate_connection:v1:requested` on every
+   * (re)connect, without placing JWTs in the WebSocket URL query string.
+   * Returning null/undefined/empty leaves the connection in guest mode.
+   */
+  getAccessToken?: () => string | null | undefined | Promise<string | null | undefined>;
+  /**
    * Re-authentication handshake run on every (re)connect, before onReady, the
    * re-subscribe step, and before the connect promise resolves (so the first
    * outgoing frames and any drained offline queue carry freshly established
@@ -88,6 +95,14 @@ export type WebSocketReadySession = {
 export type WebSocketTransport = TransportStrategy & {
   /** Connects if needed and resolves when the session is ready. */
   ready: (signal: AbortSignal) => Promise<void>;
+  /**
+   * Re-synchronizes authentication state on an already-open socket using
+   * `getAccessToken` (authenticating with the latest token, or sending
+   * `identity:logout_connection:v1:requested` when no token is present).
+   * No-op if the socket is not currently open (the next connect will
+   * authenticate automatically).
+   */
+  syncAuth: (signal?: AbortSignal) => Promise<void>;
   close: (code?: number, reason?: string) => void;
   isConnected: () => boolean;
   getConnectionState: () => "idle" | "connecting" | "open" | "reconnecting" | "closed";
@@ -323,6 +338,23 @@ export const createWebSocketTransport = (options: WebSocketTransportOptions): We
         // Re-authentication runs first so the connection's session/context is
         // re-established before any app readiness logic, re-subscribes, or
         // queued frames go out over a freshly (re)opened socket.
+        if (options.getAccessToken) {
+          const rawToken = await options.getAccessToken();
+          const token = typeof rawToken === "string" ? rawToken.trim() : "";
+          if (settled) {
+            return;
+          }
+          if (token) {
+            const authEnvelope = createEnvelope({
+              eventType: "identity:authenticate_connection:v1:requested",
+              payload: { access_token: token },
+            });
+            await dispatchOnSocket(activeSocket, authEnvelope, new AbortController().signal);
+          }
+        }
+        if (settled) {
+          return;
+        }
         if (options.authenticate) {
           await options.authenticate(session);
         }
@@ -376,6 +408,30 @@ export const createWebSocketTransport = (options: WebSocketTransportOptions): We
     kind: "ws",
     async ready(signal: AbortSignal): Promise<void> {
       await connectWithAbort(connect, signal);
+    },
+    async syncAuth(signal?: AbortSignal): Promise<void> {
+      const activeSocket = socket;
+      if (!activeSocket || activeSocket.readyState !== WebSocket.OPEN) {
+        return;
+      }
+      if (!options.getAccessToken) {
+        return;
+      }
+      const rawToken = await options.getAccessToken();
+      const token = typeof rawToken === "string" ? rawToken.trim() : "";
+      if (socket !== activeSocket || activeSocket.readyState !== WebSocket.OPEN) {
+        return;
+      }
+      const envelope = token
+        ? createEnvelope({
+            eventType: "identity:authenticate_connection:v1:requested",
+            payload: { access_token: token },
+          })
+        : createEnvelope({
+            eventType: "identity:logout_connection:v1:requested",
+            payload: {},
+          });
+      await dispatchOnSocket(activeSocket, envelope, signal ?? new AbortController().signal);
     },
     async dispatch<TPayload>(envelope: RuntimeEnvelope<TPayload>, _route: RuntimeRoute, signal: AbortSignal): Promise<unknown> {
       const activeSocket = await connectWithAbort(connect, signal);

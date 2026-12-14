@@ -691,7 +691,10 @@ func (s *Server) executeWSDispatch(ctx context.Context, conn *wsConnection, env 
 		conn.clearAuth()
 		auth = wsAuthSnapshot{}
 		switch env.EventType {
-		case "identity:refresh_connection:v1:requested", "identity:authenticate_connection:v1:requested":
+		case "identity:refresh_connection:v1:requested",
+			"identity:authenticate_connection:v1:requested",
+			"identity:bind_connection_token:v1:requested",
+			"identity:logout_connection:v1:requested":
 		default:
 			enrichWSMetadata(conn, &md)
 			responseEnvelope, buildErr := buildWSDispatchErrorEnvelope(env, md, domainerr.Unauthorized("token_expired", "access token expired"))
@@ -740,6 +743,9 @@ func (s *Server) executeWSDispatch(ctx context.Context, conn *wsConnection, env 
 		return responseEnvelope, false, buildErr
 	}
 	if !ok {
+		if isWSAuthHandshakeEvent(env.EventType) {
+			return s.handleBuiltinWSAuthHandshake(ctx, conn, env, md)
+		}
 		responseEnvelope, buildErr := buildWSDispatchErrorEnvelope(env, md, domainerr.NotFound("handler_not_found", "handler not found"))
 		return responseEnvelope, false, buildErr
 	}
@@ -748,6 +754,11 @@ func (s *Server) executeWSDispatch(ctx context.Context, conn *wsConnection, env 
 	s.maybeUpgradeConnectionAuth(ctx, conn, env.EventType, execution.Response.Payload)
 	if env.EventType == "identity:logout_connection:v1:requested" {
 		conn.clearAuth()
+		if s.ws != nil && s.ws.router != nil {
+			if err := s.ws.router.UpdateAuthState(ctx, conn.id, wsrouting.AuthState{}); err != nil {
+				s.log.Warn("failed to clear websocket auth route", "connection_id", conn.id, "error", err)
+			}
+		}
 	}
 	return responseEnvelope, false, nil
 }
@@ -828,6 +839,101 @@ func (s *Server) handleWSUnsubscribe(conn *wsConnection, env events.Envelope) {
 	}
 }
 
+// handleBuiltinWSAuthHandshake validates an in-band connection authentication
+// or logout envelope directly against s.jwt when the application has not
+// registered a custom handler. This lets browser clients authenticate after
+// upgrade without placing JWTs in the WebSocket URL query string.
+func (s *Server) handleBuiltinWSAuthHandshake(ctx context.Context, conn *wsConnection, env events.Envelope, md metadata.EnvelopeMetadata) (events.Envelope, bool, error) {
+	if env.EventType == "identity:logout_connection:v1:requested" {
+		conn.clearAuth()
+		if s.ws != nil && s.ws.router != nil {
+			if err := s.ws.router.UpdateAuthState(ctx, conn.id, wsrouting.AuthState{}); err != nil {
+				s.log.Warn("failed to clear websocket auth route", "connection_id", conn.id, "error", err)
+			}
+		}
+		payload := extension.Object{
+			"authenticated": extension.Bool(false),
+			"connection_id": extension.String(conn.id),
+		}
+		return buildWSDispatchResponseEnvelope(env, md, registry.DispatchResult{Payload: payload}), false, nil
+	}
+
+	if s.jwt == nil {
+		responseEnvelope, buildErr := buildWSDispatchErrorEnvelope(env, md, domainerr.NotFound("handler_not_found", "handler not found"))
+		return responseEnvelope, false, buildErr
+	}
+
+	token := ""
+	if env.Payload != nil {
+		if raw, ok := env.Payload.GetString("access_token"); ok {
+			token = strings.TrimSpace(raw)
+		}
+		if token == "" {
+			if raw, ok := env.Payload.GetString("token"); ok {
+				token = strings.TrimSpace(raw)
+			}
+		}
+	}
+	if len(token) > 7 && strings.EqualFold(token[:7], "Bearer ") {
+		token = strings.TrimSpace(token[7:])
+	}
+	if token == "" {
+		if s.ws != nil && s.ws.metrics != nil {
+			s.ws.metrics.RecordAuthFailure()
+		}
+		responseEnvelope, buildErr := buildWSDispatchErrorEnvelope(env, md, domainerr.Unauthorized("authorization_required", "access_token is required"))
+		return responseEnvelope, false, buildErr
+	}
+
+	claims, err := s.jwt.ValidateTokenWithArena(scratch.FromContext(ctx), token)
+	if err != nil || claims == nil || strings.TrimSpace(claims.UserID) == "" {
+		if s.ws != nil && s.ws.metrics != nil {
+			s.ws.metrics.RecordAuthFailure()
+		}
+		responseEnvelope, buildErr := buildWSDispatchErrorEnvelope(env, md, domainerr.Unauthorized("authorization_invalid", "invalid authorization"))
+		return responseEnvelope, false, buildErr
+	}
+
+	var expiresAt time.Time
+	if claims.ExpiresAt > 0 {
+		expiresAt = time.Unix(claims.ExpiresAt, 0).UTC()
+	}
+	conn.setAuthWithExpiry(claims.UserID, claims.OrganizationID, claims.Role, claims.Capabilities, expiresAt)
+	conn.setSessionID(claims.SessionID)
+	if s.ws != nil && s.ws.metrics != nil {
+		s.ws.metrics.RecordAuthSuccess()
+	}
+	if s.ws != nil && s.ws.router != nil {
+		if err := s.ws.router.UpdateAuthState(ctx, conn.id, wsrouting.AuthState{
+			UserID:         claims.UserID,
+			OrganizationID: claims.OrganizationID,
+			Role:           claims.Role,
+			SessionID:      claims.SessionID,
+		}); err != nil {
+			s.log.Warn("failed to update websocket auth route", "connection_id", conn.id, "user_id", claims.UserID, "error", err)
+		}
+	}
+
+	payload := extension.Object{
+		"authenticated": extension.Bool(true),
+		"connection_id": extension.String(conn.id),
+		"user_id":       extension.String(claims.UserID),
+	}
+	if claims.OrganizationID != "" {
+		payload["organization_id"] = extension.String(claims.OrganizationID)
+	}
+	if claims.Role != "" {
+		payload["role_id"] = extension.String(claims.Role)
+	}
+	if claims.SessionID != "" {
+		payload["session_id"] = extension.String(claims.SessionID)
+	}
+	if !expiresAt.IsZero() {
+		payload["expires_at"] = extension.String(expiresAt.Format(time.RFC3339))
+	}
+	return buildWSDispatchResponseEnvelope(env, md, registry.DispatchResult{Payload: payload}), false, nil
+}
+
 func (s *Server) maybeUpgradeConnectionAuth(ctx context.Context, conn *wsConnection, eventType string, payload extension.Object) {
 	switch eventType {
 	case "identity:authenticate_connection:v1:requested", "identity:refresh_connection:v1:requested", "identity:bind_connection_token:v1:requested":
@@ -903,6 +1009,9 @@ func (s *Server) isWSGuestAllowedEvent(eventType string) bool {
 	 * made where the event is emitted, not here.
 	 */
 	if isWSControlEvent(eventType) {
+		return true
+	}
+	if s.jwt != nil && isWSAuthHandshakeEvent(eventType) {
 		return true
 	}
 	if _, ok := s.wsUnauthenticatedAllowset[eventType]; ok {
