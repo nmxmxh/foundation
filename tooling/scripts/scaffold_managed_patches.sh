@@ -2378,6 +2378,24 @@ patch_nginx_seo_canonical() {
         add_header Cache-Control "no-store, no-cache, must-revalidate" always;
     }' \
     "nginx strips trailing slashes on page routes and serves SPA fallback via @spa"
+
+  nginx_replace_once "$server_conf" 'Cross-Origin-Embedder-Policy "require-corp" always;
+        add_header Cross-Origin-Resource-Policy "same-origin" always;
+        try_files $uri =404;' \
+    '    location ~* \.(js|css|png|jpg|jpeg|gif|svg|ico|woff2?|ttf|json|webmanifest)$ {
+        expires 1y;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        try_files $uri =404;
+    }' \
+    '    location ~* \.(js|css|png|jpg|jpeg|gif|svg|ico|woff2?|ttf|json|webmanifest)$ {
+        expires 1y;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Cross-Origin-Embedder-Policy "require-corp" always;
+        add_header Cross-Origin-Resource-Policy "same-origin" always;
+        try_files $uri =404;
+    }' \
+    "nginx sends COEP and CORP on static JS workers so COEP documents never block Dedicated Workers"
 }
 
 # @since 0.0.1

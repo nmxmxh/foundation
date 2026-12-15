@@ -276,7 +276,9 @@ describe("render surface opening rung", () => {
     const listeners: ((event: MessageEvent<RenderSurfaceEvent>) => void)[] = [];
     const worker = {
       postMessage: vi.fn((command) => sent.push(command)),
-      addEventListener: vi.fn((_type, handler) => listeners.push(handler)),
+      addEventListener: vi.fn((type, handler) => {
+        if (type === "message") listeners.push(handler);
+      }),
       removeEventListener: vi.fn(),
       terminate: vi.fn(),
     } as unknown as Worker;
@@ -921,5 +923,81 @@ describe("render surface host diagnostics detail", () => {
     expect(drawCalls).toBe(2);
     stop();
     sharedWorker.dispose();
+  });
+
+  it("reports worker error, messageerror, and startup timeout cleanly through onFailed", () => {
+    const handlers = new Map<string, Set<EventListener>>();
+    const worker = {
+      postMessage: vi.fn(),
+      addEventListener: (name: string, fn: EventListener) => {
+        if (!handlers.has(name)) handlers.set(name, new Set());
+        handlers.get(name)!.add(fn);
+      },
+      removeEventListener: (name: string, fn: EventListener) => {
+        handlers.get(name)?.delete(fn);
+      },
+      terminate: vi.fn(),
+    } as unknown as Worker;
+    const canvas = { clientWidth: 100, clientHeight: 100, transferControlToOffscreen: () => ({}) } as unknown as HTMLCanvasElement;
+
+    const onErrorFailed = vi.fn();
+    const errorHost = createRenderSurfaceHost({
+      canvas,
+      createWorker: () => worker,
+      surface: "err-surface",
+      tiers: [{ scale: 1, cadenceMs: 25 }],
+      onFailed: onErrorFailed,
+    });
+    for (const fn of handlers.get("error") ?? []) fn({ message: "worker load failed" } as unknown as Event);
+    expect(onErrorFailed).toHaveBeenCalledTimes(1);
+    expect(onErrorFailed).toHaveBeenCalledWith("worker load failed");
+    errorHost.dispose();
+
+    handlers.clear();
+    const onMsgErrFailed = vi.fn();
+    const msgErrHost = createRenderSurfaceHost({
+      canvas,
+      createWorker: () => worker,
+      surface: "msgerr-surface",
+      tiers: [{ scale: 1, cadenceMs: 25 }],
+      onFailed: onMsgErrFailed,
+    });
+    for (const fn of handlers.get("messageerror") ?? []) fn(new Event("messageerror"));
+    expect(onMsgErrFailed).toHaveBeenCalledWith("render worker message error");
+    msgErrHost.dispose();
+
+    handlers.clear();
+    const onTimeoutFailed = vi.fn();
+    const timeoutHost = createRenderSurfaceHost({
+      canvas,
+      createWorker: () => worker,
+      surface: "timeout-surface",
+      tiers: [{ scale: 1, cadenceMs: 25 }],
+      startupTimeoutMs: 2500,
+      onFailed: onTimeoutFailed,
+    });
+    vi.advanceTimersByTime(2501);
+    expect(onTimeoutFailed).toHaveBeenCalledWith("render surface startup timeout");
+    timeoutHost.dispose();
+
+    handlers.clear();
+    const onReady = vi.fn();
+    const onReadyNoTimeout = vi.fn();
+    const healthyHost = createRenderSurfaceHost({
+      canvas,
+      createWorker: () => worker,
+      surface: "healthy-surface",
+      tiers: [{ scale: 1, cadenceMs: 25 }],
+      startupTimeoutMs: 2500,
+      onDiagnostics: onReady,
+      onFailed: onReadyNoTimeout,
+    });
+    for (const fn of handlers.get("message") ?? []) {
+      fn({ data: { kind: "READY", surface: "healthy-surface", lane: "webgl2" } } as MessageEvent);
+    }
+    vi.advanceTimersByTime(5000);
+    expect(onReady).toHaveBeenCalledTimes(1);
+    expect(onReadyNoTimeout).not.toHaveBeenCalled();
+    healthyHost.dispose();
   });
 });

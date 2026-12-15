@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EPOCH_SLOT_COUNT, IDX_RUNTIME_TICK, IDX_VISIBILITY_STATE } from "../generated/runtimeBuffer";
 
@@ -51,5 +52,13 @@ describe("pulse worker", () => {
     expect(posted).toEqual(expect.arrayContaining([expect.objectContaining({ type: "EPOCH_CHANGE" })]));
     send({ type: "STOP" });
     Object.defineProperty(Atomics, "waitAsync", { configurable: true, value: original });
+  });
+
+  it("declares pulse.worker in package sideEffects so bundlers never tree-shake side-effect imports to 1 byte", () => {
+    const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as {
+      sideEffects?: boolean | string[];
+    };
+    expect(Array.isArray(pkg.sideEffects)).toBe(true);
+    expect(pkg.sideEffects).toContain("./src/pulse/pulse.worker.ts");
   });
 });

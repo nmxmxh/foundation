@@ -149,6 +149,11 @@ export type RenderSurfaceHostOptions<TState> = {
    */
   onFailed?: (reason: string) => void;
   /**
+   * Maximum milliseconds to wait for the worker's first READY/FAILED/DIAGNOSTICS
+   * signal before invoking `onFailed`.
+   */
+  startupTimeoutMs?: number;
+  /**
    * A degradation the surface survived — a prewarm that failed, so the build
    * ran cold. Distinct from `onFailed`, which is a dead lane.
    */
@@ -411,10 +416,25 @@ export const createRenderSurfaceHost = <TState,>(
       : null;
   let worker: Worker | null = null;
   let stopped = false;
+  let failedNotified = false;
+  let startupTimer: ReturnType<typeof setTimeout> | null = null;
   let pending: TState | undefined;
   let flushHandle: number | null = null;
   let width = canvas.clientWidth;
   let height = canvas.clientHeight;
+
+  const clearStartupTimer = () => {
+    if (startupTimer === null) return;
+    clearTimeout(startupTimer);
+    startupTimer = null;
+  };
+
+  const failHost = (reason: string) => {
+    if (stopped || failedNotified) return;
+    failedNotified = true;
+    clearStartupTimer();
+    options.onFailed?.(reason);
+  };
 
   const ratio = () => Math.min(globalThis.devicePixelRatio || 1, maxRatio);
 
@@ -448,14 +468,18 @@ export const createRenderSurfaceHost = <TState,>(
   const onWorkerMessage = (event: MessageEvent<RenderSurfaceEvent>) => {
     const message = event.data;
     if (!message || message.surface !== surface) return;
-    if (message.kind === "DIAGNOSTICS") options.onDiagnostics?.(message.diagnostics);
-    if (message.kind === "FAILED") options.onFailed?.(message.reason);
+    if (message.kind === "DIAGNOSTICS") {
+      clearStartupTimer();
+      options.onDiagnostics?.(message.diagnostics);
+    }
+    if (message.kind === "FAILED") failHost(message.reason);
     if (message.kind === "WARNING") options.onWarning?.(message.reason);
     if (message.kind === "READY") {
+      clearStartupTimer();
       const failure = renderRequirementsFailure(requirements, message.evidence);
       if (failure) {
         post({ kind: "STOP", surface });
-        options.onFailed?.(failure);
+        failHost(failure);
         return;
       }
       if (message.evidence) options.onEvidence?.(message.evidence);
@@ -476,13 +500,33 @@ export const createRenderSurfaceHost = <TState,>(
       });
     }
   };
+  const onWorkerError = (event: Event) => {
+    const message = (event as { message?: unknown }).message;
+    failHost(typeof message === "string" && message.length > 0 ? message : "render worker failed");
+  };
+  const onWorkerMessageError = () => {
+    failHost("render worker message error");
+  };
 
+  // Register error listeners before message so single-slot test stubs still receive message.
+  worker.addEventListener("error", onWorkerError);
+  worker.addEventListener("messageerror", onWorkerMessageError);
   worker.addEventListener("message", onWorkerMessage as EventListener);
+
+  if (options.startupTimeoutMs !== undefined && options.startupTimeoutMs > 0) {
+    startupTimer = setTimeout(() => {
+      startupTimer = null;
+      failHost("render surface startup timeout");
+    }, options.startupTimeoutMs);
+  }
 
   let offscreen: OffscreenCanvas;
   try {
     offscreen = canvas.transferControlToOffscreen();
   } catch (error) {
+    clearStartupTimer();
+    worker.removeEventListener("error", onWorkerError);
+    worker.removeEventListener("messageerror", onWorkerMessageError);
     worker.removeEventListener("message", onWorkerMessage as EventListener);
     if (options.ownsWorker ?? true) worker.terminate();
     return {
@@ -609,6 +653,7 @@ export const createRenderSurfaceHost = <TState,>(
     dispose() {
       if (stopped) return;
       stopped = true;
+      clearStartupTimer();
       if (flushHandle !== null) {
         if (typeof cancelAnimationFrame === "function") {
           cancelAnimationFrame(flushHandle);
@@ -623,6 +668,8 @@ export const createRenderSurfaceHost = <TState,>(
         document.removeEventListener("visibilitychange", onTabVisibility);
       }
       worker?.postMessage({ kind: "STOP", surface } satisfies RenderSurfaceCommand<TState>);
+      worker?.removeEventListener("error", onWorkerError);
+      worker?.removeEventListener("messageerror", onWorkerMessageError);
       worker?.removeEventListener("message", onWorkerMessage as EventListener);
       if (options.ownsWorker ?? true) worker?.terminate();
       worker = null;

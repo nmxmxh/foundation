@@ -3,7 +3,9 @@
   "version": "0.1.0",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
-  "sideEffects": false,
+  "sideEffects": [
+    "./src/pulse/pulse.worker.ts"
+  ],
   "exports": {
     ".": "./src/index.ts",
     "./pulse.worker": "./src/pulse/pulse.worker.ts",
