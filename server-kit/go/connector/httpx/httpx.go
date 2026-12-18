@@ -22,6 +22,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -282,11 +283,21 @@ func (d *Driver) url(r connector.Request) string {
 		u += r.Operation
 	}
 	if len(r.Query) > 0 {
-		parts := make([]string, 0, len(r.Query))
+		// Values are percent-encoded. They were joined raw, so a value holding a
+		// space, '&', '#' or '+' produced a malformed request line or a silently
+		// split parameter, and the upstream answered 400 before any handler ran.
+		// Encode also sorts keys, making the URL deterministic (map order was
+		// random). An operation that already carries a query is extended, not
+		// given a second '?'.
+		q := url.Values{}
 		for k, v := range r.Query {
-			parts = append(parts, k+"="+v)
+			q.Set(k, v)
 		}
-		u += "?" + strings.Join(parts, "&")
+		sep := "?"
+		if strings.Contains(u, "?") {
+			sep = "&"
+		}
+		u += sep + q.Encode()
 	}
 	return u
 }
