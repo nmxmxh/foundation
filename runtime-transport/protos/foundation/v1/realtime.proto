@@ -48,6 +48,26 @@ message RealtimeTicket {
   string stream_path = 2;
   int64 expires_unix_ms = 3;
   RealtimeLane lane = 4;
+  // The datagram path beside the stream. Unset when the node serves none;
+  // the stream then carries every record.
+  RealtimeDatagramOffer datagram = 5;
+}
+
+// RealtimeDatagramOffer opens the lane's datagram path: WebTransport
+// datagrams over HTTP/3, beside the stream, never in its place. Records of
+// datagram kinds travel by it while it is open; every other record, and every
+// record while it is closed, travels by the stream.
+message RealtimeDatagramOffer {
+  // The https URL of the HTTP/3 endpoint. The client appends ?ticket=.
+  string url = 1;
+  // Single use, for this participant on this lane; expires at expires_unix_ms.
+  string ticket = 2;
+  int64 expires_unix_ms = 3;
+  // SHA-256 hashes of the certificates to pin (WebTransport
+  // serverCertificateHashes). Empty when the endpoint has a CA certificate.
+  repeated bytes server_certificate_hashes = 4;
+  // The largest datagram either side sends, frame header included.
+  uint32 max_datagram_bytes = 5;
 }
 
 // RealtimeLane is what a client needs to run its half of the lane.
@@ -77,6 +97,9 @@ message RealtimeRecordKind {
   uint32 fixed_bytes = 3;
   // Which way it travels.
   RealtimeDirection direction = 4;
+  // The kind may travel unreliably, by the datagram path. Declare it only for
+  // whole states: a lost record is replaced by the next, never repaired.
+  bool datagram = 5;
 }
 
 enum RealtimeDirection {

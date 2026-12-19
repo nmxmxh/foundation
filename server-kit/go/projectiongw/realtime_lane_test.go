@@ -113,12 +113,12 @@ func TestRealtimeRoutesFollowStreams(t *testing.T) {
 	lane.addRoute("p1")
 	lane.addRoute("p1") // a second socket of the same participant
 	lane.dropRoute("p1")
-	key, ok := lane.route("p1")
+	key, _, ok := lane.route("p1")
 	if !ok || key != AudienceScopeKey(lane.scope, participant("p1")) {
 		t.Fatalf("route after one drop: %q %v", key, ok)
 	}
 	lane.dropRoute("p1")
-	if _, ok := lane.route("p1"); ok || lane.Connected("p1") {
+	if _, _, ok := lane.route("p1"); ok || lane.Connected("p1") {
 		t.Fatal("the route outlived its streams")
 	}
 }

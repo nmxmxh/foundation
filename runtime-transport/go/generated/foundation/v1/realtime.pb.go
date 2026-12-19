@@ -138,6 +138,9 @@ type RealtimeTicket struct {
 	StreamPath    string        `protobuf:"bytes,2,opt,name=stream_path,json=streamPath,proto3" json:"stream_path,omitempty"`
 	ExpiresUnixMs int64         `protobuf:"varint,3,opt,name=expires_unix_ms,json=expiresUnixMs,proto3" json:"expires_unix_ms,omitempty"`
 	Lane          *RealtimeLane `protobuf:"bytes,4,opt,name=lane,proto3" json:"lane,omitempty"`
+	// The datagram path beside the stream. Unset when the node serves none;
+	// the stream then carries every record.
+	Datagram      *RealtimeDatagramOffer `protobuf:"bytes,5,opt,name=datagram,proto3" json:"datagram,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -200,6 +203,98 @@ func (x *RealtimeTicket) GetLane() *RealtimeLane {
 	return nil
 }
 
+func (x *RealtimeTicket) GetDatagram() *RealtimeDatagramOffer {
+	if x != nil {
+		return x.Datagram
+	}
+	return nil
+}
+
+// RealtimeDatagramOffer opens the lane's datagram path: WebTransport
+// datagrams over HTTP/3, beside the stream, never in its place. Records of
+// datagram kinds travel by it while it is open; every other record, and every
+// record while it is closed, travels by the stream.
+type RealtimeDatagramOffer struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The https URL of the HTTP/3 endpoint. The client appends ?ticket=.
+	Url string `protobuf:"bytes,1,opt,name=url,proto3" json:"url,omitempty"`
+	// Single use, for this participant on this lane; expires at expires_unix_ms.
+	Ticket        string `protobuf:"bytes,2,opt,name=ticket,proto3" json:"ticket,omitempty"`
+	ExpiresUnixMs int64  `protobuf:"varint,3,opt,name=expires_unix_ms,json=expiresUnixMs,proto3" json:"expires_unix_ms,omitempty"`
+	// SHA-256 hashes of the certificates to pin (WebTransport
+	// serverCertificateHashes). Empty when the endpoint has a CA certificate.
+	ServerCertificateHashes [][]byte `protobuf:"bytes,4,rep,name=server_certificate_hashes,json=serverCertificateHashes,proto3" json:"server_certificate_hashes,omitempty"`
+	// The largest datagram either side sends, frame header included.
+	MaxDatagramBytes uint32 `protobuf:"varint,5,opt,name=max_datagram_bytes,json=maxDatagramBytes,proto3" json:"max_datagram_bytes,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *RealtimeDatagramOffer) Reset() {
+	*x = RealtimeDatagramOffer{}
+	mi := &file_foundation_v1_realtime_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RealtimeDatagramOffer) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RealtimeDatagramOffer) ProtoMessage() {}
+
+func (x *RealtimeDatagramOffer) ProtoReflect() protoreflect.Message {
+	mi := &file_foundation_v1_realtime_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RealtimeDatagramOffer.ProtoReflect.Descriptor instead.
+func (*RealtimeDatagramOffer) Descriptor() ([]byte, []int) {
+	return file_foundation_v1_realtime_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *RealtimeDatagramOffer) GetUrl() string {
+	if x != nil {
+		return x.Url
+	}
+	return ""
+}
+
+func (x *RealtimeDatagramOffer) GetTicket() string {
+	if x != nil {
+		return x.Ticket
+	}
+	return ""
+}
+
+func (x *RealtimeDatagramOffer) GetExpiresUnixMs() int64 {
+	if x != nil {
+		return x.ExpiresUnixMs
+	}
+	return 0
+}
+
+func (x *RealtimeDatagramOffer) GetServerCertificateHashes() [][]byte {
+	if x != nil {
+		return x.ServerCertificateHashes
+	}
+	return nil
+}
+
+func (x *RealtimeDatagramOffer) GetMaxDatagramBytes() uint32 {
+	if x != nil {
+		return x.MaxDatagramBytes
+	}
+	return 0
+}
+
 // RealtimeLane is what a client needs to run its half of the lane.
 type RealtimeLane struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -224,7 +319,7 @@ type RealtimeLane struct {
 
 func (x *RealtimeLane) Reset() {
 	*x = RealtimeLane{}
-	mi := &file_foundation_v1_realtime_proto_msgTypes[2]
+	mi := &file_foundation_v1_realtime_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -236,7 +331,7 @@ func (x *RealtimeLane) String() string {
 func (*RealtimeLane) ProtoMessage() {}
 
 func (x *RealtimeLane) ProtoReflect() protoreflect.Message {
-	mi := &file_foundation_v1_realtime_proto_msgTypes[2]
+	mi := &file_foundation_v1_realtime_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -249,7 +344,7 @@ func (x *RealtimeLane) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RealtimeLane.ProtoReflect.Descriptor instead.
 func (*RealtimeLane) Descriptor() ([]byte, []int) {
-	return file_foundation_v1_realtime_proto_rawDescGZIP(), []int{2}
+	return file_foundation_v1_realtime_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *RealtimeLane) GetName() string {
@@ -316,14 +411,17 @@ type RealtimeRecordKind struct {
 	// The payload's size when fixed; 0 when it varies.
 	FixedBytes uint32 `protobuf:"varint,3,opt,name=fixed_bytes,json=fixedBytes,proto3" json:"fixed_bytes,omitempty"`
 	// Which way it travels.
-	Direction     RealtimeDirection `protobuf:"varint,4,opt,name=direction,proto3,enum=foundation.v1.RealtimeDirection" json:"direction,omitempty"`
+	Direction RealtimeDirection `protobuf:"varint,4,opt,name=direction,proto3,enum=foundation.v1.RealtimeDirection" json:"direction,omitempty"`
+	// The kind may travel unreliably, by the datagram path. Declare it only for
+	// whole states: a lost record is replaced by the next, never repaired.
+	Datagram      bool `protobuf:"varint,5,opt,name=datagram,proto3" json:"datagram,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RealtimeRecordKind) Reset() {
 	*x = RealtimeRecordKind{}
-	mi := &file_foundation_v1_realtime_proto_msgTypes[3]
+	mi := &file_foundation_v1_realtime_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -335,7 +433,7 @@ func (x *RealtimeRecordKind) String() string {
 func (*RealtimeRecordKind) ProtoMessage() {}
 
 func (x *RealtimeRecordKind) ProtoReflect() protoreflect.Message {
-	mi := &file_foundation_v1_realtime_proto_msgTypes[3]
+	mi := &file_foundation_v1_realtime_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -348,7 +446,7 @@ func (x *RealtimeRecordKind) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RealtimeRecordKind.ProtoReflect.Descriptor instead.
 func (*RealtimeRecordKind) Descriptor() ([]byte, []int) {
-	return file_foundation_v1_realtime_proto_rawDescGZIP(), []int{3}
+	return file_foundation_v1_realtime_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *RealtimeRecordKind) GetKind() uint32 {
@@ -379,6 +477,13 @@ func (x *RealtimeRecordKind) GetDirection() RealtimeDirection {
 	return RealtimeDirection_REALTIME_DIRECTION_UNSPECIFIED
 }
 
+func (x *RealtimeRecordKind) GetDatagram() bool {
+	if x != nil {
+		return x.Datagram
+	}
+	return false
+}
+
 var File_foundation_v1_realtime_proto protoreflect.FileDescriptor
 
 const file_foundation_v1_realtime_proto_rawDesc = "" +
@@ -386,13 +491,20 @@ const file_foundation_v1_realtime_proto_rawDesc = "" +
 	"\x1cfoundation/v1/realtime.proto\x12\rfoundation.v1\"P\n" +
 	"\x15RealtimeTicketRequest\x12\x12\n" +
 	"\x04lane\x18\x01 \x01(\tR\x04lane\x12#\n" +
-	"\rframe_version\x18\x02 \x01(\rR\fframeVersion\"\xa2\x01\n" +
+	"\rframe_version\x18\x02 \x01(\rR\fframeVersion\"\xe4\x01\n" +
 	"\x0eRealtimeTicket\x12\x16\n" +
 	"\x06ticket\x18\x01 \x01(\tR\x06ticket\x12\x1f\n" +
 	"\vstream_path\x18\x02 \x01(\tR\n" +
 	"streamPath\x12&\n" +
 	"\x0fexpires_unix_ms\x18\x03 \x01(\x03R\rexpiresUnixMs\x12/\n" +
-	"\x04lane\x18\x04 \x01(\v2\x1b.foundation.v1.RealtimeLaneR\x04lane\"\xcf\x02\n" +
+	"\x04lane\x18\x04 \x01(\v2\x1b.foundation.v1.RealtimeLaneR\x04lane\x12@\n" +
+	"\bdatagram\x18\x05 \x01(\v2$.foundation.v1.RealtimeDatagramOfferR\bdatagram\"\xd3\x01\n" +
+	"\x15RealtimeDatagramOffer\x12\x10\n" +
+	"\x03url\x18\x01 \x01(\tR\x03url\x12\x16\n" +
+	"\x06ticket\x18\x02 \x01(\tR\x06ticket\x12&\n" +
+	"\x0fexpires_unix_ms\x18\x03 \x01(\x03R\rexpiresUnixMs\x12:\n" +
+	"\x19server_certificate_hashes\x18\x04 \x03(\fR\x17serverCertificateHashes\x12,\n" +
+	"\x12max_datagram_bytes\x18\x05 \x01(\rR\x10maxDatagramBytes\"\xcf\x02\n" +
 	"\fRealtimeLane\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x17\n" +
 	"\atick_hz\x18\x02 \x01(\rR\x06tickHz\x12#\n" +
@@ -401,13 +513,14 @@ const file_foundation_v1_realtime_proto_rawDesc = "" +
 	"\x15max_uplink_per_second\x18\x05 \x01(\rR\x12maxUplinkPerSecond\x12)\n" +
 	"\x10interpolation_ms\x18\x06 \x01(\rR\x0finterpolationMs\x12,\n" +
 	"\x12interest_radius_cm\x18\a \x01(\rR\x10interestRadiusCm\x127\n" +
-	"\x05kinds\x18\b \x03(\v2!.foundation.v1.RealtimeRecordKindR\x05kinds\"\x9d\x01\n" +
+	"\x05kinds\x18\b \x03(\v2!.foundation.v1.RealtimeRecordKindR\x05kinds\"\xb9\x01\n" +
 	"\x12RealtimeRecordKind\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\rR\x04kind\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1f\n" +
 	"\vfixed_bytes\x18\x03 \x01(\rR\n" +
 	"fixedBytes\x12>\n" +
-	"\tdirection\x18\x04 \x01(\x0e2 .foundation.v1.RealtimeDirectionR\tdirection*\x8c\x01\n" +
+	"\tdirection\x18\x04 \x01(\x0e2 .foundation.v1.RealtimeDirectionR\tdirection\x12\x1a\n" +
+	"\bdatagram\x18\x05 \x01(\bR\bdatagram*\x8c\x01\n" +
 	"\x11RealtimeDirection\x12\"\n" +
 	"\x1eREALTIME_DIRECTION_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17REALTIME_DIRECTION_DOWN\x10\x01\x12\x19\n" +
@@ -427,23 +540,25 @@ func file_foundation_v1_realtime_proto_rawDescGZIP() []byte {
 }
 
 var file_foundation_v1_realtime_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_foundation_v1_realtime_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_foundation_v1_realtime_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_foundation_v1_realtime_proto_goTypes = []any{
 	(RealtimeDirection)(0),        // 0: foundation.v1.RealtimeDirection
 	(*RealtimeTicketRequest)(nil), // 1: foundation.v1.RealtimeTicketRequest
 	(*RealtimeTicket)(nil),        // 2: foundation.v1.RealtimeTicket
-	(*RealtimeLane)(nil),          // 3: foundation.v1.RealtimeLane
-	(*RealtimeRecordKind)(nil),    // 4: foundation.v1.RealtimeRecordKind
+	(*RealtimeDatagramOffer)(nil), // 3: foundation.v1.RealtimeDatagramOffer
+	(*RealtimeLane)(nil),          // 4: foundation.v1.RealtimeLane
+	(*RealtimeRecordKind)(nil),    // 5: foundation.v1.RealtimeRecordKind
 }
 var file_foundation_v1_realtime_proto_depIdxs = []int32{
-	3, // 0: foundation.v1.RealtimeTicket.lane:type_name -> foundation.v1.RealtimeLane
-	4, // 1: foundation.v1.RealtimeLane.kinds:type_name -> foundation.v1.RealtimeRecordKind
-	0, // 2: foundation.v1.RealtimeRecordKind.direction:type_name -> foundation.v1.RealtimeDirection
-	3, // [3:3] is the sub-list for method output_type
-	3, // [3:3] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	4, // 0: foundation.v1.RealtimeTicket.lane:type_name -> foundation.v1.RealtimeLane
+	3, // 1: foundation.v1.RealtimeTicket.datagram:type_name -> foundation.v1.RealtimeDatagramOffer
+	5, // 2: foundation.v1.RealtimeLane.kinds:type_name -> foundation.v1.RealtimeRecordKind
+	0, // 3: foundation.v1.RealtimeRecordKind.direction:type_name -> foundation.v1.RealtimeDirection
+	4, // [4:4] is the sub-list for method output_type
+	4, // [4:4] is the sub-list for method input_type
+	4, // [4:4] is the sub-list for extension type_name
+	4, // [4:4] is the sub-list for extension extendee
+	0, // [0:4] is the sub-list for field type_name
 }
 
 func init() { file_foundation_v1_realtime_proto_init() }
@@ -457,7 +572,7 @@ func file_foundation_v1_realtime_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_foundation_v1_realtime_proto_rawDesc), len(file_foundation_v1_realtime_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   4,
+			NumMessages:   5,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

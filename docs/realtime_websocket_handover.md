@@ -1,6 +1,6 @@
 # Realtime WebSockets: Handover (coalesced writes, rate tiers, binary lane, uplink, datagrams)
 
-Status: opened 2026-11-15 from ovasabi's open-world beta work. **Built:** F1 (coalesced writes), F2 (per-subscriber frames), F3 (the standard realtime lane and its contract), F4 (uplink on the stream). F5–F10 open.
+Status: opened 2026-11-15 from ovasabi's open-world beta work. **Built:** F1 (coalesced writes), F2 (per-subscriber frames), F3 (the standard realtime lane and its contract), F4 (uplink on the stream), F5 (the datagram path, 2026-12-19). F6–F10 open.
 Goal: **projectiongw carries realtime traffic (inputs, actions, voice) for tens of thousands of sockets a node, at a socket write a tick, with latency set by the link and not by the stack.**
 
 Evidence lives in ovasabi:
@@ -29,7 +29,7 @@ Evidence lives in ovasabi:
 | F2 | **Built as per-subscriber frames (§2b), which replace rate tiers.** Originally: rate tiers a subscription. Each audience key is given a send rate (own cell full, neighbours 5–10 Hz). The hub skips ticks for lower tiers, and a skipped tier keeps only the newest frame | `projectiongw.Hub`, `SubscribeKeys` options | Neighbour interest is most of what a client receives; this cuts frames a second, which is the bound |
 | F3 | **Built (§2d).** A binary realtime lane as API. `Gateway.Publish(key, bytes, seq)` for opaque payloads, encoded once a key, next to the record lane. Keep the slow-consumer drop and resync rule | `projectiongw` | The soak had to call `Hub().Broadcast` with a hand-built `Frame`. It works, but it is not a contract |
 | F4 | **Built (§2c).** Uplink on the same socket. A typed inbound hook (`OnClientFrame(subject, scope, bytes)`) with a size and rate budget. Today the reader pump discards client frames | `projectiongw/http.go` reader pump | Inputs and voice go up on the socket they come down on: one connection a player |
-| F5 | **Datagrams behind the same hub.** WebTransport datagrams for the realtime lane, with the WebSocket kept for snapshots, control and actions | new transport beside `http.go` | Measured HOL cost (row 5). The envelope is datagram-ready: no stream state, fits one packet |
+| F5 | **Built (§2e).** Datagrams behind the same hub. WebTransport datagrams for the realtime lane, with the WebSocket kept for snapshots, control and actions | `projectiongw/realtime_datagram*.go` | Measured HOL cost (row 5). The envelope is datagram-ready: no stream state, fits one packet |
 | F6 | **Hermes guards.** Log a warning, or count it in a metric, when a whole envelope is a duplicate by correlation ID. Document that a correlation ID names one batch | `hermes/contract.go`, `hermes_projection_practices.md` | A silent total drop looked like a dead stream |
 | F7 | **Document the Hermes rate.** Hermes is the authority read model and the join and resync snapshot. Per-tick movement goes over the realtime lane and is checkpointed to Hermes at 1–5 Hz | `hermes_hotplane.md`, `game_runtime_practices.md` | Materializing every tick as records costs ~95 B an actor on the wire for nothing a client needs |
 | F8 | **Published-default budgets, sized by bench.** A per-node budget is a config struct with zero meaning the published default, and the bench that sizes it is named next to it | `game_runtime_practices.md` | ovasabi's `StateDeliveryLimits`: a 128 reads/s default held a node to ~12 players while the hardware served ~119k reads/s |
@@ -149,6 +149,38 @@ Measured:
 - Cap'n Proto stays where Foundation already uses it: fixed shared-memory buffers.
 
 Protobuf carries the control plane, where typing and evolution matter and the rate is per session, not per tick.
+
+## 2e. F5: the datagram path, built
+
+Built 2026-12-19 from ovasabi's project-side path (`internal/service/game/realtime_datagram.go`, proposal `docs/plans/realtime_datagram_core_proposal.md`).
+
+Over TCP, one lost segment holds every later frame until it is sent again. On a 200 ms link with 2 % loss, that hold is longer than a client's playout ceiling, and remote bodies freeze. A record that is a whole state loses nothing when one sample is lost, if the next sample is not held behind it.
+
+| Plane | Contract | Where |
+| --- | --- | --- |
+| **Control** | `RealtimeTicket.datagram` (`RealtimeDatagramOffer`: URL, single-use ticket, certificate hashes to pin, datagram limit). `RealtimeRecordKind.datagram` declares a kind that may travel unreliably | `realtime.proto` |
+| **Hot** | Each datagram is a whole realtime frame v1 with its frame's tick, cut between records, at most 1,200 B by default | unchanged codecs |
+| **Facility** | `RealtimeDatagramEndpoint` (one UDP port for every lane of a node), `RealtimeLaneConfig.Datagrams` and `InboundDatagram`, `IssueTicketForHost`, `DatagramOpen` | `server-kit/go/projectiongw/realtime_datagram*.go` |
+| **Client** | `RealtimeDatagramTransport.connectOffer(ticket.datagram)` | `runtime-transport/ts/src/realtimeDatagram.ts` |
+
+Invariants:
+
+- **The stream is the lane.** Without a session, `Send` writes the whole frame to the stream, as before. Tested by `TestRealtimeDatagramFallbackWithoutSession`.
+- **No reliable kind travels by datagram.** `Send` sends only declared datagram down kinds by datagram. The endpoint admits an uplink datagram only when every record is of a declared datagram up kind with its fixed size.
+- **A session lives only while its stream is open.** The lane closes the session when the subject's last stream ends. A CONNECT waits up to 2 s for the stream, then fails.
+- **`Send` never blocks.** Each session has a queue of 32 that drops the oldest frame, and a writer goroutine. quic-go's `SendDatagram` can block.
+
+Changes from the proposal:
+
+- **One endpoint, not one port a lane.** The proposal put `Addr` in `RealtimeLaneConfig`. ovasabi runs one lane a world instance, all on one UDP port, so the endpoint is shared and a ticket names its lane.
+- **No reaper.** The lane knows when a stream ends, so it closes the session at once. The project polls once a second.
+- **The origin is checked before the ticket is spent**, and a failed upgrade is answered with 400. A handler that writes nothing answers 200, and the client takes that as an open session. The project-side code has this fault.
+- **The endpoint owns its QUIC listener.** `webtransport.Server.Serve` races `Close` when `Close` comes first (WaitGroup `Add` after `Wait`), and the race detector reports it.
+- A frame whose records all went by datagram sends nothing by the stream. A frame with no records still goes by the stream.
+
+Ordering rule for lane authors: a reliable record (a leave) and a datagram record (a state) of one entity are ordered by frame tick, not by arrival. A leave stands unless a newer state is already held. A state at or before a leave's tick is dropped.
+
+Evidence: `realtime_datagram_test.go` runs the path over real QUIC with the pinned certificate. It covers the split of one frame between the datagram and the stream, the uplink, the refused kinds, the limits and strikes, the shrinking of the limit on `DatagramTooLargeError`, origins, tickets, certificate rotation, and the fallback. `TestRealtimeDatagramSendAllocations` holds a split `Send` under one allocation. Security limits are listed in ovasabi's `docs/security/realtime_datagram_endpoint.md`.
 
 ## 3. Rules learnt (for `game_runtime_practices.md`)
 

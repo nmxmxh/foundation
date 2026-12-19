@@ -13,7 +13,12 @@ package projectiongw
 //     within the lane's budget (HandlerConfig.Inbound, F4);
 //   - sending (Send): a frame for one participant, composed from records the
 //     caller encoded once and shares across participants (Frame.Chunks, F2),
-//     written with everything else due on that socket in one write (F1).
+//     written with everything else due on that socket in one write (F1);
+//   - the datagram path (RealtimeLaneConfig.Datagrams), optional: records of
+//     kinds declared datagram go unreliably while the participant has a
+//     session, so a lost packet holds nothing behind it
+//     (realtime_datagram.go). The stream stays the lane: without a session,
+//     everything goes by the stream.
 //
 // What a participant is sent, and what its uplink means, belongs to the
 // application. The lane descriptor tells the client the rest (tick rate, frame
@@ -25,6 +30,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -50,6 +56,18 @@ type RealtimeLaneConfig struct {
 	// QueueDepth bounds frames waiting for one participant. Default 16: a
 	// realtime frame older than that is better dropped (and resynced).
 	QueueDepth int
+	// Datagrams, when set, offers the datagram path with every ticket. Lane
+	// kinds with Datagram set travel by it; at least one must be declared.
+	Datagrams *RealtimeDatagramEndpoint
+	// InboundDatagram receives one participant's uplink datagram. It is
+	// already checked for size and rate, and every record is of a declared
+	// datagram up kind, with its fixed size. An error is a strike; it never
+	// closes the stream. Required when an up kind is declared datagram.
+	InboundDatagram func(subject string, frame []byte) error
+	// DatagramUplinkPerSecond and DatagramUplinkBurst bound uplink datagrams
+	// for one participant. Default 3 and 2 times the tick rate.
+	DatagramUplinkPerSecond int
+	DatagramUplinkBurst     int
 }
 
 // RealtimeLane serves one lane.
@@ -65,12 +83,20 @@ type RealtimeLane struct {
 
 	routesMu sync.RWMutex
 	routes   map[string]laneRoute
+
+	// The kinds that travel by datagram, down and up, and fixed payload sizes.
+	down, up          [256]bool
+	fixed             [256]uint32
+	datagramPerSecond float64
+	datagramBurst     float64
 }
 
-// laneRoute is the hub key of a connected participant, built once a stream.
+// laneRoute is the hub key of a connected participant, built once a stream,
+// and its datagram session, if one is open.
 type laneRoute struct {
-	key  string
-	refs int
+	key      string
+	refs     int
+	datagram *datagramSession
 }
 
 const (
@@ -108,6 +134,20 @@ func (c *frameCarver) frame(tick uint32, records [][]byte) [][]byte {
 	c.headers = realtime.AppendHeader(c.headers, tick, len(records))
 	chunks[0] = c.headers[start:len(c.headers):len(c.headers)]
 	copy(chunks[1:], records)
+	return chunks
+}
+
+// frameExcept is frame for the n records that are not of a skipped kind.
+func (c *frameCarver) frameExcept(tick uint32, records [][]byte, n int, skip *[256]bool) [][]byte {
+	// The header counts n records; the first n chunks are replaced below.
+	chunks := c.frame(tick, records[:n])
+	i := 1
+	for _, r := range records {
+		if len(r) == 0 || !skip[r[0]] {
+			chunks[i] = r
+			i++
+		}
+	}
 	return chunks
 }
 
@@ -153,6 +193,10 @@ func NewRealtimeLane(config RealtimeLaneConfig) (*RealtimeLane, error) {
 	}
 	lane := &RealtimeLane{config: config, gateway: gateway, now: time.Now, tickets: make(map[[32]byte]realtimeTicket), routes: make(map[string]laneRoute),
 		scope: &foundationpb.ProjectionScope{TenantId: "realtime", Domain: "realtime", Collection: name}}
+	if err := lane.declareDatagramKinds(); err != nil {
+		gateway.Close()
+		return nil, err
+	}
 	lane.stream = gateway.SubscribeHandler(HandlerConfig{
 		Tenant: PublicTenantFunc("realtime"),
 		Audience: func(r *http.Request) ([]string, error) {
@@ -171,11 +215,61 @@ func NewRealtimeLane(config RealtimeLaneConfig) (*RealtimeLane, error) {
 
 func participant(subject string) string { return "p:" + subject }
 
+// declareDatagramKinds builds the datagram kind tables from the descriptor.
+func (l *RealtimeLane) declareDatagramKinds() error {
+	any := false
+	for _, k := range l.config.Lane.GetKinds() {
+		if k.GetKind() == 0 || k.GetKind() > 255 {
+			return errors.New("projectiongw: a realtime record kind is 1 to 255")
+		}
+		l.fixed[k.GetKind()] = k.GetFixedBytes()
+		if !k.GetDatagram() {
+			continue
+		}
+		any = true
+		switch k.GetDirection() {
+		case foundationpb.RealtimeDirection_REALTIME_DIRECTION_DOWN:
+			l.down[k.GetKind()] = true
+		case foundationpb.RealtimeDirection_REALTIME_DIRECTION_UP:
+			l.up[k.GetKind()] = true
+		case foundationpb.RealtimeDirection_REALTIME_DIRECTION_BOTH:
+			l.down[k.GetKind()], l.up[k.GetKind()] = true, true
+		default:
+			return errors.New("projectiongw: a datagram record kind needs a direction")
+		}
+	}
+	if l.config.Datagrams == nil {
+		return nil
+	}
+	if !any {
+		return errors.New("projectiongw: a realtime datagram path needs a kind declared datagram")
+	}
+	if l.config.InboundDatagram == nil && slices.Contains(l.up[:], true) {
+		return errors.New("projectiongw: a datagram up kind needs InboundDatagram")
+	}
+	hz := float64(l.config.Lane.GetTickHz())
+	l.datagramPerSecond, l.datagramBurst = float64(l.config.DatagramUplinkPerSecond), float64(l.config.DatagramUplinkBurst)
+	if l.datagramPerSecond <= 0 {
+		l.datagramPerSecond = 3 * hz
+	}
+	if l.datagramBurst <= 0 {
+		l.datagramBurst = 2 * hz
+	}
+	return nil
+}
+
 // Descriptor is the lane as clients see it.
 func (l *RealtimeLane) Descriptor() *foundationpb.RealtimeLane { return l.config.Lane }
 
-// IssueTicket mints a single-use ticket for an authenticated subject.
+// IssueTicket mints a single-use ticket for an authenticated subject. With a
+// datagram endpoint that is serving, the ticket offers the datagram path.
 func (l *RealtimeLane) IssueTicket(subject string) (*foundationpb.RealtimeTicket, error) {
+	return l.IssueTicketForHost(subject, "")
+}
+
+// IssueTicketForHost is IssueTicket with the host the client addressed (the
+// request's Host), for a datagram endpoint that has no configured URL.
+func (l *RealtimeLane) IssueTicketForHost(subject, host string) (*foundationpb.RealtimeTicket, error) {
 	if subject == "" {
 		return nil, ErrUnauthenticated
 	}
@@ -187,18 +281,23 @@ func (l *RealtimeLane) IssueTicket(subject string) (*foundationpb.RealtimeTicket
 	now := l.now()
 	expires := now.Add(l.config.TicketTTL)
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	for key, t := range l.tickets {
 		if !now.Before(t.expires) {
 			delete(l.tickets, key)
 		}
 	}
 	if len(l.tickets) >= l.config.MaxTickets {
+		l.mu.Unlock()
 		return nil, ErrRealtimeTickets
 	}
 	l.tickets[sha256.Sum256([]byte(value))] = realtimeTicket{subject: subject, expires: expires}
-	return &foundationpb.RealtimeTicket{Ticket: value, StreamPath: l.config.StreamPath,
-		ExpiresUnixMs: expires.UnixMilli(), Lane: l.config.Lane}, nil
+	l.mu.Unlock()
+	ticket := &foundationpb.RealtimeTicket{Ticket: value, StreamPath: l.config.StreamPath,
+		ExpiresUnixMs: expires.UnixMilli(), Lane: l.config.Lane}
+	if l.config.Datagrams != nil {
+		ticket.Datagram = l.config.Datagrams.offer(l, subject, host)
+	}
+	return ticket, nil
 }
 
 // consume spends a ticket.
@@ -240,44 +339,153 @@ func (l *RealtimeLane) addRoute(subject string) {
 	l.routes[subject] = route
 }
 
+// dropRoute ends a stream. The last stream of a subject ends its datagram session.
 func (l *RealtimeLane) dropRoute(subject string) {
 	l.routesMu.Lock()
-	defer l.routesMu.Unlock()
 	route := l.routes[subject]
-	if route.refs--; route.refs <= 0 {
-		delete(l.routes, subject)
+	if route.refs--; route.refs > 0 {
+		l.routes[subject] = route
+		l.routesMu.Unlock()
 		return
 	}
-	l.routes[subject] = route
+	delete(l.routes, subject)
+	l.routesMu.Unlock()
+	if route.datagram != nil {
+		route.datagram.close("stream closed")
+	}
 }
 
-func (l *RealtimeLane) route(subject string) (string, bool) {
+func (l *RealtimeLane) route(subject string) (string, *datagramSession, bool) {
 	l.routesMu.RLock()
 	route, ok := l.routes[subject]
 	l.routesMu.RUnlock()
-	return route.key, ok
+	return route.key, route.datagram, ok
+}
+
+// attachDatagram makes s subject's session. It is false when subject has no
+// stream. A session it replaces is closed.
+func (l *RealtimeLane) attachDatagram(subject string, s *datagramSession) bool {
+	l.routesMu.Lock()
+	route, ok := l.routes[subject]
+	if !ok {
+		l.routesMu.Unlock()
+		return false
+	}
+	old := route.datagram
+	route.datagram = s
+	l.routes[subject] = route
+	l.routesMu.Unlock()
+	if old != nil {
+		old.close("replaced")
+	}
+	return true
+}
+
+func (l *RealtimeLane) detachDatagram(s *datagramSession) {
+	l.routesMu.Lock()
+	defer l.routesMu.Unlock()
+	if route, ok := l.routes[s.subject]; ok && route.datagram == s {
+		route.datagram = nil
+		l.routes[s.subject] = route
+	}
+}
+
+// DatagramOpen reports whether a participant has a datagram session. A lane
+// can use it to send more often what a lost datagram would leave stale.
+func (l *RealtimeLane) DatagramOpen(subject string) bool {
+	_, session, ok := l.route(subject)
+	return ok && session != nil
+}
+
+// checkUplinkDatagram admits a datagram whose records are all of datagram up
+// kinds, each with its declared fixed size.
+func (l *RealtimeLane) checkUplinkDatagram(frame []byte) error {
+	reader, err := realtime.NewReader(frame)
+	if err != nil || reader.Header.Records == 0 {
+		return errDatagramMalformed
+	}
+	for {
+		kind, payload, ok := reader.Next()
+		if !ok {
+			break
+		}
+		if !l.up[kind] {
+			return errDatagramKind
+		}
+		if fixed := l.fixed[kind]; fixed != 0 && uint32(len(payload)) != fixed { // #nosec G115 -- a payload is at most 0xffff bytes.
+			return errDatagramMalformed
+		}
+	}
+	if reader.Err() != nil {
+		return errDatagramMalformed
+	}
+	return nil
 }
 
 // Send queues one frame for a participant: a header for tick and the given
 // records, in order. Records are shared and must not change once sent; the
 // slice itself is kept, so build a new one a frame. A participant with no
 // stream drops it.
+//
+// While the participant has a datagram session, records of datagram down
+// kinds go by it, cut between records into datagrams, and the rest go by the
+// stream in order. A frame whose records all went by datagram sends nothing
+// by the stream. A frame with no records always goes by the stream.
 func (l *RealtimeLane) Send(subject string, tick uint32, records [][]byte) {
-	key, ok := l.route(subject)
+	key, session, ok := l.route(subject)
 	if !ok {
 		return
 	}
+	stream := len(records)
+	if session != nil {
+		stream = l.streamRecords(records)
+		if stream < len(records) {
+			session.queue(tick, records, &l.down)
+		}
+		if stream == 0 && len(records) > 0 {
+			return
+		}
+	}
 	carver, _ := frameCarvers.Get().(*frameCarver)
-	chunks := carver.frame(tick, records)
+	var chunks [][]byte
+	if stream == len(records) {
+		chunks = carver.frame(tick, records)
+	} else {
+		chunks = carver.frameExcept(tick, records, stream, &l.down)
+	}
 	frameCarvers.Put(carver)
 	l.gateway.Hub().Broadcast(key, Frame{Chunks: chunks, Epoch: uint64(tick)})
 }
 
+// streamRecords counts the records that are not of a datagram down kind.
+func (l *RealtimeLane) streamRecords(records [][]byte) int {
+	n := 0
+	for _, r := range records {
+		if len(r) == 0 || !l.down[r[0]] {
+			n++
+		}
+	}
+	return n
+}
+
 // Connected reports whether a participant has a live stream.
 func (l *RealtimeLane) Connected(subject string) bool {
-	key, ok := l.route(subject)
+	key, _, ok := l.route(subject)
 	return ok && l.gateway.Hub().SubscriberCount(key) > 0
 }
 
-// Close ends every stream.
-func (l *RealtimeLane) Close() { l.gateway.Close() }
+// Close ends every stream, and with them every datagram session.
+func (l *RealtimeLane) Close() {
+	l.routesMu.RLock()
+	sessions := make([]*datagramSession, 0, len(l.routes))
+	for _, route := range l.routes {
+		if route.datagram != nil {
+			sessions = append(sessions, route.datagram)
+		}
+	}
+	l.routesMu.RUnlock()
+	for _, s := range sessions {
+		s.close("lane closed")
+	}
+	l.gateway.Close()
+}

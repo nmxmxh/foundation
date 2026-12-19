@@ -482,7 +482,9 @@ export * from "./offlineQueue";
 export * from "./projectionCodec";
 export * from "./projectionSource";
 export * from "./realtimeFrame";
+export * from "./realtimeDatagram";
 export {
+  RealtimeDatagramOffer,
   RealtimeDirection,
   RealtimeLane,
   RealtimeRecordKind,

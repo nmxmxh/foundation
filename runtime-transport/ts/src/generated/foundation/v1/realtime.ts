@@ -35,7 +35,35 @@ export interface RealtimeTicket {
   /** The stream's path, under the API base. The client appends ?ticket=. */
   streamPath: string;
   expiresUnixMs: number;
-  lane?: RealtimeLane | undefined;
+  lane?:
+    | RealtimeLane
+    | undefined;
+  /**
+   * The datagram path beside the stream. Unset when the node serves none;
+   * the stream then carries every record.
+   */
+  datagram?: RealtimeDatagramOffer | undefined;
+}
+
+/**
+ * RealtimeDatagramOffer opens the lane's datagram path: WebTransport
+ * datagrams over HTTP/3, beside the stream, never in its place. Records of
+ * datagram kinds travel by it while it is open; every other record, and every
+ * record while it is closed, travels by the stream.
+ */
+export interface RealtimeDatagramOffer {
+  /** The https URL of the HTTP/3 endpoint. The client appends ?ticket=. */
+  url: string;
+  /** Single use, for this participant on this lane; expires at expires_unix_ms. */
+  ticket: string;
+  expiresUnixMs: number;
+  /**
+   * SHA-256 hashes of the certificates to pin (WebTransport
+   * serverCertificateHashes). Empty when the endpoint has a CA certificate.
+   */
+  serverCertificateHashes: Uint8Array[];
+  /** The largest datagram either side sends, frame header included. */
+  maxDatagramBytes: number;
 }
 
 /** RealtimeLane is what a client needs to run its half of the lane. */
@@ -67,6 +95,11 @@ export interface RealtimeRecordKind {
   fixedBytes: number;
   /** Which way it travels. */
   direction: RealtimeDirection;
+  /**
+   * The kind may travel unreliably, by the datagram path. Declare it only for
+   * whole states: a lost record is replaced by the next, never repaired.
+   */
+  datagram: boolean;
 }
 
 function createBaseRealtimeTicketRequest(): RealtimeTicketRequest {
@@ -128,7 +161,7 @@ export const RealtimeTicketRequest: MessageFns<RealtimeTicketRequest> = {
 };
 
 function createBaseRealtimeTicket(): RealtimeTicket {
-  return { ticket: "", streamPath: "", expiresUnixMs: 0, lane: undefined };
+  return { ticket: "", streamPath: "", expiresUnixMs: 0, lane: undefined, datagram: undefined };
 }
 
 export const RealtimeTicket: MessageFns<RealtimeTicket> = {
@@ -144,6 +177,9 @@ export const RealtimeTicket: MessageFns<RealtimeTicket> = {
     }
     if (message.lane !== undefined) {
       RealtimeLane.encode(message.lane, writer.uint32(34).fork()).join();
+    }
+    if (message.datagram !== undefined) {
+      RealtimeDatagramOffer.encode(message.datagram, writer.uint32(42).fork()).join();
     }
     return writer;
   },
@@ -187,6 +223,14 @@ export const RealtimeTicket: MessageFns<RealtimeTicket> = {
           message.lane = RealtimeLane.decode(reader, reader.uint32());
           continue;
         }
+        case 5: {
+          if (tag !== 42) {
+            break;
+          }
+
+          message.datagram = RealtimeDatagramOffer.decode(reader, reader.uint32());
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -207,6 +251,103 @@ export const RealtimeTicket: MessageFns<RealtimeTicket> = {
     message.lane = (object.lane !== undefined && object.lane !== null)
       ? RealtimeLane.fromPartial(object.lane)
       : undefined;
+    message.datagram = (object.datagram !== undefined && object.datagram !== null)
+      ? RealtimeDatagramOffer.fromPartial(object.datagram)
+      : undefined;
+    return message;
+  },
+};
+
+function createBaseRealtimeDatagramOffer(): RealtimeDatagramOffer {
+  return { url: "", ticket: "", expiresUnixMs: 0, serverCertificateHashes: [], maxDatagramBytes: 0 };
+}
+
+export const RealtimeDatagramOffer: MessageFns<RealtimeDatagramOffer> = {
+  encode(message: RealtimeDatagramOffer, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.url !== "") {
+      writer.uint32(10).string(message.url);
+    }
+    if (message.ticket !== "") {
+      writer.uint32(18).string(message.ticket);
+    }
+    if (message.expiresUnixMs !== 0) {
+      writer.uint32(24).int64(message.expiresUnixMs);
+    }
+    for (const v of message.serverCertificateHashes) {
+      writer.uint32(34).bytes(v!);
+    }
+    if (message.maxDatagramBytes !== 0) {
+      writer.uint32(40).uint32(message.maxDatagramBytes);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): RealtimeDatagramOffer {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseRealtimeDatagramOffer();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.url = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.ticket = reader.string();
+          continue;
+        }
+        case 3: {
+          if (tag !== 24) {
+            break;
+          }
+
+          message.expiresUnixMs = longToNumber(reader.int64());
+          continue;
+        }
+        case 4: {
+          if (tag !== 34) {
+            break;
+          }
+
+          message.serverCertificateHashes.push(reader.bytes());
+          continue;
+        }
+        case 5: {
+          if (tag !== 40) {
+            break;
+          }
+
+          message.maxDatagramBytes = reader.uint32();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  create<I extends Exact<DeepPartial<RealtimeDatagramOffer>, I>>(base?: I): RealtimeDatagramOffer {
+    return RealtimeDatagramOffer.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<RealtimeDatagramOffer>, I>>(object: I): RealtimeDatagramOffer {
+    const message = createBaseRealtimeDatagramOffer();
+    message.url = object.url ?? "";
+    message.ticket = object.ticket ?? "";
+    message.expiresUnixMs = object.expiresUnixMs ?? 0;
+    message.serverCertificateHashes = object.serverCertificateHashes?.map((e) => e) || [];
+    message.maxDatagramBytes = object.maxDatagramBytes ?? 0;
     return message;
   },
 };
@@ -351,7 +492,7 @@ export const RealtimeLane: MessageFns<RealtimeLane> = {
 };
 
 function createBaseRealtimeRecordKind(): RealtimeRecordKind {
-  return { kind: 0, name: "", fixedBytes: 0, direction: 0 };
+  return { kind: 0, name: "", fixedBytes: 0, direction: 0, datagram: false };
 }
 
 export const RealtimeRecordKind: MessageFns<RealtimeRecordKind> = {
@@ -367,6 +508,9 @@ export const RealtimeRecordKind: MessageFns<RealtimeRecordKind> = {
     }
     if (message.direction !== 0) {
       writer.uint32(32).int32(message.direction);
+    }
+    if (message.datagram !== false) {
+      writer.uint32(40).bool(message.datagram);
     }
     return writer;
   },
@@ -410,6 +554,14 @@ export const RealtimeRecordKind: MessageFns<RealtimeRecordKind> = {
           message.direction = reader.int32() as any;
           continue;
         }
+        case 5: {
+          if (tag !== 40) {
+            break;
+          }
+
+          message.datagram = reader.bool();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -428,6 +580,7 @@ export const RealtimeRecordKind: MessageFns<RealtimeRecordKind> = {
     message.name = object.name ?? "";
     message.fixedBytes = object.fixedBytes ?? 0;
     message.direction = object.direction ?? 0;
+    message.datagram = object.datagram ?? false;
     return message;
   },
 };
