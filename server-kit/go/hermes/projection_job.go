@@ -97,6 +97,8 @@ type RecordProjectionProcessor struct {
 	maxAttempts int
 }
 
+// NewRecordProjectionProcessor returns the processor for RecordProjectionJobKind jobs.
+// fetch reads a committed row back when a job has no inline payload.
 func NewRecordProjectionProcessor(projected *ProjectedRuntimeStore, fetch RecordFetcher) (*RecordProjectionProcessor, error) {
 	if projected == nil {
 		return nil, errors.New("hermes projected runtime store is required")
@@ -112,6 +114,7 @@ func NewRecordProjectionProcessor(projected *ProjectedRuntimeStore, fetch Record
 	}, nil
 }
 
+// WithQueue sets the queue. An empty name keeps RecordProjectionQueue.
 func (p *RecordProjectionProcessor) WithQueue(queue string) *RecordProjectionProcessor {
 	if trimmed := strings.TrimSpace(queue); trimmed != "" {
 		p.queue = trimmed
@@ -119,6 +122,7 @@ func (p *RecordProjectionProcessor) WithQueue(queue string) *RecordProjectionPro
 	return p
 }
 
+// WithMaxAttempts sets the attempt limit. A value of zero or less keeps the current limit.
 func (p *RecordProjectionProcessor) WithMaxAttempts(maxAttempts int) *RecordProjectionProcessor {
 	if maxAttempts > 0 {
 		p.maxAttempts = maxAttempts
@@ -126,12 +130,18 @@ func (p *RecordProjectionProcessor) WithMaxAttempts(maxAttempts int) *RecordProj
 	return p
 }
 
+// Kind returns RecordProjectionJobKind.
 func (p *RecordProjectionProcessor) Kind() string { return RecordProjectionJobKind }
 
+// Queue returns the queue name.
 func (p *RecordProjectionProcessor) Queue() string { return p.queue }
 
+// MaxAttempts returns the attempt limit.
 func (p *RecordProjectionProcessor) MaxAttempts() int { return p.maxAttempts }
 
+// Handle projects one record. A delete job removes it. An upsert job uses the inline payload,
+// or reads the row through the fetcher; a missing row removes the record.
+// A job with no record identity is dropped, because a retry cannot fix it.
 func (p *RecordProjectionProcessor) Handle(ctx context.Context, job worker.Job) error {
 	domain, _ := job.Payload.GetString("domain")
 	collection, _ := job.Payload.GetString("collection")

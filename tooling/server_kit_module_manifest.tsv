@@ -37,6 +37,7 @@ metrics	vendored
 money	vendored	
 objectstore	vendored	
 observability	vendored	
+placement	vendored	Cross-node compute placement: mirror frames, listener, chunk tickets
 policy	vendored	
 profiling	vendored	
 projectiongw	vendored	
@@ -52,11 +53,11 @@ security	vendored
 servicebacked	foundation-only	Service-backed load/bench harness; pruned from generated projects.
 slo	vendored	
 startup	vendored	
+statemachine	vendored	Replicated state machine lane: pure Decide/Evolve, atomic state+events+outbox commit, replay comparison
 tracing	vendored	
 transfer	vendored	
+vectorstr	vendored	Fixed 16-byte string compare and ASCII case fold
 versioning	vendored	
 worker	vendored	
 wsmetrics	vendored	
 wsrouting	vendored	
-placement	vendored	Cross-node compute placement: mirror frames, listener, chunk tickets
-vectorstr	vendored	Fixed 16-byte string compare and ASCII case fold

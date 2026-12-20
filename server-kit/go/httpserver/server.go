@@ -416,6 +416,9 @@ func (s *Server) OnConnectionClosed(fn func(ctx context.Context, closed Connecti
 	s.onConnectionClosed = fn
 }
 
+// ConfigureWebSocket turns the WebSocket endpoint on or off and sets its connection limit,
+// default 10000. With authRequired, a guest connection may send only guest-allowed events;
+// a public route event no longer admits a guest, and other events get auth_required.
 func (s *Server) ConfigureWebSocket(enabled bool, maxConnections int, authRequired bool) {
 	s.wsEnabled = enabled
 	if maxConnections <= 0 {

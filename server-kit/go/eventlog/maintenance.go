@@ -29,15 +29,21 @@ import (
 // bounded DELETE is cheap, and event_id stays globally unique. Partitioning
 // pays only when a day's volume makes the DELETE and its vacuum expensive.
 const (
-	DefaultRetention        = 24 * time.Hour
+	// DefaultRetention is how long a settled row stays in the table before maintenance archives it.
+	DefaultRetention = 24 * time.Hour
+	// DefaultArchiveChunkRows is the number of rows in one archive chunk.
 	DefaultArchiveChunkRows = 20000
-	MaxArchiveChunkRows     = 100000
-	DefaultMaxChunks        = 64
-	DefaultArchivePrefix    = "eventlog"
+	// MaxArchiveChunkRows is the largest archive chunk.
+	MaxArchiveChunkRows = 100000
+	// DefaultMaxChunks bounds the chunks of one maintenance pass. The rest waits for the next pass.
+	DefaultMaxChunks = 64
+	// DefaultArchivePrefix starts each archive file name.
+	DefaultArchivePrefix = "eventlog"
 
 	settledPredicate = `(published_at IS NOT NULL OR publish_attempts >= $1)`
 )
 
+// ErrEventLogMissing reports that the event log table does not exist. Run the migration.
 var ErrEventLogMissing = errors.New("eventlog table foundation_event_log does not exist")
 
 // MaintenanceOptions configures Maintain.

@@ -1,3 +1,4 @@
+/** Makes every key optional at every depth. Arrays stay whole: give a full array to override one. */
 export type DeepPartial<T> = {
   [P in keyof T]?: T[P] extends object
     ? T[P] extends any[]
@@ -215,6 +216,7 @@ export interface MinimalZIndexTheme {
   tooltip: number;
 }
 
+/** The theme shape: color, spacing, breakpoints, radius, shadow, focus, typography, motion, and layers. Override it through `createMinimalTheme`. */
 export interface MinimalTheme {
   name: string;
   /** Optional on legacy full-theme literals; normalized by `createMinimalTheme`. */

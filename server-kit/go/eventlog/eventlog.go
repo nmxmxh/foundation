@@ -20,22 +20,35 @@ import (
 )
 
 const (
-	DefaultTable       = "foundation_event_log"
+	// DefaultTable is the event log table.
+	DefaultTable = "foundation_event_log"
+	// DefaultStreamField is the Redis stream field that holds the envelope bytes.
 	DefaultStreamField = "envelope"
+	// DefaultMaxAttempts is the publish attempt limit of one row. A row at the limit stays unpublished for an operator.
 	DefaultMaxAttempts = 25
-	DefaultBatchLimit  = 128
-	MaxBatchLimit      = 1024
-	DefaultClaimTTL    = 30 * time.Second
+	// DefaultBatchLimit is the number of rows one publish pass reads.
+	DefaultBatchLimit = 128
+	// MaxBatchLimit is the largest batch one publish pass accepts.
+	MaxBatchLimit = 1024
+	// DefaultClaimTTL is how long a publish claim holds a row before another relay may take it.
+	DefaultClaimTTL = 30 * time.Second
 )
 
 var (
-	ErrStoreRequired    = errors.New("eventlog store is required")
-	ErrStreamRequired   = errors.New("eventlog stream is required")
+	// ErrStoreRequired reports a nil database.
+	ErrStoreRequired = errors.New("eventlog store is required")
+	// ErrStreamRequired reports an empty stream name.
+	ErrStreamRequired = errors.New("eventlog stream is required")
+	// ErrAppenderRequired reports a nil stream appender.
 	ErrAppenderRequired = errors.New("eventlog stream appender is required")
+	// ErrPublishClaimLost reports that the claim on a row expired and another relay took it.
+	// The row is not marked published by this relay.
 	ErrPublishClaimLost = errors.New("eventlog publish claim was lost")
-	ErrBatchTooLarge    = errors.New("eventlog batch is too large")
+	// ErrBatchTooLarge reports a batch above MaxBatchLimit.
+	ErrBatchTooLarge = errors.New("eventlog batch is too large")
 )
 
+// StreamAppender appends one message to a Redis stream. redis.Client satisfies it.
 type StreamAppender interface {
 	XAdd(ctx context.Context, stream string, values redispkg.Values) (string, error)
 }
@@ -48,6 +61,7 @@ type streamFieldBatchAppender interface {
 	XAddManyField(ctx context.Context, stream string, field string, payloads [][]byte) ([]string, []error)
 }
 
+// Entry is one event log row. Envelope holds the binary protobuf envelope.
 type Entry struct {
 	ID               int64
 	EventID          string
@@ -65,6 +79,7 @@ type Entry struct {
 	LastPublishError string
 }
 
+// PublishOptions configures PublishPending. Zero values take the defaults. Stream is required.
 type PublishOptions struct {
 	Stream      string
 	Field       string
@@ -74,6 +89,7 @@ type PublishOptions struct {
 	ClaimToken  string
 }
 
+// PublishResult counts what one PublishPending pass did.
 type PublishResult struct {
 	Read      int
 	Published int
@@ -311,6 +327,8 @@ func prepareEventEntry(envelope events.Envelope) (Entry, []byte, error) {
 	return entry, metadataJSON, nil
 }
 
+// FetchPending returns up to limit unpublished rows with fewer than maxAttempts publish attempts.
+// It takes no claim. Use PublishPending when more than one relay runs.
 func FetchPending(ctx context.Context, db database.DBTX, limit int, maxAttempts int) ([]Entry, error) {
 	if db == nil {
 		return nil, ErrStoreRequired
@@ -465,6 +483,9 @@ func scanPendingEntry(row database.RowScanner) (Entry, error) {
 	return entry, nil
 }
 
+// PublishPending claims unpublished rows, appends each envelope to the stream, and marks it published.
+// An append failure is recorded on its row and ends the pass with an error. Delivery is at least once:
+// a crash after the append and before the mark publishes the row again.
 func PublishPending(ctx context.Context, db database.DBTX, appender StreamAppender, opts PublishOptions) (PublishResult, error) {
 	if appender == nil {
 		return PublishResult{}, ErrAppenderRequired
@@ -598,6 +619,7 @@ func finishPublishPendingBatch(
 	return result, firstErr
 }
 
+// MarkPublished marks one row as published to stream with streamID, and clears its error.
 func MarkPublished(ctx context.Context, db database.DBTX, id int64, stream string, streamID string) error {
 	return markPublished(ctx, db, id, stream, streamID, "")
 }
@@ -637,12 +659,14 @@ func markPublished(ctx context.Context, db database.DBTX, id int64, stream strin
 	return db.Exec(ctx, query, id, stream, streamID)
 }
 
+// PublishedEntry names one row and where it was published.
 type PublishedEntry struct {
 	ID       int64
 	Stream   string
 	StreamID string
 }
 
+// MarkPublishedBatch marks several rows as published in one statement.
 func MarkPublishedBatch(ctx context.Context, db database.DBTX, entries []PublishedEntry) error {
 	return markPublishedBatch(ctx, db, entries, "")
 }
@@ -705,6 +729,7 @@ func markPublishedBatch(ctx context.Context, db database.DBTX, entries []Publish
 	return db.Exec(ctx, query, ids, streams, streamIDs)
 }
 
+// MarkPublishFailed counts one failed publish attempt on a row and records cause.
 func MarkPublishFailed(ctx context.Context, db database.DBTX, id int64, cause error) error {
 	return markPublishFailed(ctx, db, id, cause, "")
 }

@@ -138,6 +138,10 @@ const fileForUrl = (url: string) => {
   return join(path.replace(/^\//, ""), "index.html");
 };
 
+/**
+ * Vite plugin that renders each route into the built HTML, so the first screen paints before JavaScript runs.
+ * The file header explains the build steps.
+ */
 export function prerenderShell(options: PrerenderShellOptions): Plugin {
   let config: ResolvedConfig;
   const rootId = options.rootId ?? "root";

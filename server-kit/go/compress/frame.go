@@ -23,9 +23,12 @@ import (
 // "deflate" is the zlib format (RFC 1950), because the browser CompressionStream
 // produces zlib for "deflate". It is not raw flate.
 const (
-	RuntimeFrameMagic       uint32 = 0x4f565254
-	RuntimeFrameVersion     uint8  = 1
-	RuntimeFrameHeaderBytes        = 16
+	// RuntimeFrameMagic starts every runtime frame. It is "OVRT" in ASCII.
+	RuntimeFrameMagic uint32 = 0x4f565254
+	// RuntimeFrameVersion is the frame layout version.
+	RuntimeFrameVersion uint8 = 1
+	// RuntimeFrameHeaderBytes is the frame header length before the payload.
+	RuntimeFrameHeaderBytes = 16
 
 	runtimeFrameIdentity uint8 = 0
 	runtimeFrameGzip     uint8 = 1

@@ -1,6 +1,9 @@
+/** The sort direction of timestamps. The default is `asc`. */
 export type TimestampOrderDirection = "asc" | "desc";
+/** Where missing or invalid timestamps sort. The default is `last`. */
 export type TimestampNullsOrder = "first" | "last";
 
+/** Options of `compareTimestamps`. */
 export interface CompareTimestampOptions {
   direction?: TimestampOrderDirection;
   nullsOrder?: TimestampNullsOrder;

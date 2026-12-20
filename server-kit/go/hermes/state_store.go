@@ -16,13 +16,18 @@ import (
 )
 
 const (
+	// DefaultStateProjectionPrefix starts the name of each projection that a ProjectedRuntimeStore creates.
 	DefaultStateProjectionPrefix = "foundation_state"
-	DefaultStateMaxRecords       = 10000
-	DefaultStateMaxBytes         = 16 << 20
+	// DefaultStateMaxRecords is the record limit of one tenant scope.
+	DefaultStateMaxRecords = 10000
+	// DefaultStateMaxBytes is the memory limit of one tenant scope.
+	DefaultStateMaxBytes = 16 << 20
 )
 
+// DefaultStateIndexedFields are the fields that every scope projection indexes for equality reads.
 var DefaultStateIndexedFields = []string{"state", "status", "type", "kind", "bucket"}
 
+// RuntimeStoreOptions configures WrapRuntimeStore. Zero values take the defaults.
 type RuntimeStoreOptions struct {
 	ProjectionPrefix   string
 	IndexedFields      []string
@@ -63,6 +68,9 @@ type RuntimeStoreOptions struct {
 	OnCommandWrite func(ctx context.Context, records []database.DomainRecord, op Operation)
 }
 
+// ProjectedRuntimeStore is a database.RuntimeStore that keeps a Hermes projection of each
+// (domain, collection, organization) scope. Writes go to the base store first, then to the projection.
+// Reads use a warm projection, and fall back to the base store when it is cold or degraded.
 type ProjectedRuntimeStore struct {
 	base database.RuntimeStore
 	hot  *Store
@@ -87,6 +95,7 @@ type ProjectedRuntimeStore struct {
 	shadowSaves      atomic.Int64
 }
 
+// WrapRuntimeStore returns a projected store over base.
 func WrapRuntimeStore(base database.RuntimeStore, opts RuntimeStoreOptions) (*ProjectedRuntimeStore, error) {
 	if base == nil {
 		return nil, errors.New("hermes runtime store requires a database runtime store")
@@ -115,6 +124,7 @@ func normalizeRuntimeStoreOptions(opts RuntimeStoreOptions) RuntimeStoreOptions 
 	return opts
 }
 
+// Store returns the Hermes store of the projections. It returns nil on a nil receiver.
 func (s *ProjectedRuntimeStore) Store() *Store {
 	if s == nil {
 		return nil
@@ -133,10 +143,12 @@ func (s *ProjectedRuntimeStore) Base() database.RuntimeStore {
 	return s.base
 }
 
+// ProjectionName returns the projection name of one tenant scope.
 func (s *ProjectedRuntimeStore) ProjectionName(domain, collection, organizationID string) string {
 	return projectionName(s.opts.ProjectionPrefix, domain, collection, organizationID)
 }
 
+// HermesHealth returns an error when the store is not initialized or a scope is degraded.
 func (s *ProjectedRuntimeStore) HermesHealth(ctx context.Context) error {
 	if err := ctxErr(ctx); err != nil {
 		return err
@@ -150,6 +162,7 @@ func (s *ProjectedRuntimeStore) HermesHealth(ctx context.Context) error {
 	return nil
 }
 
+// HermesRuntimeStats returns the projection, fallback, degraded, and snapshot counters.
 func (s *ProjectedRuntimeStore) HermesRuntimeStats() RuntimeStats {
 	if s == nil || s.hot == nil {
 		return RuntimeStats{}
@@ -206,14 +219,18 @@ func (s *ProjectedRuntimeStore) BeginTx(ctx context.Context) (database.Tx, error
 	return passthroughTx{db: s.base}, nil
 }
 
+// Stats returns the statistics of the base store.
 func (s *ProjectedRuntimeStore) Stats() database.StoreStats {
 	return s.base.Stats()
 }
 
+// Close closes the base store.
 func (s *ProjectedRuntimeStore) Close() {
 	s.base.Close()
 }
 
+// UpsertRecord writes rec to the base store, applies it to the projection, and calls
+// OnCommandWrite.
 func (s *ProjectedRuntimeStore) UpsertRecord(ctx context.Context, rec database.DomainRecord) (database.DomainRecord, error) {
 	saved, err := s.upsertRecordConverging(ctx, rec)
 	if err != nil {
@@ -322,6 +339,7 @@ func (s *ProjectedRuntimeStore) projectUpsertBatch(ctx context.Context, records 
 	}
 }
 
+// UpsertRecordJSON writes a raw JSON record to the base store and applies it to the projection.
 func (s *ProjectedRuntimeStore) UpsertRecordJSON(ctx context.Context, rec database.RawDomainRecord) (database.RawDomainRecord, error) {
 	raw, err := s.rawStore().UpsertRecordJSON(ctx, rec)
 	if err != nil {
@@ -331,6 +349,8 @@ func (s *ProjectedRuntimeStore) UpsertRecordJSON(ctx context.Context, rec databa
 	return raw, nil
 }
 
+// GetRecord reads from the warm projection. A miss in a warm, healthy scope is authoritative.
+// Otherwise it reads the base store.
 func (s *ProjectedRuntimeStore) GetRecord(ctx context.Context, domain, collection, organizationID, recordID string) (database.DomainRecord, bool, error) {
 	if rec, ok, authoritative := s.getHot(ctx, domain, collection, organizationID, recordID); ok || authoritative {
 		return rec, ok, nil
@@ -344,10 +364,12 @@ func (s *ProjectedRuntimeStore) GetRecord(ctx context.Context, domain, collectio
 	return rec, true, nil
 }
 
+// GetRecordJSON reads the raw JSON record from the base store.
 func (s *ProjectedRuntimeStore) GetRecordJSON(ctx context.Context, domain, collection, organizationID, recordID string) (database.RawDomainRecord, bool, error) {
 	return s.rawStore().GetRecordJSON(ctx, domain, collection, organizationID, recordID)
 }
 
+// ListRecords returns the records that ForEachRecord visits.
 func (s *ProjectedRuntimeStore) ListRecords(ctx context.Context, domain, collection, organizationID string, query database.RecordQuery) ([]database.DomainRecord, error) {
 	records := make([]database.DomainRecord, 0)
 	err := s.ForEachRecord(ctx, domain, collection, organizationID, query, func(rec database.DomainRecord) error {
@@ -360,6 +382,8 @@ func (s *ProjectedRuntimeStore) ListRecords(ctx context.Context, domain, collect
 	return records, nil
 }
 
+// ForEachRecord visits matching records from the warm projection. A cold or failing scope
+// falls back to the base store, and a failure marks the scope degraded.
 func (s *ProjectedRuntimeStore) ForEachRecord(ctx context.Context, domain, collection, organizationID string, query database.RecordQuery, fn database.RecordVisitor) error {
 	if fn == nil {
 		return errors.New("record visitor is required")
@@ -378,6 +402,7 @@ func (s *ProjectedRuntimeStore) ForEachRecord(ctx context.Context, domain, colle
 	return s.base.ForEachRecord(ctx, domain, collection, organizationID, query, fn)
 }
 
+// CountRecords counts from the warm projection, or from the base store when the scope is cold or failing.
 func (s *ProjectedRuntimeStore) CountRecords(ctx context.Context, domain, collection, organizationID string, query database.RecordQuery) (int64, error) {
 	if s.ensureWarm(ctx, domain, collection, organizationID) == nil {
 		name := s.ProjectionName(domain, collection, organizationID)
@@ -391,10 +416,12 @@ func (s *ProjectedRuntimeStore) CountRecords(ctx context.Context, domain, collec
 	return s.base.CountRecords(ctx, domain, collection, organizationID, query)
 }
 
+// EstimateCount returns the planner estimate of the base store. It is not exact.
 func (s *ProjectedRuntimeStore) EstimateCount(ctx context.Context, domain, collection, organizationID string) (int64, error) {
 	return s.base.EstimateCount(ctx, domain, collection, organizationID)
 }
 
+// DeleteRecord deletes the record from the base store and the projection, and calls OnCommandWrite.
 func (s *ProjectedRuntimeStore) DeleteRecord(ctx context.Context, domain, collection, organizationID, recordID string) error {
 	return s.DeleteRecordWithFields(ctx, database.DomainRecord{
 		Domain:         domain,

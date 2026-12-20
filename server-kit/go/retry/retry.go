@@ -130,10 +130,12 @@ type BudgetExhaustedError struct {
 	LastErr  error
 }
 
+// Error returns the message with the last attempt error.
 func (e *BudgetExhaustedError) Error() string {
 	return "retry budget exhausted: " + e.LastErr.Error()
 }
 
+// Unwrap returns the last attempt error.
 func (e *BudgetExhaustedError) Unwrap() error {
 	return e.LastErr
 }
@@ -422,10 +424,12 @@ type MaxAttemptsError struct {
 	LastErr  error
 }
 
+// Error returns the message with the last attempt error.
 func (e *MaxAttemptsError) Error() string {
 	return "max retry attempts exceeded: " + e.LastErr.Error()
 }
 
+// Unwrap returns the last attempt error.
 func (e *MaxAttemptsError) Unwrap() error {
 	return e.LastErr
 }
@@ -513,10 +517,12 @@ type Retryable struct {
 	Err error
 }
 
+// Error returns the message of the wrapped error.
 func (r *Retryable) Error() string {
 	return r.Err.Error()
 }
 
+// Unwrap returns the wrapped error.
 func (r *Retryable) Unwrap() error {
 	return r.Err
 }
@@ -531,10 +537,12 @@ type NonRetryable struct {
 	Err error
 }
 
+// Error returns the message of the wrapped error.
 func (r *NonRetryable) Error() string {
 	return r.Err.Error()
 }
 
+// Unwrap returns the wrapped error.
 func (r *NonRetryable) Unwrap() error {
 	return r.Err
 }

@@ -9,6 +9,7 @@ members = [
   "crates/ovrt-network",
   "crates/ovrt-wasm-host",
   "crates/ovrt-parity-fixture",
+  "crates/ovrt-statemachine",
 ]
 resolver = "2"
 

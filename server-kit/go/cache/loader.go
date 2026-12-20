@@ -23,8 +23,11 @@ func NewWithLoadPolicy(cfg Config, policy LoadPolicy) *Cache {
 }
 
 var (
-	ErrLoadBusy      = errors.New("cache: shared load capacity reached")
-	ErrLoadType      = errors.New("cache: shared load result type mismatch")
+	// ErrLoadBusy reports that the shared loader has no capacity for another key.
+	ErrLoadBusy = errors.New("cache: shared load capacity reached")
+	// ErrLoadType reports a shared load result of a different type than the caller expects.
+	ErrLoadType = errors.New("cache: shared load result type mismatch")
+	// ErrLoadExecution reports a loader that panicked. The panic is recovered.
 	ErrLoadExecution = errors.New("cache: loader panic")
 )
 

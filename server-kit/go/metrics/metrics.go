@@ -9,8 +9,11 @@ import (
 	"time"
 )
 
+// Tags are the labels of one metric series. Each distinct tag set is its own series.
+// CAUTION: Never put an unbounded value, such as a user ID, in a tag.
 type Tags map[string]string
 
+// Snapshot is a copy of every series at one time.
 type Snapshot struct {
 	Counters   map[string]float64
 	Gauges     map[string]float64
@@ -18,6 +21,7 @@ type Snapshot struct {
 	Timestamp  time.Time
 }
 
+// HistogramSnapshot gives the count, sum, minimum, and maximum of one histogram. It keeps no buckets.
 type HistogramSnapshot struct {
 	Count int64
 	Sum   float64
@@ -25,6 +29,7 @@ type HistogramSnapshot struct {
 	Max   float64
 }
 
+// Registry holds counters, gauges, and histograms in memory. It is safe for concurrent use.
 type Registry struct {
 	mu         sync.RWMutex
 	counters   map[string]float64
@@ -32,6 +37,7 @@ type Registry struct {
 	histograms map[string]HistogramSnapshot
 }
 
+// NewRegistry returns an empty registry. Most code uses Default.
 func NewRegistry() *Registry {
 	return &Registry{
 		counters:   map[string]float64{},
@@ -42,16 +48,20 @@ func NewRegistry() *Registry {
 
 var defaultRegistry = NewRegistry()
 
+// Default returns the process registry.
 func Default() *Registry { return defaultRegistry }
 
+// Counter adds delta, default 1, to a counter in the Default registry.
 func Counter(name string, tags Tags, delta ...float64) {
 	Default().Counter(name, tags, delta...)
 }
 
+// Gauge sets a gauge in the Default registry.
 func Gauge(name string, tags Tags, value float64) {
 	Default().Gauge(name, tags, value)
 }
 
+// Histogram records one value in a histogram in the Default registry.
 func Histogram(name string, tags Tags, value float64) {
 	Default().Histogram(name, tags, value)
 }
@@ -62,6 +72,7 @@ func MetricKey(name string, tags Tags) string {
 	return metricKey(name, tags)
 }
 
+// Counter adds delta, default 1, to the counter. Only the first delta is used. A nil registry does nothing.
 func (r *Registry) Counter(name string, tags Tags, delta ...float64) {
 	if r == nil {
 		return
@@ -90,6 +101,7 @@ func metricDelta(delta []float64) float64 {
 	return 1
 }
 
+// Gauge sets the gauge to value. A nil registry does nothing.
 func (r *Registry) Gauge(name string, tags Tags, value float64) {
 	if r == nil {
 		return
@@ -108,6 +120,7 @@ func (r *Registry) GaugeKey(key string, value float64) {
 	r.mu.Unlock()
 }
 
+// Histogram records value in the histogram. A nil registry does nothing.
 func (r *Registry) Histogram(name string, tags Tags, value float64) {
 	if r == nil {
 		return
@@ -142,6 +155,7 @@ func metricKeyFromPrecomputed(key string) string {
 	return key
 }
 
+// Snapshot returns a copy of every series.
 func (r *Registry) Snapshot() Snapshot {
 	if r == nil {
 		return Snapshot{Timestamp: time.Now().UTC()}
@@ -156,6 +170,7 @@ func (r *Registry) Snapshot() Snapshot {
 	}
 }
 
+// Reset removes every series, for tests.
 func (r *Registry) Reset() {
 	if r == nil {
 		return
@@ -167,6 +182,7 @@ func (r *Registry) Reset() {
 	r.mu.Unlock()
 }
 
+// Prometheus returns every series in the Prometheus text format, with sanitized names.
 func (r *Registry) Prometheus() string {
 	if r == nil {
 		return ""

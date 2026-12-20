@@ -3,8 +3,8 @@ package protoapi
 import (
 	"context"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/extension"
-	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/scratch"
 	testprotos "github.com/nmxmxh/ovasabi_foundation/server-kit/go/protoapi/testprotos"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/scratch"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"

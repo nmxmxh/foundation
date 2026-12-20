@@ -227,6 +227,7 @@ A row with 0 apps is a candidate for an experimental area. Check it before you b
 | `hermes` | 12 | Bounded projection reads with freshness and rebuild contracts. |
 | `hermessnapshot` | 7 | Objectstore-backed durable projection snapshots for warm-from-snapshot. |
 | `eventlog` | 12 | Postgres outbox for durable facts: append, publish to Redis Streams, maintain, and archive settled rows. |
+| `statemachine` | 0 | Replicated state machine lane: pure `Decide`/`Evolve`, atomic state, events, and outbox commit, and replay comparison. |
 | `degradation` | 12 | Health monitoring with automatic fallback behaviors. |
 | `versioning` | 0 | Header/path/query HTTP API versioning with deprecation support. |
 | `resilience` | 12 | Coordinated health, circuit, retry, and degradation across dependencies. |

@@ -181,6 +181,8 @@ func TestValidateServerRejectsCriticalRuntimeFields(t *testing.T) {
 		{name: "database negative budget", mutate: func(cfg *ServerRuntimeConfig) { cfg.Database.QueryTimeoutMS = -1 }},
 		{name: "redis url", mutate: func(cfg *ServerRuntimeConfig) { cfg.Redis.URL = "" }},
 		{name: "strict object storage", mutate: func(cfg *ServerRuntimeConfig) { cfg.ObjectStorage.SecretKey = "" }},
+		{name: "strict object storage in memory", mutate: func(cfg *ServerRuntimeConfig) { cfg.ObjectStorage.Endpoint = "memory://uploads" }},
+		{name: "strict object storage in mem", mutate: func(cfg *ServerRuntimeConfig) { cfg.ObjectStorage.Endpoint = " MEM://uploads" }},
 		{name: "jwt secret", mutate: func(cfg *ServerRuntimeConfig) { cfg.JWT.Secret = "" }},
 		{name: "runtime budget", mutate: func(cfg *ServerRuntimeConfig) { cfg.RuntimeBudgets.DispatchMaxConcurrent = 0 }},
 		{name: "slo", mutate: func(cfg *ServerRuntimeConfig) { cfg.SLOs.WorkerSuccessRate = 2 }},
@@ -389,5 +391,25 @@ func validServerConfigForTest() ServerRuntimeConfig {
 		Queues: map[string]QueueConfig{
 			"media_probe": {Concurrency: 2, MaxRetries: 3},
 		},
+	}
+}
+
+func TestValidateServerAllowsAMemoryEndpointWhenNotStrict(t *testing.T) {
+	cfg := validServerConfigForTest()
+	cfg.ObjectStorage.Endpoint = "memory://uploads"
+	cfg.ObjectStorage.Strict = false
+	if err := ValidateServer(cfg); err != nil {
+		t.Fatalf("ValidateServer() error = %v, want nil for a non-strict memory endpoint", err)
+	}
+}
+
+func TestIsMemoryObjectEndpoint(t *testing.T) {
+	for endpoint, want := range map[string]bool{
+		"memory://a": true, "MEM://a": true, "  mem://a": true,
+		"https://s3.example.com": false, "": false, "memoryx://a": false,
+	} {
+		if got := IsMemoryObjectEndpoint(endpoint); got != want {
+			t.Fatalf("IsMemoryObjectEndpoint(%q) = %v, want %v", endpoint, got, want)
+		}
 	}
 }

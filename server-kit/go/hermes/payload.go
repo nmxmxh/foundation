@@ -13,6 +13,7 @@ import (
 	redispkg "github.com/nmxmxh/ovasabi_foundation/server-kit/go/redis"
 )
 
+// RecordPayload is one record mutation as raw bytes, before an app decoder turns it into a record.
 type RecordPayload struct {
 	Operation     Operation
 	SourceID      string
@@ -22,19 +23,25 @@ type RecordPayload struct {
 	Payload       []byte
 }
 
+// RecordPayloadDecoder decodes one payload into a record.
 type RecordPayloadDecoder func(context.Context, RecordPayload) (database.DomainRecord, error)
+
+// RecordPayloadEventDecoder decodes a batch of payloads into events at once, appending to the given slice.
 type RecordPayloadEventDecoder func(context.Context, []RecordPayload, []Event) ([]Event, error)
 
+// PayloadMessage is one payload from a PayloadSource and the ID that acknowledges it.
 type PayloadMessage struct {
 	AckID   string
 	Payload RecordPayload
 }
 
+// PayloadSource reads record payloads and acknowledges them after they apply.
 type PayloadSource interface {
 	ReadPayloads(context.Context, int) ([]PayloadMessage, error)
 	Ack(context.Context, ...string) error
 }
 
+// PayloadTailer applies decoded record payloads to one projection.
 type PayloadTailer struct {
 	store      *Store
 	projection string
@@ -103,6 +110,7 @@ func (s *Store) ApplyRecordPayloadEvents(
 	return s.ApplyBatch(ctx, projection, events)
 }
 
+// NewPayloadTailer returns a tailer for projection. Zero options take the defaults.
 func NewPayloadTailer(store *Store, projection string, source PayloadSource, decode RecordPayloadDecoder, opts TailerOptions) (*PayloadTailer, error) {
 	projection = strings.TrimSpace(projection)
 	if store == nil || projection == "" || source == nil || decode == nil {
@@ -117,6 +125,8 @@ func NewPayloadTailer(store *Store, projection string, source PayloadSource, dec
 	return &PayloadTailer{store: store, projection: projection, source: source, decode: decode, maxBatch: opts.MaxBatch, idleWait: opts.IdleWait}, nil
 }
 
+// PollOnce reads one batch, applies it, and acknowledges it. A payload that does not decode
+// is quarantined: it is acknowledged and dropped.
 func (t *PayloadTailer) PollOnce(ctx context.Context) (TailResult, error) {
 	if err := ctxErr(ctx); err != nil {
 		return TailResult{}, err
@@ -147,6 +157,7 @@ func (t *PayloadTailer) PollOnce(ctx context.Context) (TailResult, error) {
 	return result, nil
 }
 
+// Run calls PollOnce until ctx ends or an error occurs. It waits IdleWait after an empty read.
 func (t *PayloadTailer) Run(ctx context.Context) error {
 	for {
 		if err := ctxErr(ctx); err != nil {
@@ -165,6 +176,7 @@ func (t *PayloadTailer) Run(ctx context.Context) error {
 	}
 }
 
+// RedisStreamPayloadSource reads record payloads from a Redis stream through a consumer group.
 type RedisStreamPayloadSource struct {
 	client       redispkg.Client
 	stream       string
@@ -173,6 +185,7 @@ type RedisStreamPayloadSource struct {
 	payloadField string
 }
 
+// NewRedisStreamPayloadSource returns a source for stream, group, and consumer. The payload bytes are in payloadField.
 func NewRedisStreamPayloadSource(client redispkg.Client, stream string, group string, consumer string, payloadField string) (*RedisStreamPayloadSource, error) {
 	stream = strings.TrimSpace(stream)
 	group = strings.TrimSpace(group)
@@ -187,6 +200,7 @@ func NewRedisStreamPayloadSource(client redispkg.Client, stream string, group st
 	return &RedisStreamPayloadSource{client: client, stream: stream, group: group, consumer: consumer, payloadField: payloadField}, nil
 }
 
+// ReadPayloads reads up to count messages for the consumer, pending ones first.
 func (s *RedisStreamPayloadSource) ReadPayloads(ctx context.Context, count int) ([]PayloadMessage, error) {
 	messages, err := s.client.XReadGroupPending(ctx, s.stream, s.group, s.consumer, int64(count))
 	if err != nil {
@@ -223,6 +237,7 @@ func (s *RedisStreamPayloadSource) ReadPayloads(ctx context.Context, count int) 
 	return out, nil
 }
 
+// Ack acknowledges messages by ID in the consumer group.
 func (s *RedisStreamPayloadSource) Ack(ctx context.Context, ids ...string) error {
 	if len(ids) == 0 {
 		return nil
@@ -230,6 +245,7 @@ func (s *RedisStreamPayloadSource) Ack(ctx context.Context, ids ...string) error
 	return s.client.XAck(ctx, s.stream, s.group, ids...)
 }
 
+// SourceMessagePayload returns the bytes of field in message. ok is false when the field is absent.
 func SourceMessagePayload(message SourceMessage, field string) ([]byte, bool) {
 	return payloadBytes(message.Values, field)
 }

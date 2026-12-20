@@ -1,0 +1,400 @@
+{
+  "machine": "account",
+  "format": 1,
+  "initial": {
+    "open": false,
+    "balance": 0
+  },
+  "cases": [
+    {
+      "name": "open_deposit_withdraw",
+      "steps": [
+        {
+          "command": {
+            "Open": "ada",
+            "Deposit": 0,
+            "Withdraw": 0,
+            "Burst": 0,
+            "Panic": false
+          },
+          "events": [
+            {
+              "type": "account:opened:success",
+              "payload": {
+                "owner": "ada"
+              }
+            }
+          ],
+          "state": {
+            "open": true,
+            "owner": "ada",
+            "balance": 0
+          }
+        },
+        {
+          "command": {
+            "Open": "",
+            "Deposit": 10,
+            "Withdraw": 0,
+            "Burst": 0,
+            "Panic": false
+          },
+          "events": [
+            {
+              "type": "account:deposited:success",
+              "payload": {
+                "amount": 10
+              }
+            }
+          ],
+          "state": {
+            "open": true,
+            "owner": "ada",
+            "balance": 10
+          }
+        },
+        {
+          "command": {
+            "Open": "",
+            "Deposit": 0,
+            "Withdraw": 4,
+            "Burst": 0,
+            "Panic": false
+          },
+          "events": [
+            {
+              "type": "account:withdrawn:success",
+              "payload": {
+                "amount": 4
+              }
+            }
+          ],
+          "state": {
+            "open": true,
+            "owner": "ada",
+            "balance": 6
+          }
+        },
+        {
+          "command": {
+            "Open": "",
+            "Deposit": 0,
+            "Withdraw": 7,
+            "Burst": 0,
+            "Panic": false
+          },
+          "reject": "insufficient_funds",
+          "state": {
+            "open": true,
+            "owner": "ada",
+            "balance": 6
+          }
+        },
+        {
+          "command": {
+            "Open": "",
+            "Deposit": 0,
+            "Withdraw": 0,
+            "Burst": 0,
+            "Panic": false
+          },
+          "state": {
+            "open": true,
+            "owner": "ada",
+            "balance": 6
+          }
+        },
+        {
+          "command": {
+            "Open": "",
+            "Deposit": 0,
+            "Withdraw": 0,
+            "Burst": 3,
+            "Panic": false
+          },
+          "events": [
+            {
+              "type": "account:deposited:success",
+              "payload": {
+                "amount": 1
+              }
+            },
+            {
+              "type": "account:deposited:success",
+              "payload": {
+                "amount": 1
+              }
+            },
+            {
+              "type": "account:deposited:success",
+              "payload": {
+                "amount": 1
+              }
+            }
+          ],
+          "state": {
+            "open": true,
+            "owner": "ada",
+            "balance": 9
+          }
+        },
+        {
+          "command": {
+            "Open": "",
+            "Deposit": 0,
+            "Withdraw": 9,
+            "Burst": 0,
+            "Panic": false
+          },
+          "events": [
+            {
+              "type": "account:withdrawn:success",
+              "payload": {
+                "amount": 9
+              }
+            }
+          ],
+          "state": {
+            "open": true,
+            "owner": "ada",
+            "balance": 0
+          }
+        },
+        {
+          "command": {
+            "Open": "",
+            "Deposit": 0,
+            "Withdraw": 0,
+            "Burst": 1025,
+            "Panic": false
+          },
+          "reject": "too_many_events",
+          "state": {
+            "open": true,
+            "owner": "ada",
+            "balance": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "rejections_before_open",
+      "steps": [
+        {
+          "command": {
+            "Open": "",
+            "Deposit": 5,
+            "Withdraw": 0,
+            "Burst": 0,
+            "Panic": false
+          },
+          "reject": "not_open",
+          "state": {
+            "open": false,
+            "balance": 0
+          }
+        },
+        {
+          "command": {
+            "Open": "",
+            "Deposit": 0,
+            "Withdraw": 1,
+            "Burst": 0,
+            "Panic": false
+          },
+          "reject": "not_open",
+          "state": {
+            "open": false,
+            "balance": 0
+          }
+        },
+        {
+          "command": {
+            "Open": "",
+            "Deposit": 0,
+            "Withdraw": 0,
+            "Burst": 2,
+            "Panic": false
+          },
+          "reject": "not_open",
+          "state": {
+            "open": false,
+            "balance": 0
+          }
+        },
+        {
+          "command": {
+            "Open": "bob",
+            "Deposit": 0,
+            "Withdraw": 0,
+            "Burst": 0,
+            "Panic": false
+          },
+          "events": [
+            {
+              "type": "account:opened:success",
+              "payload": {
+                "owner": "bob"
+              }
+            }
+          ],
+          "state": {
+            "open": true,
+            "owner": "bob",
+            "balance": 0
+          }
+        },
+        {
+          "command": {
+            "Open": "bob",
+            "Deposit": 0,
+            "Withdraw": 0,
+            "Burst": 0,
+            "Panic": false
+          },
+          "reject": "already_open",
+          "state": {
+            "open": true,
+            "owner": "bob",
+            "balance": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "amount_above_2_pow_53",
+      "steps": [
+        {
+          "command": {
+            "Open": "big",
+            "Deposit": 0,
+            "Withdraw": 0,
+            "Burst": 0,
+            "Panic": false
+          },
+          "events": [
+            {
+              "type": "account:opened:success",
+              "payload": {
+                "owner": "big"
+              }
+            }
+          ],
+          "state": {
+            "open": true,
+            "owner": "big",
+            "balance": 0
+          }
+        },
+        {
+          "command": {
+            "Open": "",
+            "Deposit": 9007199254740993,
+            "Withdraw": 0,
+            "Burst": 0,
+            "Panic": false
+          },
+          "events": [
+            {
+              "type": "account:deposited:success",
+              "payload": {
+                "amount": 9007199254740993
+              }
+            }
+          ],
+          "state": {
+            "open": true,
+            "owner": "big",
+            "balance": 9007199254740993
+          }
+        },
+        {
+          "command": {
+            "Open": "",
+            "Deposit": 0,
+            "Withdraw": 1,
+            "Burst": 0,
+            "Panic": false
+          },
+          "events": [
+            {
+              "type": "account:withdrawn:success",
+              "payload": {
+                "amount": 1
+              }
+            }
+          ],
+          "state": {
+            "open": true,
+            "owner": "big",
+            "balance": 9007199254740992
+          }
+        },
+        {
+          "command": {
+            "Open": "",
+            "Deposit": 0,
+            "Withdraw": 9007199254740993,
+            "Burst": 0,
+            "Panic": false
+          },
+          "reject": "insufficient_funds",
+          "state": {
+            "open": true,
+            "owner": "big",
+            "balance": 9007199254740992
+          }
+        }
+      ]
+    },
+    {
+      "name": "escaped_unicode_owner",
+      "steps": [
+        {
+          "command": {
+            "Open": "Zoë 🚀 \"quoted\" back\\slash\nline \u0001 \u003c/script\u003e",
+            "Deposit": 0,
+            "Withdraw": 0,
+            "Burst": 0,
+            "Panic": false
+          },
+          "events": [
+            {
+              "type": "account:opened:success",
+              "payload": {
+                "owner": "Zoë 🚀 \"quoted\" back\\slash\nline \u0001 \u003c/script\u003e"
+              }
+            }
+          ],
+          "state": {
+            "open": true,
+            "owner": "Zoë 🚀 \"quoted\" back\\slash\nline \u0001 \u003c/script\u003e",
+            "balance": 0
+          }
+        },
+        {
+          "command": {
+            "Open": "",
+            "Deposit": 1,
+            "Withdraw": 0,
+            "Burst": 0,
+            "Panic": false
+          },
+          "events": [
+            {
+              "type": "account:deposited:success",
+              "payload": {
+                "amount": 1
+              }
+            }
+          ],
+          "state": {
+            "open": true,
+            "owner": "Zoë 🚀 \"quoted\" back\\slash\nline \u0001 \u003c/script\u003e",
+            "balance": 1
+          }
+        }
+      ]
+    }
+  ]
+}

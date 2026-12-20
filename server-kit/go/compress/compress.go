@@ -18,11 +18,16 @@ import (
 )
 
 const (
+	// EncodingIdentity means no compression.
 	EncodingIdentity = "identity"
-	EncodingBrotli   = "br"
-	EncodingZstd     = "zstd"
-	EncodingGzip     = "gzip"
-	EncodingDeflate  = "deflate"
+	// EncodingBrotli is the HTTP name of Brotli.
+	EncodingBrotli = "br"
+	// EncodingZstd is the HTTP name of Zstandard.
+	EncodingZstd = "zstd"
+	// EncodingGzip is the HTTP name of gzip.
+	EncodingGzip = "gzip"
+	// EncodingDeflate is the HTTP name of zlib deflate.
+	EncodingDeflate = "deflate"
 )
 
 // DefaultMaxDecodedBytes bounds a decode whose caller states no ceiling of
@@ -298,6 +303,8 @@ func CompressWithEncodingArena(arena *scratch.Arena, data []byte, encoding strin
 	}
 }
 
+// CompressBest tries Brotli, zstd, gzip, then deflate, and returns the first result smaller than data.
+// If none is smaller, it returns data with EncodingIdentity. It does not pick the smallest result.
 func CompressBest(data []byte, level int) ([]byte, string, error) {
 	compressed, err := CompressBrotli(data, level)
 	if err == nil && len(compressed) < len(data) {

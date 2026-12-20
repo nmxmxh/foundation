@@ -7,6 +7,7 @@ import {
 } from "./indexedDBStorage";
 import type { ProjectionEventPipelineOptions, ProjectionNormalizer } from "./projectionWorkerPipeline";
 
+/** Where data comes from: `dummy` generates it, `live` reads projections, and `runtime` also dispatches compute. */
 export type PrototypeMode = "dummy" | "live" | "runtime";
 
 export type DummyFieldKind =
@@ -33,6 +34,7 @@ export type DummyFieldSpec = {
   allowSensitiveDummy?: boolean;
 };
 
+/** Describes one collection for `createDummyDataFactory`: its domain, collection, ID field, and fields. */
 export type DummySchemaSpec = {
   domain: string;
   collection: string;
@@ -81,6 +83,7 @@ export type FakerLike = {
   };
 };
 
+/** Options of `createDummyDataFactory`. Fields in `sensitiveFieldNames` are left out of generated records. */
 export type DummyDataFactoryOptions = {
   tenantId?: string;
   seed?: string;
@@ -121,12 +124,17 @@ export type ProjectionMutation<TRecord extends Record<string, unknown>> = {
   record?: TRecord;
 };
 
+/** One tenant collection of a projection. */
 export type ProjectionScope = {
   tenantId: string;
   domain: string;
   collection: string;
 };
 
+/**
+ * A store of one tenant collection. `apply` rejects a mutation for another scope,
+ * or one with a version older than the stored record.
+ */
 export type TenantProjectionStore<TRecord extends Record<string, unknown>> = DomainStore<TRecord> & {
   apply(mutation: ProjectionMutation<TRecord>): boolean;
   applyMany(mutations: readonly ProjectionMutation<TRecord>[]): ProjectionApplyResult;
@@ -140,6 +148,7 @@ export type ProjectionApplyResult = {
   sourceWatermark?: string;
 };
 
+/** A projection read. `sinceWatermark` asks only for changes after that point. */
 export type ProjectionLoadRequest = {
   scope: ProjectionScope;
   sinceWatermark?: string;
@@ -177,6 +186,7 @@ export type LiveProjectionSnapshot = {
   updatedAt: string;
 };
 
+/** Options of `createLiveProjectionBinding`. `ingest` bounds the live mutation queue and batch size. */
 export type LiveProjectionBindingOptions<TRecord extends Record<string, unknown>> = {
   scope: ProjectionScope;
   store: TenantProjectionStore<TRecord>;
@@ -204,6 +214,10 @@ export type LiveProjectionIngestOptions = {
   flushIntervalMs?: number;
 };
 
+/**
+ * Keeps a tenant store current: it loads a snapshot, then applies live mutations.
+ * Read its status with `useStatus` in React.
+ */
 export type LiveProjectionBinding<TRecord extends Record<string, unknown>> = {
   store: TenantProjectionStore<TRecord>;
   scope(): ProjectionScope;
@@ -217,6 +231,7 @@ export type LiveProjectionBinding<TRecord extends Record<string, unknown>> = {
   useStatus(): LiveProjectionSnapshot;
 };
 
+/** Keeps one store for each projection scope, so screens that share a scope share a store. */
 export type PrototypeRuntimeCache = {
   getStore<TRecord extends Record<string, unknown>>(
     scope: ProjectionScope,
@@ -253,6 +268,7 @@ export type TenantSnapshotPersistenceOptions<TRecord extends Record<string, unkn
   onError?: (operation: string, error: unknown) => void;
 };
 
+/** Saves a tenant store to storage and loads it back on start. */
 export type TenantSnapshotPersistence<TRecord extends Record<string, unknown>> = {
   getStorageKey(): string;
   hydrate(): Promise<number>;
@@ -271,6 +287,7 @@ export type IndexedDBTenantSnapshotPersistenceOptions<TRecord extends Record<str
       snapshotStoreName?: string;
     };
 
+/** The projection source shape that `createHermesProjectionAdapter` accepts. Both methods are optional. */
 export type HermesProjectionSource = {
   loadProjection?<TRecord extends Record<string, unknown>>(
     scope: ProjectionScope,
@@ -311,6 +328,7 @@ export type RuntimeComputeRequest<TJob = unknown> = {
   deadlineMs?: number;
 };
 
+/** Connects a workbench to the backend: commands, queries, projections, and compute. Every method is optional. */
 export type RuntimeWorkbenchAdapter = {
   dispatch?(command: unknown): Promise<unknown>;
   query?(query: unknown): Promise<unknown>;
@@ -440,6 +458,10 @@ const shouldOmitSensitiveField = (
   return sensitive.some((name) => lower === name || lower.includes(name));
 };
 
+/**
+ * Returns a factory of fake records for prototypes and tests.
+ * Record `index` gets the ID `<domain>-<collection>-<index+1>`, and the same index gives the same values.
+ */
 export const createDummyDataFactory = <TRecord extends Record<string, unknown>>(
   schema: DummySchemaSpec,
   options: DummyDataFactoryOptions = {}
@@ -570,6 +592,10 @@ export const createDomainStore = <TRecord>(
   };
 };
 
+/**
+ * Returns a store of one tenant collection. It rejects mutations for another scope,
+ * and mutations older than the stored version of the record.
+ */
 export const createTenantProjectionStore = <TRecord extends Record<string, unknown>>(
   scope: ProjectionScope,
   getId: (record: TRecord) => string = (record) => String(record.id ?? "")
@@ -801,6 +827,7 @@ const scheduleProjectionFlush = (run: () => void, delayMs: number): (() => void)
   return () => clearTimeout(timeoutId);
 };
 
+/** Wraps a projection source as the projection part of a workbench adapter. */
 export const createHermesProjectionAdapter = (
   source: HermesProjectionSource,
   options: HermesProjectionAdapterOptions = {}
@@ -899,6 +926,7 @@ export const createHermesProjectionAdapter = (
   },
 });
 
+/** Returns an empty cache of stores by scope. */
 export const createPrototypeRuntimeCache = (): PrototypeRuntimeCache => {
   const stores = new Map<string, TenantProjectionStore<Record<string, unknown>>>();
   const dummyRecords = new Map<string, readonly Record<string, unknown>[]>();
@@ -1006,6 +1034,11 @@ const defaultPersistenceOnError = (operation: string, error: unknown) => {
   }
 };
 
+/**
+ * Loads the store from `storage` with `hydrate`. After `start`, it saves the store on each change.
+ * It leaves out sensitive fields unless `allowSensitivePersistence` is true. More than `maxRecords`, default 5000, is an error.
+ * WARNING: Storage is readable by any script on the origin. Never set `allowSensitivePersistence` for tokens or personal data.
+ */
 export const createTenantSnapshotPersistence = <TRecord extends Record<string, unknown>>({
   storage,
   store,
@@ -1123,6 +1156,10 @@ export const createIndexedDBTenantSnapshotPersistence = <TRecord extends Record<
   };
 };
 
+/**
+ * Returns a binding that loads a snapshot into the store, then applies live mutations in batches.
+ * When the live queue is full, new mutations are dropped and `droppedMutations` counts them.
+ */
 export const createLiveProjectionBinding = <TRecord extends Record<string, unknown>>(
   options: LiveProjectionBindingOptions<TRecord>
 ): LiveProjectionBinding<TRecord> => {
@@ -1372,6 +1409,7 @@ export const createLiveProjectionBinding = <TRecord extends Record<string, unkno
   };
 };
 
+/** Returns a registry of generated stores by name. `use` throws for a name that is not registered. */
 export const createGeneratedHookRegistry = <TStore extends { useSnapshot(): unknown }>() => {
   const stores = new Map<string, TStore>();
   return {
@@ -1391,6 +1429,7 @@ export const createGeneratedHookRegistry = <TStore extends { useSnapshot(): unkn
   };
 };
 
+/** Returns the workbench for `mode` and `adapter`. In `dummy` mode, compute is disabled. */
 export const createRuntimeWorkbench = (
   mode: PrototypeMode,
   adapter?: RuntimeWorkbenchAdapter

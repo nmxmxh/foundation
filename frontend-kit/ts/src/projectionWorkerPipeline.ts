@@ -58,6 +58,7 @@ export type ProjectionWorkerTarget = {
   ): void;
 };
 
+/** Turns raw projection events and load results into typed mutations, off the main thread when a worker is available. */
 export type ProjectionNormalizer = {
   normalizeMutations<TRecord extends Record<string, unknown>>(
     events: readonly unknown[],

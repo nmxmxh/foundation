@@ -395,6 +395,8 @@ func configureWebSocketConn(ctx context.Context, conn *websocket.Conn, hb Heartb
 	context.AfterFunc(ctx, func() { timer.Load().Stop() })
 }
 
+// SubscribeHandler upgrades a request to a WebSocket that streams projection changes.
+// It checks scope and identity before the upgrade, so a refused request gets an HTTP status.
 func (g *Gateway) SubscribeHandler(config HandlerConfig) http.Handler {
 	hb := config.Heartbeat.resolved()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

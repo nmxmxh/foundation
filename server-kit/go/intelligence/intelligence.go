@@ -16,11 +16,18 @@ import (
 )
 
 const (
+	// DefaultKeywordLimit is the number of keywords one signal keeps.
 	DefaultKeywordLimit = 24
-	DefaultVectorDims   = 64
-	DefaultQueueSize    = 1024
-	MaxVectorDims       = 256
+	// DefaultVectorDims is the length of the hashed signal vector.
+	DefaultVectorDims = 64
+	// DefaultQueueSize is the queue length of an AsyncObserver.
+	DefaultQueueSize = 1024
+	// MaxVectorDims is the largest vector length. A larger request is clamped.
+	MaxVectorDims = 256
 )
+
+// maxKeywordTokens bounds the distinct tokens that one payload walk reads.
+const maxKeywordTokens = 512
 
 var tokenPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9_:-]{1,63}`)
 
@@ -28,11 +35,13 @@ type contextKey string
 
 const signalKey contextKey = "ovasabi_intelligence_signal"
 
+// Reference names one entity that an event mentions, for example a user or an order.
 type Reference struct {
 	Kind string `json:"kind"`
 	Ref  string `json:"ref"`
 }
 
+// Edge is a named relation between two references.
 type Edge struct {
 	From      Reference `json:"from"`
 	Relation  string    `json:"relation"`
@@ -40,6 +49,9 @@ type Edge struct {
 	Relevance float32   `json:"relevance"`
 }
 
+// Signal is what Extract derives from one event: keywords, tags, a small vector, and references.
+// It is a hint for search and ranking.
+// WARNING: Never use a Signal for auth, limits, routing, or deduplication.
 type Signal struct {
 	EventType      string            `json:"event_type"`
 	Domain         string            `json:"domain"`
@@ -57,6 +69,7 @@ type Signal struct {
 	Attributes     map[string]string `json:"attributes"`
 }
 
+// Input is one event to extract a signal from.
 type Input struct {
 	EventType    string
 	Payload      extension.Object
@@ -64,18 +77,22 @@ type Input struct {
 	Metadata     extension.Object
 }
 
+// Observer receives each extracted signal.
 type Observer interface {
 	ObserveIntelligence(ctx context.Context, signal Signal)
 }
 
+// ObserverFunc lets a function be an Observer.
 type ObserverFunc func(context.Context, Signal)
 
+// ObserveIntelligence calls f. A nil f does nothing.
 func (f ObserverFunc) ObserveIntelligence(ctx context.Context, signal Signal) {
 	if f != nil {
 		f(ctx, signal)
 	}
 }
 
+// AsyncObserver passes signals to an Observer on one background goroutine through a bounded queue.
 type AsyncObserver struct {
 	observer Observer
 	queue    chan Signal
@@ -84,6 +101,7 @@ type AsyncObserver struct {
 	once     sync.Once
 }
 
+// NewAsyncObserver starts the goroutine. A queueSize of zero or less takes DefaultQueueSize.
 func NewAsyncObserver(observer Observer, queueSize int) *AsyncObserver {
 	if queueSize <= 0 {
 		queueSize = DefaultQueueSize
@@ -96,6 +114,8 @@ func NewAsyncObserver(observer Observer, queueSize int) *AsyncObserver {
 	return async
 }
 
+// ObserveIntelligence queues signal without a wait. When the queue is full, it drops the signal
+// and counts it. After Close it does nothing.
 func (o *AsyncObserver) ObserveIntelligence(_ context.Context, signal Signal) {
 	if o == nil || o.observer == nil || o.closed.Load() {
 		return
@@ -108,6 +128,7 @@ func (o *AsyncObserver) ObserveIntelligence(_ context.Context, signal Signal) {
 	}
 }
 
+// Dropped returns the number of signals dropped because the queue was full.
 func (o *AsyncObserver) Dropped() uint64 {
 	if o == nil {
 		return 0
@@ -115,6 +136,7 @@ func (o *AsyncObserver) Dropped() uint64 {
 	return o.dropped.Load()
 }
 
+// Close stops the queue. The goroutine handles the queued signals, then exits.
 func (o *AsyncObserver) Close() {
 	if o == nil {
 		return
@@ -125,20 +147,25 @@ func (o *AsyncObserver) Close() {
 	})
 }
 
+// Injector extracts a signal from each event and adds it to the event metadata.
 type Injector struct {
 	Observer     Observer
 	KeywordLimit int
 	VectorDims   int
 }
 
+// NewInjector returns an injector with the default limits that calls observer synchronously.
 func NewInjector(observer Observer) *Injector {
 	return &Injector{Observer: observer, KeywordLimit: DefaultKeywordLimit, VectorDims: DefaultVectorDims}
 }
 
+// NewAsyncInjector returns an injector that calls observer through an AsyncObserver.
 func NewAsyncInjector(observer Observer, queueSize int) *Injector {
 	return NewInjector(NewAsyncObserver(observer, queueSize))
 }
 
+// Inject extracts the signal, merges its metadata patch into the event metadata, and puts both in ctx.
+// It returns the new context, the merged metadata, and the signal.
 func (i *Injector) Inject(ctx context.Context, input Input) (context.Context, extension.Object, Signal) {
 	signal := Extract(input, i.keywordLimit(), i.vectorDims())
 	patch := signal.MetadataPatch()
@@ -157,6 +184,8 @@ func (o *AsyncObserver) run() {
 	}
 }
 
+// Extract derives a signal from input with at most keywordLimit keywords and a vectorDims vector.
+// It reads at most about 512 distinct tokens. The same input always gives the same signal.
 func Extract(input Input, keywordLimit, vectorDims int) Signal {
 	domain, action, version := splitEventType(input.EventType)
 	md := metadata.FromObject(input.Metadata)
@@ -192,6 +221,7 @@ func Extract(input Input, keywordLimit, vectorDims int) Signal {
 	return signal
 }
 
+// FromContext returns the signal that Inject put in ctx.
 func FromContext(ctx context.Context) (Signal, bool) {
 	if ctx == nil {
 		return Signal{}, false
@@ -200,6 +230,7 @@ func FromContext(ctx context.Context) (Signal, bool) {
 	return signal, ok
 }
 
+// IntoContext returns ctx with signal. A nil ctx starts from context.Background.
 func IntoContext(ctx context.Context, signal Signal) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
@@ -207,6 +238,7 @@ func IntoContext(ctx context.Context, signal Signal) context.Context {
 	return context.WithValue(ctx, signalKey, signal)
 }
 
+// MetadataPatch returns the signal fields to merge into event metadata.
 func (s Signal) MetadataPatch() extension.Object {
 	patch := extension.Object{
 		"tags":            extensionListFromStrings(s.Tags),
@@ -276,11 +308,24 @@ func collectKeywords(eventType string, payload extension.Object, md metadata.Env
 	return topKeywords(counts, limit)
 }
 
+// collectPayloadKeywords adds the tokens of payload to counts, at most three levels deep.
+// It visits keys in sorted order. The 512-token cap then cuts the same objects on each call,
+// so the same payload always gives the same keywords.
 func collectPayloadKeywords(counts map[string]int, payload extension.Object, depth int) {
-	if depth > 2 || len(counts) > 512 {
+	if depth > 2 || len(counts) > maxKeywordTokens {
 		return
 	}
-	for key, value := range payload {
+	var stack [16]string
+	keys := stack[:0]
+	for key := range payload {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
+		if len(counts) > maxKeywordTokens {
+			return
+		}
+		value := payload[key]
 		addKeywordTokens(counts, key)
 		if typed, ok := value.StringValue(); ok {
 			addKeywordTokens(counts, typed)

@@ -17,6 +17,7 @@ import (
 
 type contextKey string
 
+// RequestIDKey is the context key of the request ID.
 const RequestIDKey contextKey = "request_id"
 
 // RequestID adds a unique request ID to each request

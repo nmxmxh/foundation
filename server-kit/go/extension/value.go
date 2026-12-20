@@ -48,17 +48,27 @@ import (
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/scratch"
 )
 
+// Kind names the type that a Value holds.
 type Kind uint8
 
 const (
+	// KindNull is the zero Value: JSON null.
 	KindNull Kind = iota
+	// KindString holds a string.
 	KindString
+	// KindBool holds a bool.
 	KindBool
+	// KindInt holds an int64.
 	KindInt
+	// KindUint holds a uint64.
 	KindUint
+	// KindFloat holds a float64.
 	KindFloat
+	// KindBytes holds a byte slice. JSON writes it as base64.
 	KindBytes
+	// KindList holds a list of Values.
 	KindList
+	// KindObject holds an Object.
 	KindObject
 )
 
@@ -107,14 +117,32 @@ func ObjectFromMap(input map[string]any) Object {
 	return out
 }
 
-func Null() Value           { return Value{kind: KindNull} }
+// Null returns the null Value.
+func Null() Value { return Value{kind: KindNull} }
+
+// String returns a string Value.
 func String(v string) Value { return Value{kind: KindString, str: v} }
-func Bool(v bool) Value     { return Value{kind: KindBool, b: v} }
-func Int(v int64) Value     { return Value{kind: KindInt, i64: v} }
-func Uint(v uint64) Value   { return Value{kind: KindUint, u64: v} }
+
+// Bool returns a bool Value.
+func Bool(v bool) Value { return Value{kind: KindBool, b: v} }
+
+// Int returns a signed integer Value.
+func Int(v int64) Value { return Value{kind: KindInt, i64: v} }
+
+// Uint returns an unsigned integer Value.
+func Uint(v uint64) Value { return Value{kind: KindUint, u64: v} }
+
+// Float returns a float Value.
 func Float(v float64) Value { return Value{kind: KindFloat, f64: v} }
-func Bytes(v []byte) Value  { return Value{kind: KindBytes, bytes: append([]byte(nil), v...)} }
-func List(v []Value) Value  { return Value{kind: KindList, list: append([]Value(nil), v...)} }
+
+// Bytes returns a bytes Value that holds a copy of v.
+func Bytes(v []byte) Value { return Value{kind: KindBytes, bytes: append([]byte(nil), v...)} }
+
+// List returns a list Value that holds a copy of the slice v.
+// The items are not cloned.
+func List(v []Value) Value { return Value{kind: KindList, list: append([]Value(nil), v...)} }
+
+// ObjectValue returns an object Value that holds a deep copy of v.
 func ObjectValue(v Object) Value {
 	return Value{kind: KindObject, obj: v.Clone()}
 }
@@ -136,14 +164,26 @@ func objectValueOwned(v Object) Value {
 	return Value{kind: KindObject, obj: v}
 }
 
+// Kind returns the type that v holds.
 func (v Value) Kind() Kind { return v.kind }
 
+// StringValue returns the string in v. ok is false when v is not a string.
 func (v Value) StringValue() (string, bool) { return v.str, v.kind == KindString }
-func (v Value) BoolValue() (bool, bool)     { return v.b, v.kind == KindBool }
-func (v Value) IntValue() (int64, bool)     { return v.i64, v.kind == KindInt }
-func (v Value) UintValue() (uint64, bool)   { return v.u64, v.kind == KindUint }
+
+// BoolValue returns the bool in v. ok is false when v is not a bool.
+func (v Value) BoolValue() (bool, bool) { return v.b, v.kind == KindBool }
+
+// IntValue returns the int64 in v. ok is false when v is not KindInt.
+// It does not convert a uint or a float.
+func (v Value) IntValue() (int64, bool) { return v.i64, v.kind == KindInt }
+
+// UintValue returns the uint64 in v. ok is false when v is not KindUint.
+func (v Value) UintValue() (uint64, bool) { return v.u64, v.kind == KindUint }
+
+// FloatValue returns the float64 in v. ok is false when v is not KindFloat.
 func (v Value) FloatValue() (float64, bool) { return v.f64, v.kind == KindFloat }
 
+// BytesValue returns a copy of the bytes in v. ok is false when v is not bytes.
 func (v Value) BytesValue() ([]byte, bool) {
 	if v.kind != KindBytes {
 		return nil, false
@@ -151,6 +191,7 @@ func (v Value) BytesValue() ([]byte, bool) {
 	return append([]byte(nil), v.bytes...), true
 }
 
+// ListValue returns a copy of the list in v. ok is false when v is not a list.
 func (v Value) ListValue() ([]Value, bool) {
 	if v.kind != KindList {
 		return nil, false
@@ -158,6 +199,8 @@ func (v Value) ListValue() ([]Value, bool) {
 	return append([]Value(nil), v.list...), true
 }
 
+// ObjectValue returns a deep copy of the object in v. ok is false when v is not an object.
+// Use ObjectView to read without the copy.
 func (v Value) ObjectValue() (Object, bool) {
 	if v.kind != KindObject {
 		return nil, false
@@ -177,6 +220,7 @@ func (v Value) ObjectView() (Object, bool) {
 	return v.obj, true
 }
 
+// Clone returns a deep copy of o. A nil or empty o gives an empty, non-nil Object.
 func (o Object) Clone() Object {
 	if len(o) == 0 {
 		return Object{}
@@ -188,6 +232,8 @@ func (o Object) Clone() Object {
 	return out
 }
 
+// InterfaceMap converts o to a map of plain Go values, as Value.Interface does.
+// It allocates the whole tree. Prefer the typed getters on a hot path.
 func (o Object) InterfaceMap() map[string]any {
 	if len(o) == 0 {
 		return map[string]any{}
@@ -199,6 +245,7 @@ func (o Object) InterfaceMap() map[string]any {
 	return out
 }
 
+// Clone returns a deep copy of v. Scalars are returned as they are.
 func (v Value) Clone() Value {
 	switch v.kind {
 	case KindBytes:
@@ -212,6 +259,8 @@ func (v Value) Clone() Value {
 	}
 }
 
+// Interface converts v to a plain Go value: nil, string, bool, int64, uint64,
+// float64, []byte, []any, or map[string]any. A list of objects gives []map[string]any.
 func (v Value) Interface() any {
 	switch v.kind {
 	case KindNull:
@@ -317,6 +366,7 @@ func (v Value) MarshalJSONFastInto(dst []byte) ([]byte, error) {
 	return v.appendJSONFast(dst)
 }
 
+// MarshalJSON writes o as a JSON object with sorted keys, so equal objects give equal bytes.
 func (o Object) MarshalJSON() ([]byte, error) {
 	return o.appendJSON(make([]byte, 0, len(o)*24+2))
 }
@@ -549,6 +599,7 @@ func appendValueListWithArena(dst []byte, values []Value, arena *scratch.Arena) 
 	return append(dst, ']'), nil
 }
 
+// UnmarshalJSON parses one JSON value into v.
 func (v *Value) UnmarshalJSON(data []byte) error {
 	parsed, err := decodeValueBytes(data)
 	if err != nil {
@@ -558,6 +609,8 @@ func (v *Value) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// UnmarshalJSON parses a JSON object into o. Empty input or null gives an empty Object.
+// Any other non-object JSON is an error.
 func (o *Object) UnmarshalJSON(data []byte) error {
 	trimmed := TrimJSONSpace(data)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -572,6 +625,7 @@ func (o *Object) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// ObjectFromJSON parses a JSON object, with the rules of Object.UnmarshalJSON.
 func ObjectFromJSON(data []byte) (Object, error) {
 	var out Object
 	if err := out.UnmarshalJSON(data); err != nil {
@@ -1114,6 +1168,9 @@ func fromJSONValueMap(typed map[string]Value) Value {
 	return ObjectValue(out)
 }
 
+// FromJSON converts a Go value to a Value. It accepts what encoding/json produces,
+// the Go numeric and slice types, Value, Object, and time.Time as RFC 3339 text.
+// Other types go through reflection. A type that has no JSON form is an error.
 func FromJSON(raw any) (Value, error) {
 	switch typed := raw.(type) {
 	case nil:
@@ -1279,6 +1336,7 @@ func valueFromReflect(raw reflect.Value) (Value, error) {
 	}
 }
 
+// Keys returns the keys of o in sorted order.
 func (o Object) Keys() []string {
 	keys := make([]string, 0, len(o))
 	for key := range o {
@@ -1288,6 +1346,7 @@ func (o Object) Keys() []string {
 	return keys
 }
 
+// GetString returns the string at key. ok is false when the key is absent or not a string.
 func (o Object) GetString(key string) (string, bool) {
 	value, ok := o[key]
 	if !ok {
@@ -1296,6 +1355,7 @@ func (o Object) GetString(key string) (string, bool) {
 	return value.StringValue()
 }
 
+// GetBool returns the bool at key. ok is false when the key is absent or not a bool.
 func (o Object) GetBool(key string) (bool, bool) {
 	value, ok := o[key]
 	if !ok {
@@ -1304,6 +1364,7 @@ func (o Object) GetBool(key string) (bool, bool) {
 	return value.BoolValue()
 }
 
+// GetInt returns the int64 at key. ok is false when the key is absent or not KindInt.
 func (o Object) GetInt(key string) (int64, bool) {
 	value, ok := o[key]
 	if !ok {
@@ -1312,6 +1373,7 @@ func (o Object) GetInt(key string) (int64, bool) {
 	return value.IntValue()
 }
 
+// GetUint returns the uint64 at key. ok is false when the key is absent or not KindUint.
 func (o Object) GetUint(key string) (uint64, bool) {
 	value, ok := o[key]
 	if !ok {
@@ -1320,6 +1382,7 @@ func (o Object) GetUint(key string) (uint64, bool) {
 	return value.UintValue()
 }
 
+// GetFloat returns the float64 at key. ok is false when the key is absent or not KindFloat.
 func (o Object) GetFloat(key string) (float64, bool) {
 	value, ok := o[key]
 	if !ok {
@@ -1328,6 +1391,7 @@ func (o Object) GetFloat(key string) (float64, bool) {
 	return value.FloatValue()
 }
 
+// GetBytes returns a copy of the bytes at key. ok is false when the key is absent or not bytes.
 func (o Object) GetBytes(key string) ([]byte, bool) {
 	value, ok := o[key]
 	if !ok {
@@ -1336,6 +1400,8 @@ func (o Object) GetBytes(key string) ([]byte, bool) {
 	return value.BytesValue()
 }
 
+// GetObject returns a deep copy of the object at key. ok is false when the key is absent or not an object.
+// Use GetObjectView to read without the copy.
 func (o Object) GetObject(key string) (Object, bool) {
 	value, ok := o[key]
 	if !ok {
@@ -1344,6 +1410,8 @@ func (o Object) GetObject(key string) (Object, bool) {
 	return value.ObjectValue()
 }
 
+// GetObjectView returns the object at key without a copy.
+// CAUTION: Do not change the result unless you own o.
 func (o Object) GetObjectView(key string) (Object, bool) {
 	value, ok := o[key]
 	if !ok {
@@ -1352,6 +1420,7 @@ func (o Object) GetObjectView(key string) (Object, bool) {
 	return value.ObjectView()
 }
 
+// GetList returns a copy of the list at key. ok is false when the key is absent or not a list.
 func (o Object) GetList(key string) ([]Value, bool) {
 	value, ok := o[key]
 	if !ok {
@@ -1360,6 +1429,7 @@ func (o Object) GetList(key string) ([]Value, bool) {
 	return value.ListValue()
 }
 
+// GetInterfaceMap returns the object at key as a map of plain Go values.
 func (o Object) GetInterfaceMap(key string) (map[string]any, bool) {
 	value, ok := o.GetObject(key)
 	if !ok {
@@ -1368,6 +1438,8 @@ func (o Object) GetInterfaceMap(key string) (map[string]any, bool) {
 	return value.InterfaceMap(), true
 }
 
+// GetStringList returns the list at key as strings. ok is false when the key is absent,
+// not a list, or holds an item that is not a string.
 func (o Object) GetStringList(key string) ([]string, bool) {
 	values, ok := o.GetList(key)
 	if !ok {
@@ -1384,11 +1456,13 @@ func (o Object) GetStringList(key string) ([]string, bool) {
 	return out, true
 }
 
+// Has reports whether o has key, whatever its value.
 func (o Object) Has(key string) bool {
 	_, ok := o[key]
 	return ok
 }
 
+// RequireString returns the string at key, or an error when it is absent or not a string.
 func (o Object) RequireString(key string) (string, error) {
 	value, ok := o.GetString(key)
 	if !ok {
@@ -1397,6 +1471,8 @@ func (o Object) RequireString(key string) (string, error) {
 	return value, nil
 }
 
+// ValidateKeys returns an error for the first key of o that is not in allowed.
+// A nil allowed set is an error. Use it to refuse unknown fields at a boundary.
 func (o Object) ValidateKeys(allowed map[string]struct{}) error {
 	if allowed == nil {
 		return errors.New("allowed keys are required")

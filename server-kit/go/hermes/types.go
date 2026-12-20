@@ -15,19 +15,29 @@ const (
 )
 
 var (
+	// ErrProjectionNotFound reports a projection name that is not registered.
 	ErrProjectionNotFound = errors.New("hermes projection not found")
-	ErrProjectionLimit    = errors.New("hermes projection limit reached")
-	ErrProjectionBusy     = errors.New("hermes projection publish in progress")
-	ErrInvalidProjection  = errors.New("hermes projection is invalid")
-	ErrInvalidEvent       = errors.New("hermes event is invalid")
-	ErrFenceNotSatisfied  = errors.New("hermes epoch fence not satisfied")
+	// ErrProjectionLimit reports a record that does not fit MaxRecords or MaxBytes. The event is skipped.
+	ErrProjectionLimit = errors.New("hermes projection limit reached")
+	// ErrProjectionBusy reports that another publish of the projection is in progress.
+	ErrProjectionBusy = errors.New("hermes projection publish in progress")
+	// ErrInvalidProjection reports a ProjectionSpec that cannot be registered.
+	ErrInvalidProjection = errors.New("hermes projection is invalid")
+	// ErrInvalidEvent reports an event or query with a missing identity or a scope outside the projection.
+	ErrInvalidEvent = errors.New("hermes event is invalid")
+	// ErrFenceNotSatisfied reports a read whose Fence.MinEpoch the projection has not published yet.
+	ErrFenceNotSatisfied = errors.New("hermes epoch fence not satisfied")
 )
 
+// Operation is the kind of change an Event makes to a record.
 type Operation string
 
 const (
+	// OperationUpsert replaces the record. An empty Operation means upsert.
 	OperationUpsert Operation = "upsert"
-	OperationPatch  Operation = "patch"
+	// OperationPatch merges the given fields into the existing record.
+	OperationPatch Operation = "patch"
+	// OperationDelete removes the record and keeps a tombstone, so an older upsert cannot bring it back.
 	OperationDelete Operation = "delete"
 )
 
@@ -76,6 +86,8 @@ type Fence struct {
 	MinEpoch uint64
 }
 
+// Query selects records of one tenant in a projection. OrganizationID is required.
+// Build filters with QueryWithFilters or QueryFromRecordQuery, never by hand.
 type Query struct {
 	OrganizationID string
 	Limit          int
@@ -90,18 +102,23 @@ type Query struct {
 	Ascending bool
 }
 
+// QueryPlan holds the equality filters of a Query, sorted by field. Its zero value matches every record.
 type QueryPlan struct {
 	first   QueryFilter
 	filters []QueryFilter
 	count   int
 }
 
+// QueryFilter is one equality filter: Field equals the scalar index value Value of type Kind.
+// Build it with NewQueryFilter.
 type QueryFilter struct {
 	Field string
 	Kind  byte
 	Value string
 }
 
+// ApplyResult counts what one apply call did and gives the epoch it published.
+// Duplicates are events already applied. Ignored are stale, rejected, or out-of-scope events.
 type ApplyResult struct {
 	Epoch      uint64
 	Applied    int
@@ -109,6 +126,7 @@ type ApplyResult struct {
 	Ignored    int
 }
 
+// Stats describes one projection: its epoch, source watermark, size, and limits.
 type Stats struct {
 	Projection        string
 	Epoch             uint64
@@ -130,6 +148,8 @@ type Stats struct {
 	MaxRangeIndexes   int
 }
 
+// RuntimeStats describes every projection of a ProjectedRuntimeStore, its reads that fell back to
+// the base store, its degraded scopes, and the snapshot shadow counters.
 type RuntimeStats struct {
 	Projections    []Stats
 	Fallbacks      int64

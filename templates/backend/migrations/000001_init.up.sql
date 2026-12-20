@@ -124,6 +124,39 @@ CREATE INDEX IF NOT EXISTS idx_foundation_event_log_org_time
 CREATE INDEX IF NOT EXISTS idx_foundation_event_log_type_time
     ON foundation_event_log (event_type, occurred_at DESC, id DESC);
 
+-- Replicated state machine lane (server-kit/go/statemachine.SchemaSQL).
+-- The state row is the read model; the ordered event stream is its proof.
+CREATE TABLE IF NOT EXISTS foundation_aggregate_state (
+    aggregate_type TEXT NOT NULL,
+    organization_id TEXT NOT NULL,
+    aggregate_id TEXT NOT NULL,
+    version BIGINT NOT NULL CHECK (version > 0),
+    state JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (aggregate_type, organization_id, aggregate_id)
+);
+
+CREATE TABLE IF NOT EXISTS foundation_aggregate_events (
+    aggregate_type TEXT NOT NULL,
+    organization_id TEXT NOT NULL,
+    aggregate_id TEXT NOT NULL,
+    version BIGINT NOT NULL CHECK (version > 0),
+    event_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    payload_encoding TEXT NOT NULL,
+    payload BYTEA NOT NULL,
+    correlation_id TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL DEFAULT '',
+    occurred_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (aggregate_type, organization_id, aggregate_id, version),
+    CONSTRAINT foundation_aggregate_events_event_unique UNIQUE (event_id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_foundation_aggregate_events_idempotency
+    ON foundation_aggregate_events (aggregate_type, organization_id, aggregate_id, idempotency_key)
+    WHERE idempotency_key <> '';
+
 -- Commit-ordered change sources (hermes.AddCommitSource) stamp change_xid
 -- with this trigger. See database.ChangeXIDTriggerSQL.
 CREATE OR REPLACE FUNCTION foundation_stamp_change_xid()

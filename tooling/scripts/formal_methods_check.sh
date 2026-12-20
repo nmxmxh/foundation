@@ -69,7 +69,7 @@ else
   check_exists "TLA spec template directory" "$spec_dir"
   check_exists "TLA spec template index" "$spec_dir/README.md"
 
-  for spec in WorkerRetryQueue CacheProjectionFreshness WebSocketBackpressure FrontendLiveProjection HermesProjectionPublish MetadataMerge; do
+  for spec in WorkerRetryQueue CacheProjectionFreshness WebSocketBackpressure FrontendLiveProjection HermesProjectionPublish MetadataMerge AggregateStateMachine; do
     file="$spec_dir/${spec}.tla"
     check_exists "TLA spec $spec" "$file"
     check_contains "$spec defines Init" "$file" "Init =="
@@ -84,7 +84,7 @@ else
   # invariant is violated, proving the invariant has teeth. The config may be a
   # bare <Name>.cfg (monolithic spec) or an MC<Name>.cfg (base + finite model
   # instance); either satisfies the check.
-  for spec in WorkerRetryQueue CacheProjectionFreshness WebSocketBackpressure FrontendLiveProjection HermesProjectionPublish MetadataMerge; do
+  for spec in WorkerRetryQueue CacheProjectionFreshness WebSocketBackpressure FrontendLiveProjection HermesProjectionPublish MetadataMerge AggregateStateMachine; do
     if [[ -f "$spec_dir/${spec}.cfg" || -f "$spec_dir/MC${spec}.cfg" ]]; then
       ok "$spec has a runnable TLC config"
     else
@@ -131,7 +131,7 @@ if [[ "${FORMAL_RUN_TLC:-0}" == "1" ]]; then
           # Negative control: TLC MUST report an invariant violation. -deadlock
           # disables deadlock checking (terminal states are expected in these
           # safety models and are not errors).
-          out="$( (cd "$spec_dir" && java -cp "$tlc_jar" tlc2.TLC -deadlock -metadir "$scratch" -config "$cfg_base" "$module_base") 2>&1 || true )"
+          out="$( (cd "$spec_dir" && java -cp "$tlc_jar" tlc2.TLC -deadlock -noGenerateSpecTE -metadir "$scratch" -config "$cfg_base" "$module_base") 2>&1 || true )"
           if printf '%s\n' "$out" | grep -q "is violated"; then
             violated="$(printf '%s\n' "$out" | grep -m1 "is violated")"
             ok "TLC negative control caught: $label ($violated)"
@@ -140,7 +140,7 @@ if [[ "${FORMAL_RUN_TLC:-0}" == "1" ]]; then
           fi
           ;;
         *)
-          if (cd "$spec_dir" && java -cp "$tlc_jar" tlc2.TLC -deadlock -metadir "$scratch" -config "$cfg_base" "$module_base") >/dev/null 2>&1; then
+          if (cd "$spec_dir" && java -cp "$tlc_jar" tlc2.TLC -deadlock -noGenerateSpecTE -metadir "$scratch" -config "$cfg_base" "$module_base") >/dev/null 2>&1; then
             ok "TLC model check $label"
           else
             fail "TLC model check $label"

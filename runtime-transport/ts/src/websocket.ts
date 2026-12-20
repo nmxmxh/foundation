@@ -108,6 +108,10 @@ export type WebSocketTransport = TransportStrategy & {
   getConnectionState: () => "idle" | "connecting" | "open" | "reconnecting" | "closed";
 };
 
+/**
+ * Returns a transport over one WebSocket that matches answers to requests.
+ * It reconnects with jittered backoff, at most 4 attempts by default. A close with code 1000 or 1001 does not reconnect.
+ */
 export const createWebSocketTransport = (options: WebSocketTransportOptions): WebSocketTransport => {
   const pending = new Map<string, PendingRequest>();
   const preferBinary = options.preferBinary ?? true;

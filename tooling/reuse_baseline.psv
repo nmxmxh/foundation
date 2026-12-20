@@ -1,8 +1,8 @@
 # Ceilings for rows without a doc-comment summary, per language. Counts only fall.
 # Lower them with: node tooling/scripts/reuse_catalog.mjs tighten
 # lang|ceiling
-go|889
+go|402
 proto|44
 rust|481
 token|9
-ts|363
+ts|303

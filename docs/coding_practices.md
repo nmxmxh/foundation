@@ -378,6 +378,35 @@ Enforcement:
 - `httpserver.Server.VerifyRouteCoverage`, called by `Run`.
 - Project-level test asserting `reg.VerifyRoutes(services.HTTPRoutes())`.
 
+### CP-10B: Keep state machine transitions pure
+
+Level: `Mandatory`
+
+A `statemachine.Machine` declares `Initial`, `Decide`, and `Evolve`. Replay,
+retries, and replicas run these functions again. Thus the same input must give
+the same output on every run and on every node.
+
+Requirements:
+
+1. A transition must not read the clock, random sources, the environment, files,
+   the database, or the network.
+2. A transition must not start goroutines, use channels, or lock shared state.
+3. Put time, IDs, and outside facts in the command. The `Runner` stamps event
+   IDs and times after `Decide` returns.
+4. Put a waiver `// cp:allow-impure-transition` on a line only with a recorded
+   reason.
+
+Enforcement:
+
+- `tooling/scripts/statemachine_purity_check.sh` walks each `Machine` literal and
+  the same-package functions that it calls.
+- `tests/statemachine_purity_check_test.sh` plants each forbidden shape.
+- `statemachine` DST and replay tests prove that the stored state equals a replay
+  of the event stream.
+
+NOTE: The check uses syntax only. Review owns calls into other packages, map
+iteration order, and package-level variables.
+
 ### CP-11: Code for testability-first behavior
 
 Level: `Mandatory`
@@ -1261,6 +1290,7 @@ Enforcement:
 | `CP-08` | CI static/lint/compile/go-fix checks | Strong | Yes |
 | `CP-09` | Search + ADR + review | Partial | Yes |
 | `CP-10` | Contract/integration/e2e tests | Strong | Yes |
+| `CP-10B` | Transition purity AST check + replay and DST tests | Strong | Yes |
 | `CP-11` | CI tests + review evidence | Strong | Yes |
 | `CP-12` | Review checklist | Partial | No |
 | `CP-13` | Frontend review + component reuse check | Partial | Yes |

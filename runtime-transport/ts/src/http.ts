@@ -13,6 +13,10 @@ type HTTPTransportOptions = {
 const CONTENT_TYPE_JSON = "application/json";
 const CONTENT_TYPE_PROTOBUF = "application/x-protobuf";
 
+/**
+ * Returns a transport that sends each envelope as an HTTP request to its route.
+ * A non-success status throws an error with the response body. `timeoutMs` bounds each request.
+ */
 export const createHTTPTransport = (options: HTTPTransportOptions): TransportStrategy => {
   const fetchImpl = options.fetchImpl ?? fetch;
 

@@ -119,4 +119,30 @@ if ! grep -F "[FAIL] CP no direct MutationObserver construction" /tmp/ovasabi-cp
 fi
 rm -rf "$mo_bad_dir"
 
+# Two-sided runtime SDK JSON guard: a waived ABI boundary passes; unwaived JSON fails.
+json_dir="$(mktemp -d "${TMPDIR:-/tmp}/cpjson.XXXXXX")"
+mkdir -p "$json_dir/foundation/runtime-sdk/ts/src"
+cat >"$json_dir/foundation/runtime-sdk/ts/src/abi.ts" <<'TS'
+// cp:allow-json-boundary: the planted ABI is JSON.
+export const read = (text: string): unknown => JSON.parse(text);
+TS
+"$FOUNDATION_DIR/tooling/scripts/coding_practices_check.sh" "$json_dir/foundation" >/tmp/ovasabi-cp-json-ok.out 2>&1 || true
+if grep -F "[FAIL] CP foundation runtime SDK hot path avoids JSON materialization" /tmp/ovasabi-cp-json-ok.out >/dev/null; then
+    cat /tmp/ovasabi-cp-json-ok.out >&2
+    rm -rf "$json_dir"
+    echo "expected a waived JSON ABI boundary to pass the runtime SDK JSON gate" >&2
+    exit 1
+fi
+cat >"$json_dir/foundation/runtime-sdk/ts/src/hot.ts" <<'TS'
+export const hot = (text: string): unknown => JSON.parse(text);
+TS
+"$FOUNDATION_DIR/tooling/scripts/coding_practices_check.sh" "$json_dir/foundation" >/tmp/ovasabi-cp-json-bad.out 2>&1 || true
+if ! grep -F "hot.ts" /tmp/ovasabi-cp-json-bad.out >/dev/null || grep -F "abi.ts" /tmp/ovasabi-cp-json-bad.out >/dev/null; then
+    cat /tmp/ovasabi-cp-json-bad.out >&2
+    rm -rf "$json_dir"
+    echo "expected only the unwaived JSON in hot.ts to fail the runtime SDK JSON gate" >&2
+    exit 1
+fi
+rm -rf "$json_dir"
+
 echo "coding practices check test passed"

@@ -48,10 +48,12 @@ func NewStreamingCompressor(w http.ResponseWriter, r *http.Request, level int) (
 	}, true
 }
 
+// Header returns the header of the wrapped response.
 func (s *StreamingCompressor) Header() http.Header {
 	return s.w.Header()
 }
 
+// Write compresses data into the response. The first write sets Content-Encoding.
 func (s *StreamingCompressor) Write(data []byte) (int, error) {
 	if !s.wroteHeader {
 		s.w.Header().Set("Content-Encoding", s.encoding)
@@ -61,6 +63,7 @@ func (s *StreamingCompressor) Write(data []byte) (int, error) {
 	return s.compressor.Write(data)
 }
 
+// WriteHeader sets Content-Encoding, removes Content-Length, and writes the status.
 func (s *StreamingCompressor) WriteHeader(statusCode int) {
 	if !s.wroteHeader {
 		s.w.Header().Set("Content-Encoding", s.encoding)
@@ -70,6 +73,7 @@ func (s *StreamingCompressor) WriteHeader(statusCode int) {
 	s.w.WriteHeader(statusCode)
 }
 
+// Close flushes the compressor. Call it once, after the last write.
 func (s *StreamingCompressor) Close() error {
 	if s.compressor != nil {
 		return s.compressor.Close()
@@ -77,6 +81,7 @@ func (s *StreamingCompressor) Close() error {
 	return nil
 }
 
+// Flush sends the compressed bytes so far to the client, for streaming responses.
 func (s *StreamingCompressor) Flush() {
 	if flusher, ok := s.compressor.(interface{ Flush() error }); ok {
 		_ = flusher.Flush()

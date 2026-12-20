@@ -30,6 +30,7 @@ import (
 
 var chunkedSnapshotMagic = [4]byte{'H', 'C', 'S', '2'}
 
+// DefaultSnapshotChunkSize is the number of records in one snapshot chunk.
 const DefaultSnapshotChunkSize = 10000
 
 // ChunkDescriptor describes one segment of a chunked snapshot.

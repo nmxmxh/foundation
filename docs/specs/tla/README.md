@@ -24,6 +24,7 @@ occur.
 | `FrontendLiveProjection` | frontend store: loading buffer, live queue, tenant scope, record audience, version monotonicity | `LiveQueueBounded`, `TenantScopeStable`, `AudienceScopeStable`, `VersionMonotone` (step property) | monotone version |
 | `HermesProjectionPublish` | lock-free single-writer projection publish (implementation-mapped) | `TearFreeRead`, `VersionWatermarkConsistent` | — |
 | `MetadataMerge` | CRDT metadata convergence under reordered/duplicate delivery | `StrongEventualConsistency` | join-semilattice / SEC (§5) |
+| `AggregateStateMachine` | statemachine lane: atomic commit, idempotent retry, replay, follower replica | `NoDoubleApply`, `RowIsFold`, `OutboxEqualsLog`, `FollowerIsPrefix` | fold of a log (replay) |
 
 ## Runnable model instances
 

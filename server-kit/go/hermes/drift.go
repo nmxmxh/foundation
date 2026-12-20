@@ -14,11 +14,13 @@ import (
 
 const defaultDriftSampleSize = 64
 
+// DriftOptions bounds a drift check. Zero values take defaults from the projection spec.
 type DriftOptions struct {
 	MaxRecords int
 	SampleSize int
 }
 
+// DriftReport compares one tenant scope of a projection with the source store.
 type DriftReport struct {
 	Projection     string
 	Domain         string
@@ -35,6 +37,7 @@ type DriftReport struct {
 	Mismatches     []DriftMismatch
 }
 
+// DriftSample is the source and Hermes hash of one sampled record.
 type DriftSample struct {
 	RecordID      string
 	SourceHash    string
@@ -44,6 +47,7 @@ type DriftSample struct {
 	HermesWitness MerkleWitness
 }
 
+// DriftMismatch is one record whose source and Hermes copies differ, and why.
 type DriftMismatch struct {
 	RecordID   string
 	Reason     string
@@ -51,17 +55,20 @@ type DriftMismatch struct {
 	HermesHash string
 }
 
+// MerkleWitness proves that one record leaf is part of the scope Merkle root.
 type MerkleWitness struct {
 	RecordID string
 	LeafHash string
 	Siblings []MerkleSibling
 }
 
+// MerkleSibling is one sibling hash on a Merkle path. Side is "left" or "right".
 type MerkleSibling struct {
 	Side string
 	Hash string
 }
 
+// OK reports a complete, untruncated check with equal counts, equal roots, and no mismatch.
 func (r DriftReport) OK() bool {
 	return r.Complete &&
 		!r.Truncated &&
@@ -70,6 +77,8 @@ func (r DriftReport) OK() bool {
 		len(r.Mismatches) == 0
 }
 
+// CheckDrift compares the query scope of projection with source by record hashes and a Merkle root.
+// It reads at most DriftOptions.MaxRecords records from each side. The query tenant is required.
 func (s *Store) CheckDrift(ctx context.Context, projection string, source database.StateStore, query Query, opts DriftOptions) (DriftReport, error) {
 	if source == nil {
 		return DriftReport{}, ErrInvalidEvent

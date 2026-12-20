@@ -28,6 +28,7 @@ func NewRedisBackend(client rediskit.Client) *RedisBackend {
 	return &RedisBackend{client: client, admin: admin}
 }
 
+// Get returns the value of key. A missing key gives nil and no error.
 func (b *RedisBackend) Get(ctx context.Context, key string) ([]byte, error) {
 	data, err := b.client.Get(ctx, key)
 	if err != nil {
@@ -36,6 +37,7 @@ func (b *RedisBackend) Get(ctx context.Context, key string) ([]byte, error) {
 	return data, nil
 }
 
+// Set stores value under key with ttl.
 func (b *RedisBackend) Set(ctx context.Context, key string, value []byte, ttl time.Duration) error {
 	if err := b.client.Set(ctx, key, value, ttl); err != nil {
 		return fmt.Errorf("cache: redis set: %w", err)
@@ -43,6 +45,7 @@ func (b *RedisBackend) Set(ctx context.Context, key string, value []byte, ttl ti
 	return nil
 }
 
+// Delete removes key.
 func (b *RedisBackend) Delete(ctx context.Context, key string) error {
 	if err := b.client.Del(ctx, key); err != nil {
 		return fmt.Errorf("cache: redis delete: %w", err)
@@ -50,6 +53,7 @@ func (b *RedisBackend) Delete(ctx context.Context, key string) error {
 	return nil
 }
 
+// Exists reports whether key is present.
 func (b *RedisBackend) Exists(ctx context.Context, key string) (bool, error) {
 	if b.admin != nil {
 		exists, err := b.admin.Exists(ctx, key)
@@ -65,6 +69,8 @@ func (b *RedisBackend) Exists(ctx context.Context, key string) (bool, error) {
 	return data != nil, nil
 }
 
+// DeletePattern scans for keys that match the Redis glob pattern and deletes them.
+// It needs a client that implements KeyAdminClient.
 func (b *RedisBackend) DeletePattern(ctx context.Context, pattern string) ([]string, error) {
 	if b.admin == nil {
 		return nil, fmt.Errorf("cache: redis client does not implement KeyAdminClient; pattern deletion unsupported")

@@ -11,7 +11,10 @@ import (
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/extension"
 	testprotos "github.com/nmxmxh/ovasabi_foundation/server-kit/go/protoapi/testprotos"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/proto"
 )
@@ -931,5 +934,46 @@ func TestBinaryCodecRejectsUnsupportedTypes(t *testing.T) {
 		if _, err := codec.Marshal(v); err == nil {
 			t.Fatalf("Marshal(%T) accepted an unsupported value", v)
 		}
+	}
+}
+
+func TestAuthInterceptorRefusesEveryWrongTokenWithUnauthenticated(t *testing.T) {
+	interceptor := authUnaryInterceptor("secret")
+	called := 0
+	handler := func(context.Context, any) (any, error) { called++; return "ok", nil }
+	cases := []struct {
+		name   string
+		header []string
+		allow  bool
+	}{
+		{name: "no metadata"},
+		{name: "empty header", header: []string{""}},
+		{name: "wrong token", header: []string{"Bearer public"}},
+		{name: "correct prefix only", header: []string{"Bearer secre"}},
+		{name: "token with suffix", header: []string{"Bearer secret2"}},
+		{name: "no scheme", header: []string{"secret"}},
+		{name: "right token", header: []string{"Bearer secret"}, allow: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			if tc.header != nil {
+				ctx = metadata.NewIncomingContext(ctx, metadata.Pairs("authorization", tc.header[0]))
+			}
+			before := called
+			_, err := interceptor(ctx, nil, &grpc.UnaryServerInfo{}, handler)
+			if tc.allow {
+				if err != nil || called != before+1 {
+					t.Fatalf("right token: err=%v called=%d", err, called-before)
+				}
+				return
+			}
+			if called != before {
+				t.Fatalf("handler ran for %s", tc.name)
+			}
+			if got := status.Code(err); got != codes.Unauthenticated {
+				t.Fatalf("code = %v, want Unauthenticated", got)
+			}
+		})
 	}
 }

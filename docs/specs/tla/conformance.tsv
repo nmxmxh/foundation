@@ -37,3 +37,13 @@ DispatchPlacement	TickMonotonic	tlc	TickMonotonic	docs/specs/tla/DispatchPlaceme
 DispatchPlacement	TickMonotonic	go-test	TestDispatchTickIsMonotonicAcrossAdvances	runtime-sdk/go/runtimehost/dispatch_mirror_test.go
 DispatchPlacement	JurisdictionFailClosed	go-test	TestDispatchJurisdictionFailsClosedBeforeScoring	runtime-sdk/go/runtimehost/dispatch_test.go
 DispatchPlacement	StaleLaneExcluded	go-test	TestDispatchStaleLanesAreExcludedFromSelection	runtime-sdk/go/runtimehost/dispatch_test.go
+AggregateStateMachine	NoDoubleApply	tlc	NoDoubleApply	docs/specs/tla/AggregateStateMachine.tla
+AggregateStateMachine	NoDoubleApply	go-test	TestDSTIdempotencyHasTwoGuards	server-kit/go/statemachine/runner_test.go
+AggregateStateMachine	NoDoubleApply	go-trace	TestTLARejectsATraceWithADoubleApply	server-kit/go/statemachine/replay_test.go
+AggregateStateMachine	RowIsFold	tlc	RowIsFold	docs/specs/tla/AggregateStateMachine.tla
+AggregateStateMachine	RowIsFold	go-symbol	func CompareReplay	server-kit/go/statemachine/replay.go
+AggregateStateMachine	OutboxEqualsLog	tlc	OutboxEqualsLog	docs/specs/tla/AggregateStateMachine.tla
+AggregateStateMachine	OutboxEqualsLog	go-trace	TestDSTTracesAreBehaviorsOfTheTLASpec	server-kit/go/statemachine/replay_test.go
+AggregateStateMachine	PrefixNonNegative	tlc	PrefixNonNegative	docs/specs/tla/AggregateStateMachine.tla
+AggregateStateMachine	AckedApplied	tlc	AckedApplied	docs/specs/tla/AggregateStateMachine.tla
+AggregateStateMachine	FollowerIsPrefix	tlc	FollowerIsPrefix	docs/specs/tla/AggregateStateMachine.tla

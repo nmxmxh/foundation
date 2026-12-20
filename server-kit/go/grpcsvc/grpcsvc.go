@@ -2,6 +2,7 @@ package grpcsvc
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -16,13 +17,17 @@ import (
 
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/extension"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/encoding"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 const (
-	CodecName                  = "foundation-json"
+	// CodecName is the gRPC codec of Envelope messages. It encodes JSON.
+	CodecName = "foundation-json"
+	// BinaryCodecName is the gRPC codec of Frame messages. It encodes length-prefixed binary fields.
 	BinaryCodecName            = "foundation-binary"
 	dispatchMethod             = "/foundation.runtime.v1.RuntimeService/Dispatch"
 	dispatchFrameMethod        = "/foundation.runtime.v1.RuntimeService/DispatchFrame"
@@ -31,6 +36,7 @@ const (
 	defaultFrameStringTableMax = 4096
 )
 
+// Envelope is a JSON event message on the runtime service.
 type Envelope struct {
 	EventType     string           `json:"event_type"`
 	Payload       extension.Object `json:"payload"`
@@ -38,9 +44,13 @@ type Envelope struct {
 	SchemaVersion string           `json:"schema_version"`
 }
 
+// Handler answers one Envelope.
 type Handler func(context.Context, Envelope) (Envelope, error)
+
+// FrameHandler answers one Frame.
 type FrameHandler func(context.Context, Frame) (Frame, error)
 
+// Frame is a binary event message on the runtime service. Payload is opaque bytes.
 type Frame struct {
 	EventType     string
 	Payload       []byte
@@ -48,6 +58,8 @@ type Frame struct {
 	SchemaVersion string
 }
 
+// FrameView is a Frame decoded without a copy. Each field shares memory with the input.
+// CAUTION: A FrameView is valid only while the input bytes do not change.
 type FrameView struct {
 	EventType     []byte
 	Payload       []byte
@@ -55,6 +67,7 @@ type FrameView struct {
 	SchemaVersion []byte
 }
 
+// Client calls the runtime service on one connection.
 type Client struct {
 	conn          grpc.ClientConnInterface
 	envelopeOpts  []grpc.CallOption
@@ -63,18 +76,21 @@ type Client struct {
 	maxCorrBytes  int
 }
 
+// DirectFrameClient dispatches frames to a Router in the same process, with no network.
 type DirectFrameClient struct {
 	router        *Router
 	maxEventBytes int
 	maxCorrBytes  int
 }
 
+// BoundFrameClient dispatches frames of one event type to its handler, with no lookup.
 type BoundFrameClient struct {
 	eventType    string
 	handler      FrameHandler
 	maxCorrBytes int
 }
 
+// Router maps event types to handlers. Register all handlers before the server starts.
 type Router struct {
 	handlers         map[string]Handler
 	frameHandlers    map[string]FrameHandler
@@ -82,6 +98,7 @@ type Router struct {
 	frameFastHandler FrameHandler
 }
 
+// ServerOptions configures NewServer. An empty AuthToken turns off the bearer token check.
 type ServerOptions struct {
 	AuthToken           string
 	MaxMessageBytes     int
@@ -90,6 +107,7 @@ type ServerOptions struct {
 	UnaryInterceptors   []grpc.UnaryServerInterceptor
 }
 
+// ClientOptions configures Dial and NewClient. DialOptions must give the transport credentials.
 type ClientOptions struct {
 	AuthToken       string
 	MaxMessageBytes int
@@ -109,6 +127,7 @@ var (
 	frameControlStrings          = newFrameStringTable(defaultFrameStringTableMax)
 )
 
+// NewRouter returns an empty router.
 func NewRouter() *Router {
 	return &Router{
 		handlers:      map[string]Handler{},
@@ -116,6 +135,7 @@ func NewRouter() *Router {
 	}
 }
 
+// Register adds an Envelope handler. A duplicate event type is an error.
 func (r *Router) Register(eventType string, handler Handler) error {
 	if r == nil {
 		return errors.New("grpc router is nil")
@@ -134,6 +154,7 @@ func (r *Router) Register(eventType string, handler Handler) error {
 	return nil
 }
 
+// RegisterFrame adds a Frame handler. A duplicate event type is an error.
 func (r *Router) RegisterFrame(eventType string, handler FrameHandler) error {
 	if r == nil {
 		return errors.New("grpc router is nil")
@@ -154,6 +175,7 @@ func (r *Router) RegisterFrame(eventType string, handler FrameHandler) error {
 	return nil
 }
 
+// DispatchFrame calls the frame handler of frame.EventType. An unknown event type is an error.
 func (r *Router) DispatchFrame(ctx context.Context, frame Frame) (Frame, error) {
 	if r != nil {
 		if h := r.lookupFrameHandler(frame.EventType); h != nil {
@@ -170,6 +192,8 @@ func (r *Router) lookupFrameHandler(eventType string) FrameHandler {
 	return r.frameHandlers[eventType]
 }
 
+// NewServer returns a gRPC server with the runtime service. A non-empty AuthToken requires
+// the header "authorization: Bearer <token>" on each call. A refused call gets code Unauthenticated.
 func NewServer(router *Router, opts ServerOptions) *grpc.Server {
 	interceptors := append([]grpc.UnaryServerInterceptor{}, opts.UnaryInterceptors...)
 	if opts.AuthToken != "" {
@@ -187,6 +211,7 @@ func NewServer(router *Router, opts ServerOptions) *grpc.Server {
 	return server
 }
 
+// Serve runs the server on listener until ctx ends, then stops it gracefully. A stop returns nil.
 func Serve(ctx context.Context, listener net.Listener, router *Router, opts ServerOptions) error {
 	server := NewServer(router, opts)
 	go func() {
@@ -200,6 +225,8 @@ func Serve(ctx context.Context, listener net.Listener, router *Router, opts Serv
 	return err
 }
 
+// Dial connects to target and waits until the connection is ready or ctx ends.
+// A non-empty AuthToken sends a bearer token on each call.
 func Dial(ctx context.Context, target string, opts ClientOptions) (*grpc.ClientConn, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -251,6 +278,7 @@ func waitForReady(ctx context.Context, conn *grpc.ClientConn) error {
 	}
 }
 
+// NewClient returns a client on conn with the codecs and the optional bearer token.
 func NewClient(conn grpc.ClientConnInterface, opts ClientOptions) *Client {
 	envelopeOpts := append([]grpc.CallOption{}, jsonForceCodecOptions...)
 	frameOpts := append([]grpc.CallOption{}, binaryFrameForceCodecOptions...)
@@ -271,6 +299,7 @@ func NewClient(conn grpc.ClientConnInterface, opts ClientOptions) *Client {
 	}
 }
 
+// NewDirectFrameClient returns a client that calls router in process. It applies the size limits of opts.
 func NewDirectFrameClient(router *Router, opts ServerOptions) *DirectFrameClient {
 	maxEventBytes := opts.MaxEventTypeBytes
 	if maxEventBytes <= 0 {
@@ -287,6 +316,7 @@ func NewDirectFrameClient(router *Router, opts ServerOptions) *DirectFrameClient
 	}
 }
 
+// NewBoundFrameClient binds one event type to its frame handler. The handler must be registered.
 func NewBoundFrameClient(router *Router, eventType string, opts ServerOptions) (*BoundFrameClient, error) {
 	if router == nil {
 		return nil, errors.New("grpc router is nil")
@@ -317,6 +347,7 @@ func NewBoundFrameClient(router *Router, eventType string, opts ServerOptions) (
 	}, nil
 }
 
+// DispatchFrame checks the frame size limits, then calls the router.
 func (c *DirectFrameClient) DispatchFrame(ctx context.Context, frame Frame) (Frame, error) {
 	if c != nil && c.router != nil && frameValid(frame, c.maxEventBytes, c.maxCorrBytes) {
 		return c.router.DispatchFrame(ctx, frame)
@@ -324,6 +355,7 @@ func (c *DirectFrameClient) DispatchFrame(ctx context.Context, frame Frame) (Fra
 	return Frame{}, directFrameDispatchError(c, frame)
 }
 
+// DispatchFrame calls the bound handler. A different event type or a long correlation ID is an error.
 func (c *BoundFrameClient) DispatchFrame(ctx context.Context, frame Frame) (Frame, error) {
 	if c != nil && c.handler != nil && frame.EventType == c.eventType && len(frame.CorrelationID) <= c.maxCorrBytes {
 		return c.handler(ctx, frame)
@@ -331,6 +363,8 @@ func (c *BoundFrameClient) DispatchFrame(ctx context.Context, frame Frame) (Fram
 	return Frame{}, boundFrameDispatchError(c, frame)
 }
 
+// DispatchFrameTrusted calls the bound handler with no checks.
+// CAUTION: Use it only for frames that this process built.
 func (c *BoundFrameClient) DispatchFrameTrusted(ctx context.Context, frame Frame) (Frame, error) {
 	if c != nil && c.handler != nil {
 		return c.handler(ctx, frame)
@@ -338,6 +372,7 @@ func (c *BoundFrameClient) DispatchFrameTrusted(ctx context.Context, frame Frame
 	return Frame{}, boundFrameClientNilError()
 }
 
+// Dispatch sends envelope over the JSON codec and returns the answer.
 func (c *Client) Dispatch(ctx context.Context, envelope Envelope, opts ...grpc.CallOption) (Envelope, error) {
 	var out Envelope
 	callOpts := c.envelopeOpts
@@ -348,6 +383,7 @@ func (c *Client) Dispatch(ctx context.Context, envelope Envelope, opts ...grpc.C
 	return out, err
 }
 
+// DispatchFrame checks the frame size limits, then sends frame over the binary codec.
 func (c *Client) DispatchFrame(ctx context.Context, frame Frame, opts ...grpc.CallOption) (Frame, error) {
 	if err := validateFrame(frame, c.maxEventBytes, c.maxCorrBytes); err != nil {
 		return Frame{}, err
@@ -365,12 +401,14 @@ type runtimeService struct {
 	router *Router
 }
 
+// RuntimeServiceServer marks the runtime service implementation for gRPC registration.
 type RuntimeServiceServer interface {
 	mustEmbedRuntimeServiceServer()
 }
 
 func (*runtimeService) mustEmbedRuntimeServiceServer() {}
 
+// RegisterRuntimeService adds the runtime service, backed by router, to registrar.
 func RegisterRuntimeService(registrar grpc.ServiceRegistrar, router *Router) {
 	registrar.RegisterService(&grpc.ServiceDesc{
 		ServiceName: "foundation.runtime.v1.RuntimeService",
@@ -387,6 +425,7 @@ func RegisterRuntimeService(registrar grpc.ServiceRegistrar, router *Router) {
 	}, &runtimeService{router: router})
 }
 
+// Dispatch sends envelope on conn over the JSON codec, with no Client.
 func Dispatch(ctx context.Context, conn grpc.ClientConnInterface, envelope Envelope, opts ...grpc.CallOption) (Envelope, error) {
 	var out Envelope
 	callOpts := jsonForceCodecOptions
@@ -397,6 +436,7 @@ func Dispatch(ctx context.Context, conn grpc.ClientConnInterface, envelope Envel
 	return out, err
 }
 
+// DispatchFrame sends frame on conn over the binary codec, with no Client.
 func DispatchFrame(ctx context.Context, conn grpc.ClientConnInterface, frame Frame, opts ...grpc.CallOption) (Frame, error) {
 	var out Frame
 	callOpts := binaryFrameForceCodecOptions
@@ -461,14 +501,25 @@ func dispatchFrameHandler(service any, ctx context.Context, decode func(any) err
 	return interceptor(ctx, req, info, handler)
 }
 
+// authUnaryInterceptor refuses a call without the bearer token, with code Unauthenticated.
+// The comparison takes the same time for every wrong token of the same length.
 func authUnaryInterceptor(token string) grpc.UnaryServerInterceptor {
+	want := []byte("Bearer " + token)
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		md, ok := metadata.FromIncomingContext(ctx)
-		if !ok || first(md.Get("authorization")) != "Bearer "+token {
-			return nil, errors.New("grpc unauthorized")
+		if !ok || !bearerMatches(first(md.Get("authorization")), want) {
+			return nil, errUnauthenticated
 		}
 		return handler(ctx, req)
 	}
+}
+
+var errUnauthenticated = status.Error(codes.Unauthenticated, "grpc unauthorized")
+
+// bearerMatches compares the header with want in constant time, so the response time
+// does not show how many leading bytes of a guess are correct.
+func bearerMatches(header string, want []byte) bool {
+	return subtle.ConstantTimeCompare([]byte(header), want) == 1
 }
 
 func clientAuthUnaryInterceptor(token string) grpc.UnaryClientInterceptor {
@@ -615,6 +666,7 @@ func marshalFrame(frame Frame) []byte {
 	return out
 }
 
+// AppendMarshalFrame appends the binary encoding of frame to dst and returns the result.
 func AppendMarshalFrame(dst []byte, frame Frame) []byte {
 	size := 16 + len(frame.EventType) + len(frame.Payload) + len(frame.CorrelationID) + len(frame.SchemaVersion)
 	offset := len(dst)
@@ -655,6 +707,7 @@ func unmarshalFrameInto(data []byte, frame *Frame) error {
 	return nil
 }
 
+// UnmarshalFrameView decodes data into a FrameView without a copy. Trailing bytes are an error.
 func UnmarshalFrameView(data []byte) (FrameView, error) {
 	var view FrameView
 	var err error

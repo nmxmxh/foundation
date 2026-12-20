@@ -1,3 +1,4 @@
+/** An async string key-value store, for example IndexedDB. It has the shape of the persist storage in Zustand. */
 export interface AsyncKeyValueStorage {
   getItem(name: string): Promise<string | null>;
   setItem(name: string, value: string): Promise<void>;

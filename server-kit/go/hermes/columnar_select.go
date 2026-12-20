@@ -19,14 +19,21 @@ import "fmt"
 type CompareOp int
 
 const (
+	// CompareEq matches values equal to the operand.
 	CompareEq CompareOp = iota
+	// CompareNe matches values not equal to the operand. A null row never matches.
 	CompareNe
+	// CompareLt matches values less than the operand.
 	CompareLt
+	// CompareLe matches values less than or equal to the operand.
 	CompareLe
+	// CompareGt matches values greater than the operand.
 	CompareGt
+	// CompareGe matches values greater than or equal to the operand.
 	CompareGe
 )
 
+// String returns the short operator name, for example "le", or "unknown".
 func (op CompareOp) String() string {
 	switch op {
 	case CompareEq:

@@ -3,6 +3,7 @@ package objectstore
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"strings"
@@ -16,7 +17,6 @@ func TestMemoryStoreRoundTripsBytes(t *testing.T) {
 	store := New(runtimeconfig.ObjectStorageConfig{
 		Endpoint: "memory://object-tests",
 		Bucket:   "reframe-test",
-		Strict:   true,
 	})
 
 	object, err := store.PutBytes(context.Background(), "variants/demo.bin", []byte("rendered"), PutOptions{
@@ -334,5 +334,28 @@ func TestReadStreamMemoryLimitRejection(t *testing.T) {
 	}
 	if string(got) != string(validData) {
 		t.Fatalf("readStream mismatch, got %s want %s", string(got), string(validData))
+	}
+}
+
+func TestStrictStoreRefusesAMemoryEndpoint(t *testing.T) {
+	for _, endpoint := range []string{"memory://uploads", "MEM://uploads", " memory://x "} {
+		store := New(runtimeconfig.ObjectStorageConfig{Endpoint: endpoint, Bucket: "b", Strict: true})
+		ctx := context.Background()
+		if _, err := store.PutBytes(ctx, "k", []byte("v"), PutOptions{}); !errors.Is(err, ErrStrictMemoryEndpoint) {
+			t.Fatalf("%q PutBytes error = %v, want ErrStrictMemoryEndpoint", endpoint, err)
+		}
+		if _, err := store.ReadBytes(ctx, "k"); !errors.Is(err, ErrStrictMemoryEndpoint) {
+			t.Fatalf("%q ReadBytes error = %v, want ErrStrictMemoryEndpoint", endpoint, err)
+		}
+		if _, err := store.PresignGet(ctx, "k", time.Minute); !errors.Is(err, ErrStrictMemoryEndpoint) {
+			t.Fatalf("%q PresignGet error = %v, want ErrStrictMemoryEndpoint", endpoint, err)
+		}
+		if err := store.Delete(ctx, "k"); !errors.Is(err, ErrStrictMemoryEndpoint) {
+			t.Fatalf("%q Delete error = %v, want ErrStrictMemoryEndpoint", endpoint, err)
+		}
+	}
+	presign := New(runtimeconfig.ObjectStorageConfig{Endpoint: "memory://x", PresignEndpoint: "https://cdn.example", Bucket: "b", Strict: true})
+	if _, err := presign.PresignPut(context.Background(), "k", "", time.Minute); !errors.Is(err, ErrStrictMemoryEndpoint) {
+		t.Fatalf("separate presign endpoint: error = %v, want ErrStrictMemoryEndpoint", err)
 	}
 }

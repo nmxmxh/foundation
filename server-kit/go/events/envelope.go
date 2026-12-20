@@ -168,7 +168,10 @@ func (e *Envelope) validatePostMetadata() error {
 	switch normalized := normalizePayloadEncoding(e.PayloadEncoding); normalized {
 	case PayloadEncodingJSON:
 		return nil
-	case PayloadEncodingProtobuf, PayloadEncodingCapnp, PayloadEncodingBinary:
+	case PayloadEncodingProtobuf:
+		// Zero bytes is the valid encoding of a protobuf message with every field at its default.
+		return nil
+	case PayloadEncodingCapnp, PayloadEncodingBinary:
 		if len(e.PayloadBytes) == 0 {
 			return fmt.Errorf("%s payload_encoding requires payload bytes", normalized)
 		}
@@ -354,7 +357,13 @@ func encodeEnvelopeProtoWithArena(env Envelope, arena *scratch.Arena) (*foundati
 
 	payload := env.PayloadBytes
 	if env.PayloadEncoding == PayloadEncodingJSON {
-		if env.Payload == nil {
+		// A decoded envelope keeps its JSON payload in PayloadBytes until MaterializePayload.
+		// Pass those bytes through, so that a decode and re-encode keeps the payload.
+		if env.Payload == nil && len(bytes.TrimSpace(env.PayloadBytes)) > 0 {
+			if !isJSONObjectShape(env.PayloadBytes) {
+				return nil, errors.New("json payload_encoding requires PayloadBytes to hold a JSON object")
+			}
+		} else if env.Payload == nil {
 			payload = []byte("{}")
 		} else if arena != nil {
 			payload, err = env.Payload.MarshalJSONWithArena(arena)
@@ -815,6 +824,13 @@ func FromBatchBinary(data []byte) (Batch, error) {
 		batch.Envelopes[i] = env
 	}
 	return batch, nil
+}
+
+// isJSONObjectShape reports whether data starts with "{" and ends with "}", ignoring edge space.
+// It is a constant-time guard. A consumer still parses the payload in MaterializePayload.
+func isJSONObjectShape(data []byte) bool {
+	trimmed := bytes.TrimSpace(data)
+	return len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}'
 }
 
 func encodePayloadObject(payload extension.Object) ([]byte, error) {

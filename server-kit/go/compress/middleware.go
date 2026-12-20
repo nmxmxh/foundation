@@ -82,6 +82,8 @@ func HTTPMiddleware(enabled bool, minBytes, level int) func(http.Handler) http.H
 	}
 }
 
+// HTTPRequestDecompressionMiddleware decodes a compressed request body before the handler reads it.
+// The decoded body is capped at maxDecodedBytes, default 10 MiB. It removes the Content-Encoding header.
 func HTTPRequestDecompressionMiddleware(enabled bool, maxDecodedBytes int64) func(http.Handler) http.Handler {
 	if maxDecodedBytes <= 0 {
 		maxDecodedBytes = 10 * 1024 * 1024

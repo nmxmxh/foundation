@@ -1045,13 +1045,15 @@ func parseStringSliceValue(value extension.Value) []string {
 	return out
 }
 
+// pickObject returns a read-only view of the first nested object found under keys.
+// Callers only read from it, so it does not clone. ObjectValue would deep-clone on every parse.
 func pickObject(values extension.Object, keys ...string) extension.Object {
 	for _, key := range keys {
 		raw, ok := values[key]
 		if !ok {
 			continue
 		}
-		if object := objectFromValue(raw); object != nil {
+		if object, ok := raw.ObjectView(); ok {
 			return object
 		}
 	}

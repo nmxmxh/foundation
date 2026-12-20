@@ -31,6 +31,12 @@ export interface EmitEventOptions {
   replayPolicy?: RequestReplayPolicy;
   coalescingPolicy?: RequestCoalescingPolicy;
   loadingKey?: string;
+  /**
+   * The idempotency key of this command. Without it, each call makes a new key,
+   * so a retry after a lost response applies the command again.
+   * Pass a key that is stable for one user intent, for example a form submission ID.
+   */
+  idempotencyKey?: string;
 }
 
 const DEFAULT_LOADING_KEY = "global";
@@ -409,6 +415,7 @@ export const createEventStore = (
       eventType,
       payload,
       extra: extraMetadata,
+      idempotencyKey: options.idempotencyKey,
     });
     if (payloadEncoding !== envelope.payloadEncoding) {
       envelope.payloadEncoding = payloadEncoding;

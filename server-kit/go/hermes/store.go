@@ -15,6 +15,8 @@ import (
 	"golang.org/x/sys/cpu"
 )
 
+// Store holds the projections of one process. Reads take no lock: each publish swaps an
+// immutable snapshot. It is safe for concurrent use.
 type Store struct {
 	// Publish immutable projection map snapshots for lock-free reads.
 	projectionsSnap atomic.Pointer[map[string]*partition]
@@ -279,6 +281,7 @@ type indexSnapshot struct {
 	depth   int
 }
 
+// NewStore returns a Store with the given projections registered.
 func NewStore(specs ...ProjectionSpec) (*Store, error) {
 	empty := map[string]*partition{}
 	store := &Store{
@@ -294,6 +297,7 @@ func NewStore(specs ...ProjectionSpec) (*Store, error) {
 	return store, nil
 }
 
+// Register adds a projection. An invalid spec returns ErrInvalidProjection.
 func (s *Store) Register(spec ProjectionSpec) error {
 	normalized, err := normalizeSpec(spec)
 	if err != nil {
@@ -316,6 +320,7 @@ func (s *Store) Register(spec ProjectionSpec) error {
 	return nil
 }
 
+// Epoch returns the last published epoch of projection. A read with Fence.MinEpoch at or below it succeeds.
 func (s *Store) Epoch(projection string) (uint64, error) {
 	part, err := s.partition(projection)
 	if err != nil {
@@ -324,6 +329,7 @@ func (s *Store) Epoch(projection string) (uint64, error) {
 	return part.epoch.Load(), nil
 }
 
+// Stats returns the statistics of projection.
 func (s *Store) Stats(projection string) (Stats, error) {
 	part, err := s.partition(projection)
 	if err != nil {
@@ -332,6 +338,7 @@ func (s *Store) Stats(projection string) (Stats, error) {
 	return part.stats(), nil
 }
 
+// AllStats returns the statistics of every projection, sorted by name.
 func (s *Store) AllStats() []Stats {
 	s.mu.RLock()
 	names := make([]string, 0, len(s.projections))
@@ -349,10 +356,15 @@ func (s *Store) AllStats() []Stats {
 	return stats
 }
 
+// Apply applies one event. It is ApplyBatch with one event.
 func (s *Store) Apply(ctx context.Context, projection string, event Event) (ApplyResult, error) {
 	return s.ApplyBatch(ctx, projection, []Event{event})
 }
 
+// ApplyBatch applies events in order and publishes one epoch.
+// An event with a SourceID and version already applied is a duplicate. An older version than
+// the stored record is ignored. An event-level error (ErrInvalidEvent, ErrProjectionLimit) skips
+// only that event: the others still apply, and the joined error is returned with the result.
 func (s *Store) ApplyBatch(ctx context.Context, projection string, events []Event) (ApplyResult, error) {
 	if err := ctxErr(ctx); err != nil {
 		return ApplyResult{}, err
@@ -402,6 +414,8 @@ func (s *Store) ApplyBatchObserved(ctx context.Context, projection string, event
 	return result, err
 }
 
+// ApplyRecords upserts records as events. Record i gets version baseVersion+i, and SourceID
+// sourcePrefix:organization:record. Use it for incremental projector batches.
 func (s *Store) ApplyRecords(ctx context.Context, projection string, sourcePrefix string, baseVersion uint64, records []database.DomainRecord) (ApplyResult, error) {
 	if err := ctxErr(ctx); err != nil {
 		return ApplyResult{}, err
@@ -438,6 +452,8 @@ func (s *Store) BulkLoad(ctx context.Context, projection string, records []datab
 	return part.bulkLoad(ctx, records)
 }
 
+// GetRecord returns one record of the query tenant. found is false when the record is absent
+// or does not match the query. An empty tenant or record ID returns ErrInvalidEvent.
 func (s *Store) GetRecord(ctx context.Context, projection string, query Query, recordID string, fence Fence) (database.DomainRecord, bool, error) {
 	if err := ctxErr(ctx); err != nil {
 		return database.DomainRecord{}, false, err
@@ -449,6 +465,7 @@ func (s *Store) GetRecord(ctx context.Context, projection string, query Query, r
 	return part.getRecord(ctx, query, recordID, fence)
 }
 
+// ListRecords returns the records of the query tenant that match its filters, up to Limit.
 func (s *Store) ListRecords(ctx context.Context, projection string, query Query, fence Fence) ([]database.DomainRecord, error) {
 	if err := ctxErr(ctx); err != nil {
 		return nil, err
@@ -460,6 +477,7 @@ func (s *Store) ListRecords(ctx context.Context, projection string, query Query,
 	return part.listRecords(ctx, query, fence)
 }
 
+// Count returns the number of records of the query tenant that match its filters.
 func (s *Store) Count(ctx context.Context, projection string, query Query, fence Fence) (int64, error) {
 	if err := ctxErr(ctx); err != nil {
 		return 0, err
@@ -471,6 +489,8 @@ func (s *Store) Count(ctx context.Context, projection string, query Query, fence
 	return part.count(ctx, query, fence)
 }
 
+// ForEachView calls fn for each matching record without a copy and returns the count visited.
+// An error from fn stops the walk. CAUTION: A RecordView is valid only during its call.
 func (s *Store) ForEachView(ctx context.Context, projection string, query Query, fence Fence, fn func(RecordView) error) (int, error) {
 	if fn == nil {
 		return 0, errors.New("hermes view callback is required")

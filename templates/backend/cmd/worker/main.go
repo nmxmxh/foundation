@@ -111,6 +111,9 @@ func main() {
 		log.Error("invalid event log maintenance config", "error", eventLogErr)
 		os.Exit(1)
 	}
+	// Foundation state machine lane: for each declared Machine, append
+	// statemachine.RegisterReplayAudit(engine, machine, store, opts) to the
+	// periodic jobs. Each pass compares every aggregate row with its replay.
 	if err := engine.AddToWorkers(workers); err != nil {
 		log.ErrorContext(ctx, "failed to bridge engine processors onto river", "error", err)
 		os.Exit(1)

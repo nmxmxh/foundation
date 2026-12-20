@@ -14,13 +14,19 @@ import (
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/scratch"
 )
 
+// DataType names the element type of a columnar Vector.
 type DataType int
 
 const (
+	// TypeInt64 is a column of int64.
 	TypeInt64 DataType = iota
+	// TypeFloat64 is a column of float64.
 	TypeFloat64
+	// TypeString is a column of strings in one offset buffer.
 	TypeString
+	// TypeBinary is a column of opaque values, for example whole records.
 	TypeBinary
+	// TypeTimestamp is a column of times. Int64Values gives Unix nanoseconds.
 	TypeTimestamp
 )
 
@@ -107,11 +113,13 @@ type Vector interface {
 	BytesValues() [][]byte
 }
 
+// Column is one named column of a RecordBatch.
 type Column struct {
 	Name string
 	Data Vector
 }
 
+// RecordBatch is a set of columns of equal length. Rows is that length.
 type RecordBatch struct {
 	Columns []Column
 	Rows    int
@@ -121,6 +129,7 @@ type RecordBatch struct {
 // Int64Vector
 // ---------------------------------------------------------------------------
 
+// Int64Vector is an int64 column with a validity bitmap.
 type Int64Vector struct {
 	values   []int64
 	validity validityBitmap
@@ -137,19 +146,36 @@ func newInt64VectorWithArena(n int, arena *scratch.Arena) *Int64Vector {
 	}
 }
 
-func (v *Int64Vector) Type() DataType           { return TypeInt64 }
-func (v *Int64Vector) Len() int                 { return len(v.values) }
-func (v *Int64Vector) NullCount() int           { return v.validity.nullCount() }
-func (v *Int64Vector) IsValid(i int) bool       { return v.validity.isValid(i) }
-func (v *Int64Vector) Int64Values() []int64     { return v.values }
+// Type returns TypeInt64.
+func (v *Int64Vector) Type() DataType { return TypeInt64 }
+
+// Len returns the number of rows.
+func (v *Int64Vector) Len() int { return len(v.values) }
+
+// NullCount returns the number of null rows. It counts bits, so it does not scan values.
+func (v *Int64Vector) NullCount() int { return v.validity.nullCount() }
+
+// IsValid reports whether row i holds a value.
+func (v *Int64Vector) IsValid(i int) bool { return v.validity.isValid(i) }
+
+// Int64Values returns the values without a copy. Check IsValid: a null row can hold any value.
+// CAUTION: Do not change the slice.
+func (v *Int64Vector) Int64Values() []int64 { return v.values }
+
+// Float64Values returns nil: this is not a []float64 column.
 func (v *Int64Vector) Float64Values() []float64 { return nil }
-func (v *Int64Vector) StringValues() []string   { return nil }
-func (v *Int64Vector) BytesValues() [][]byte    { return nil }
+
+// StringValues returns nil: this is not a []string column.
+func (v *Int64Vector) StringValues() []string { return nil }
+
+// BytesValues returns nil: this is not a [][]byte column.
+func (v *Int64Vector) BytesValues() [][]byte { return nil }
 
 // ---------------------------------------------------------------------------
 // Float64Vector
 // ---------------------------------------------------------------------------
 
+// Float64Vector is a float64 column with a validity bitmap.
 type Float64Vector struct {
 	values   []float64
 	validity validityBitmap
@@ -166,14 +192,30 @@ func newFloat64VectorWithArena(n int, arena *scratch.Arena) *Float64Vector {
 	}
 }
 
-func (v *Float64Vector) Type() DataType           { return TypeFloat64 }
-func (v *Float64Vector) Len() int                 { return len(v.values) }
-func (v *Float64Vector) NullCount() int           { return v.validity.nullCount() }
-func (v *Float64Vector) IsValid(i int) bool       { return v.validity.isValid(i) }
-func (v *Float64Vector) Int64Values() []int64     { return nil }
+// Type returns TypeFloat64.
+func (v *Float64Vector) Type() DataType { return TypeFloat64 }
+
+// Len returns the number of rows.
+func (v *Float64Vector) Len() int { return len(v.values) }
+
+// NullCount returns the number of null rows. It counts bits, so it does not scan values.
+func (v *Float64Vector) NullCount() int { return v.validity.nullCount() }
+
+// IsValid reports whether row i holds a value.
+func (v *Float64Vector) IsValid(i int) bool { return v.validity.isValid(i) }
+
+// Int64Values returns nil: this is not a []int64 column.
+func (v *Float64Vector) Int64Values() []int64 { return nil }
+
+// Float64Values returns the values without a copy. Check IsValid: a null row can hold any value.
+// CAUTION: Do not change the slice.
 func (v *Float64Vector) Float64Values() []float64 { return v.values }
-func (v *Float64Vector) StringValues() []string   { return nil }
-func (v *Float64Vector) BytesValues() [][]byte    { return nil }
+
+// StringValues returns nil: this is not a []string column.
+func (v *Float64Vector) StringValues() []string { return nil }
+
+// BytesValues returns nil: this is not a [][]byte column.
+func (v *Float64Vector) BytesValues() [][]byte { return nil }
 
 // ---------------------------------------------------------------------------
 // StringVector — Arrow-style offset+bytes layout
@@ -189,6 +231,7 @@ func (v *Float64Vector) BytesValues() [][]byte    { return nil }
 // callers on hot paths should use Offsets()+Bytes() directly.
 // ---------------------------------------------------------------------------
 
+// StringVector is a string column: one byte buffer and n+1 offsets, with a validity bitmap.
 type StringVector struct {
 	offsets  []int32 // len == n+1
 	buf      []byte
@@ -228,13 +271,26 @@ func newStringVectorFromSlice(ss []string, valid []bool) (*StringVector, error) 
 	return v, nil
 }
 
-func (v *StringVector) Type() DataType           { return TypeString }
-func (v *StringVector) Len() int                 { return v.n }
-func (v *StringVector) NullCount() int           { return v.validity.nullCount() }
-func (v *StringVector) IsValid(i int) bool       { return v.validity.isValid(i) }
-func (v *StringVector) Int64Values() []int64     { return nil }
+// Type returns TypeString.
+func (v *StringVector) Type() DataType { return TypeString }
+
+// Len returns the number of rows.
+func (v *StringVector) Len() int { return v.n }
+
+// NullCount returns the number of null rows. It counts bits, so it does not scan values.
+func (v *StringVector) NullCount() int { return v.validity.nullCount() }
+
+// IsValid reports whether row i holds a value.
+func (v *StringVector) IsValid(i int) bool { return v.validity.isValid(i) }
+
+// Int64Values returns nil: this is not a []int64 column.
+func (v *StringVector) Int64Values() []int64 { return nil }
+
+// Float64Values returns nil: this is not a []float64 column.
 func (v *StringVector) Float64Values() []float64 { return nil }
-func (v *StringVector) BytesValues() [][]byte    { return nil }
+
+// BytesValues returns nil: this is not a [][]byte column.
+func (v *StringVector) BytesValues() [][]byte { return nil }
 
 // Offsets returns the raw offset array (length n+1). Use with Bytes() for
 // zero-copy string views: buf[offsets[i]:offsets[i+1]] is string i.
@@ -277,6 +333,7 @@ func (v *StringVector) StringValues() []string {
 // TimestampVector
 // ---------------------------------------------------------------------------
 
+// TimestampVector is a time column with a validity bitmap.
 type TimestampVector struct {
 	values   []time.Time
 	validity validityBitmap
@@ -293,10 +350,19 @@ func newTimestampVectorWithArena(n int, arena *scratch.Arena) *TimestampVector {
 	}
 }
 
-func (v *TimestampVector) Type() DataType     { return TypeTimestamp }
-func (v *TimestampVector) Len() int           { return len(v.values) }
-func (v *TimestampVector) NullCount() int     { return v.validity.nullCount() }
+// Type returns TypeTimestamp.
+func (v *TimestampVector) Type() DataType { return TypeTimestamp }
+
+// Len returns the number of rows.
+func (v *TimestampVector) Len() int { return len(v.values) }
+
+// NullCount returns the number of null rows. It counts bits, so it does not scan values.
+func (v *TimestampVector) NullCount() int { return v.validity.nullCount() }
+
+// IsValid reports whether row i holds a value.
 func (v *TimestampVector) IsValid(i int) bool { return v.validity.isValid(i) }
+
+// Int64Values returns the times as Unix nanoseconds in a new slice.
 func (v *TimestampVector) Int64Values() []int64 {
 	out := make([]int64, len(v.values))
 	for i, t := range v.values {
@@ -304,27 +370,52 @@ func (v *TimestampVector) Int64Values() []int64 {
 	}
 	return out
 }
+
+// Float64Values returns nil: this is not a []float64 column.
 func (v *TimestampVector) Float64Values() []float64 { return nil }
-func (v *TimestampVector) StringValues() []string   { return nil }
-func (v *TimestampVector) BytesValues() [][]byte    { return nil }
+
+// StringValues returns nil: this is not a []string column.
+func (v *TimestampVector) StringValues() []string { return nil }
+
+// BytesValues returns nil: this is not a [][]byte column.
+func (v *TimestampVector) BytesValues() [][]byte { return nil }
 
 // ---------------------------------------------------------------------------
 // DomainRecordVector — wraps full DomainRecord values for the _record column.
 // ---------------------------------------------------------------------------
 
+// DomainRecordVector holds whole records, for the _record column of a columnar table.
 type DomainRecordVector struct {
 	values   []database.DomainRecord
 	validity validityBitmap
 }
 
-func (v *DomainRecordVector) Type() DataType                        { return TypeBinary }
-func (v *DomainRecordVector) Len() int                              { return len(v.values) }
-func (v *DomainRecordVector) NullCount() int                        { return v.validity.nullCount() }
-func (v *DomainRecordVector) IsValid(i int) bool                    { return v.validity.isValid(i) }
-func (v *DomainRecordVector) Int64Values() []int64                  { return nil }
-func (v *DomainRecordVector) Float64Values() []float64              { return nil }
-func (v *DomainRecordVector) StringValues() []string                { return nil }
-func (v *DomainRecordVector) BytesValues() [][]byte                 { return nil }
+// Type returns TypeBinary.
+func (v *DomainRecordVector) Type() DataType { return TypeBinary }
+
+// Len returns the number of rows.
+func (v *DomainRecordVector) Len() int { return len(v.values) }
+
+// NullCount returns the number of null rows. It counts bits, so it does not scan values.
+func (v *DomainRecordVector) NullCount() int { return v.validity.nullCount() }
+
+// IsValid reports whether row i holds a value.
+func (v *DomainRecordVector) IsValid(i int) bool { return v.validity.isValid(i) }
+
+// Int64Values returns nil: this is not a []int64 column.
+func (v *DomainRecordVector) Int64Values() []int64 { return nil }
+
+// Float64Values returns nil: this is not a []float64 column.
+func (v *DomainRecordVector) Float64Values() []float64 { return nil }
+
+// StringValues returns nil: this is not a []string column.
+func (v *DomainRecordVector) StringValues() []string { return nil }
+
+// BytesValues returns nil: this is not a [][]byte column.
+func (v *DomainRecordVector) BytesValues() [][]byte { return nil }
+
+// RecordValues returns the records without a copy.
+// CAUTION: Do not change the slice.
 func (v *DomainRecordVector) RecordValues() []database.DomainRecord { return v.values }
 
 // ---------------------------------------------------------------------------

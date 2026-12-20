@@ -44,7 +44,8 @@ const (
 	// EnvMutexFraction and EnvBlockRate override the sampling rates that
 	// make the mutex and block profiles report anything. See RuntimeRates.
 	EnvMutexFraction = "PPROF_MUTEX_PROFILE_FRACTION"
-	EnvBlockRate     = "PPROF_BLOCK_PROFILE_RATE"
+	// EnvBlockRate overrides the block profile rate.
+	EnvBlockRate = "PPROF_BLOCK_PROFILE_RATE"
 )
 
 // RuntimeRates carries the two process-global sampling rates that the mutex
@@ -115,6 +116,7 @@ func applyRates(rates RuntimeRates) {
 	}
 }
 
+// Config configures the pprof surface. Build it with FromEnv.
 type Config struct {
 	Enabled         bool
 	AdminPathPrefix string
@@ -154,6 +156,9 @@ func truthy(value string) bool {
 	}
 }
 
+// Handler returns the pprof surface under the prefix, default DefaultPathPrefix.
+// It answers 404 while Enabled is false, and 403 when Authorize refuses the request.
+// WARNING: A nil Authorize admits every caller. Mount it behind operational auth.
 func Handler(cfg Config) http.Handler {
 	prefix := strings.TrimRight(cfg.AdminPathPrefix, "/")
 	if prefix == "" {

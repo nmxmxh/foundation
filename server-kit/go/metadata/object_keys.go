@@ -22,6 +22,7 @@ const (
 	keyOrganizationIDAlias = "organizationId"
 	keyGlobalContext       = "global_context"
 	keyGlobalContextAlias  = "globalContext"
+	keyAttributes          = "attributes"
 )
 
 // CorrelationIDFromObject returns the correlation ID in a metadata object.
@@ -65,6 +66,34 @@ func SetCorrelationID(obj extension.Object, correlationID string) extension.Obje
 	}
 	obj[keyCorrelationID] = extension.String(correlationID)
 	return obj
+}
+
+// AttributeFromObject returns one attribute of a metadata object, or an empty string.
+func AttributeFromObject(obj extension.Object, key string) string {
+	attributes, ok := obj[keyAttributes].ObjectView()
+	if !ok {
+		return ""
+	}
+	value, _ := attributes[key].StringValue()
+	return value
+}
+
+// WithAttribute returns a copy of obj with one attribute set. obj is not changed.
+// The copy is shallow: it shares the other nested values, which callers must not change.
+// Use it to stamp a per-event value on metadata that a whole batch shares.
+func WithAttribute(obj extension.Object, key, value string) extension.Object {
+	out := make(extension.Object, len(obj)+1)
+	for k, v := range obj {
+		out[k] = v
+	}
+	prior, _ := obj[keyAttributes].ObjectView()
+	attributes := make(extension.Object, len(prior)+1)
+	for k, v := range prior {
+		attributes[k] = v
+	}
+	attributes[key] = extension.String(value)
+	out[keyAttributes] = extension.ObjectValueOwned(attributes)
+	return out
 }
 
 // globalContextObject returns a read-only view. ObjectValue would deep-clone

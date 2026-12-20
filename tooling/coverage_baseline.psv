@@ -66,6 +66,7 @@ github.com/nmxmxh/ovasabi_foundation/server-kit/go/scratch|100.0|95.0
 github.com/nmxmxh/ovasabi_foundation/server-kit/go/security|91.2|95.0
 github.com/nmxmxh/ovasabi_foundation/server-kit/go/slo|100.0|95.0
 github.com/nmxmxh/ovasabi_foundation/server-kit/go/startup|92.0|95.0
+github.com/nmxmxh/ovasabi_foundation/server-kit/go/statemachine|99.3|95.0
 github.com/nmxmxh/ovasabi_foundation/server-kit/go/tracing|84.3|95.0
 github.com/nmxmxh/ovasabi_foundation/server-kit/go/transfer|97.2|95.0
 github.com/nmxmxh/ovasabi_foundation/server-kit/go/vectorstr|97.0|95.0

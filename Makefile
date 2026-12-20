@@ -1,13 +1,13 @@
 .PHONY: all generate-contracts build install-ts-deps audit-ts-deps frontend-build delivery-metrics test test-go test-go-race test-ts test-rust test-rust-sdk test-native-rust test-rust-loom check-rust test-service-backed test-service-backed-load test-load-research test-bench test-bench-go test-bench-native-rust test-bench-frontend test-bench-history profile-render-surface bench-simd bench-sustained lint verify docker-up docker-down migrate-up help \
 	check-scaffold-manifest check-init-project check-update-project check-scaffold-smoke check-scaffold-idempotency check-scaffold-seed-drift check-migration-seed-policy check-lifecycle-contract-generator check-frontend-prototype-generator check-frontend-commands-generator check-agent-change \
 	check-core-validation-contract check-contract-drift check-runtime-contract-field-drift check-perfect-hash check-tsconfig-base check-agent-contract check-practice-controls check-runtime-performance-contracts check-frontend-runtime-workbench check-formal-methods check-spec-conformance check-operational-excellence check-go-fix check-go-static-analysis check-rust-static-analysis check-ts-static-analysis check-gate-tests-wired check-coding-practices check-testing-practices check-go-concurrency-practices \
-	check-rust-runtime-practices check-logging-practices check-metadata-practices check-dynamic-payload-practices check-database-practices check-atomic-lane-purity check-redis-practices check-river-practices check-migration-structure check-directory-ownership check-enforcement-integrity check-foundation-assets check-server-kit-module-contract check-server-kit-usage \
+	check-rust-runtime-practices check-logging-practices check-metadata-practices check-dynamic-payload-practices check-database-practices check-atomic-lane-purity check-statemachine-purity check-redis-practices check-river-practices check-migration-structure check-directory-ownership check-enforcement-integrity check-foundation-assets check-server-kit-module-contract check-server-kit-usage \
 	check-doc-references check-doc-api-references check-markdown-frontmatter check-reuse-catalog reuse-catalog reuse-fleet-report check-ovasabi-cli check-package-licenses check-benchmark-evidence check-server-kit-module-parity bench-zerocopy-linux bench-holepunch-linux bench-ws-netlab bench-ws-netlab-tuning \
 	check-lifecycle-manifest check-app-security-profile check-coverage-ratchet check-benchmark-ratchet check-transport-ladder check-system-profiling lifecycle-manifest check-fleet check-fast
 
 .DEFAULT_GOAL := help
 
-.PHONY: test-frontend-lab test-frontend-lab-browser test-frontend-lab-contracts build-browser-wasm test-browser-abi
+.PHONY: test-frontend-lab test-frontend-lab-browser test-frontend-lab-contracts build-browser-wasm test-browser-abi test-statemachine-parity
 
 FOUNDATION_LINT_CHECKS := \
 	check-scaffold-manifest \
@@ -56,6 +56,7 @@ FOUNDATION_LINT_CHECKS := \
 	check-dynamic-payload-practices \
 	check-database-practices \
 	check-atomic-lane-purity \
+	check-statemachine-purity \
 	check-redis-practices \
 	check-river-practices \
 	check-migration-structure \
@@ -176,6 +177,15 @@ test-frontend-lab:
 
 build-browser-wasm:
 	@bash runtime-sdk/scripts/build_browser_wasm.sh
+	@bash runtime-sdk/scripts/build_statemachine_wasm.sh
+
+# test-statemachine-parity proves one transition gives the same result in Go, native Rust,
+# and WASM in V8. Go writes the vectors; the Rust crate and the browser host replay them.
+test-statemachine-parity:
+	@cd server-kit/go && go test ./statemachine -run 'Vector' -count=1
+	@cargo test --manifest-path runtime-sdk/rust/Cargo.toml -p ovrt-statemachine
+	@bash runtime-sdk/scripts/build_statemachine_wasm.sh
+	@cd runtime-sdk/ts/browser-host && npx --no-install vitest run --config vitest.abi.config.ts stateMachine
 
 test-browser-abi: build-browser-wasm
 	@cd runtime-sdk/ts/browser-host && npx --no-install vitest run --config vitest.abi.config.ts
@@ -504,6 +514,10 @@ check-database-practices:
 check-atomic-lane-purity:
 	@tooling/scripts/atomic_lane_purity_check.sh .
 
+check-statemachine-purity:
+	@bash tests/statemachine_purity_check_test.sh
+	@tooling/scripts/statemachine_purity_check.sh .
+
 check-redis-practices:
 	@tooling/scripts/redis_practices_check.sh .
 
@@ -661,6 +675,7 @@ help:
 	@echo "  make delivery-metrics    Emit a local DORA/incident collection event"
 	@echo "  make test                Run Go, TS, and Rust tests"
 	@echo "  make test-rust           Run runtime-sdk and runtime-native Rust tests"
+	@echo "  make test-statemachine-parity  Check one transition in Go, Rust, and WASM"
 	@echo "  make check-rust          Run Rust fmt, clippy, practice checks, and tests"
 	@echo "  make test-bench          Run bounded local Foundation benchmarks"
 	@echo "  make test-bench-frontend Run frontend workbench benchmarks and allocation profile"

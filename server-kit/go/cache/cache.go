@@ -96,10 +96,12 @@ type Serializer interface {
 // JSONSerializer is the default JSON serializer.
 type JSONSerializer struct{}
 
+// Marshal encodes v as JSON.
 func (JSONSerializer) Marshal(v any) ([]byte, error) {
 	return json.Marshal(v)
 }
 
+// Unmarshal decodes JSON data into v.
 func (JSONSerializer) Unmarshal(data []byte, v any) error {
 	return json.Unmarshal(data, v)
 }
@@ -427,6 +429,7 @@ func (m *MemoryBackend) cleanup() {
 	}
 }
 
+// Close stops the expiry sweeper. It is safe to call more than once.
 func (m *MemoryBackend) Close() error {
 	if m == nil {
 		return nil
@@ -437,6 +440,7 @@ func (m *MemoryBackend) Close() error {
 	return nil
 }
 
+// Get returns the value of key. A missing or expired key gives nil and no error.
 func (m *MemoryBackend) Get(ctx context.Context, key string) ([]byte, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -453,6 +457,7 @@ func (m *MemoryBackend) Get(ctx context.Context, key string) ([]byte, error) {
 	return item.data, nil
 }
 
+// Set stores value under key. A ttl of zero or less never expires.
 func (m *MemoryBackend) Set(ctx context.Context, key string, value []byte, ttl time.Duration) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -466,6 +471,7 @@ func (m *MemoryBackend) Set(ctx context.Context, key string, value []byte, ttl t
 	return nil
 }
 
+// Delete removes key. A missing key is not an error.
 func (m *MemoryBackend) Delete(ctx context.Context, key string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -473,6 +479,8 @@ func (m *MemoryBackend) Delete(ctx context.Context, key string) error {
 	return nil
 }
 
+// DeletePattern removes keys that match pattern and returns them.
+// Only a trailing * is a wildcard; any other pattern matches one exact key.
 func (m *MemoryBackend) DeletePattern(_ context.Context, pattern string) ([]string, error) {
 	// Simple prefix matching for memory backend.
 	m.mu.Lock()
@@ -493,6 +501,7 @@ func (m *MemoryBackend) DeletePattern(_ context.Context, pattern string) ([]stri
 	return matched, nil
 }
 
+// Exists reports whether key is present and not expired.
 func (m *MemoryBackend) Exists(ctx context.Context, key string) (bool, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

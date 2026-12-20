@@ -28,6 +28,8 @@ func HTTPMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// SnapshotHandler serves Snapshot as JSON. A nil collector uses Default.
+// WARNING: Mount it behind operational auth. The output shows paths and event types.
 func SnapshotHandler(collector *Collector) http.Handler {
 	if collector == nil {
 		collector = Default()
@@ -37,6 +39,8 @@ func SnapshotHandler(collector *Collector) http.Handler {
 	})
 }
 
+// TraceHandler serves the trace of one correlation ID as JSON. A nil collector uses Default.
+// WARNING: Mount it behind operational auth. Trace details can hold request data.
 func TraceHandler(collector *Collector) http.Handler {
 	if collector == nil {
 		collector = Default()

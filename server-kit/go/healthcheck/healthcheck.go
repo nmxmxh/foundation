@@ -34,10 +34,14 @@ import (
 type Status string
 
 const (
-	StatusHealthy   Status = "healthy"
+	// StatusHealthy means the dependency works.
+	StatusHealthy Status = "healthy"
+	// StatusUnhealthy means the dependency failed its check.
 	StatusUnhealthy Status = "unhealthy"
-	StatusDegraded  Status = "degraded"
-	StatusUnknown   Status = "unknown"
+	// StatusDegraded means the dependency works with reduced capacity or a fallback.
+	StatusDegraded Status = "degraded"
+	// StatusUnknown means the check has not run or did not finish.
+	StatusUnknown Status = "unknown"
 )
 
 // CheckResult is the result of a health check.

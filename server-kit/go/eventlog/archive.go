@@ -44,8 +44,10 @@ const (
 )
 
 var (
+	// ErrArchiveSinkRequired reports maintenance with no archive sink and no DiscardWithoutArchive.
 	ErrArchiveSinkRequired = errors.New("eventlog archive sink is required, or set DiscardWithoutArchive")
-	ErrArchiveCorrupt      = errors.New("eventlog archive segment is corrupt")
+	// ErrArchiveCorrupt reports an archive segment that fails its integrity check.
+	ErrArchiveCorrupt = errors.New("eventlog archive segment is corrupt")
 )
 
 // ArchivedEvent is one row in an archive segment.

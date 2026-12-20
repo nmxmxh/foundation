@@ -14,27 +14,37 @@ import (
 )
 
 const (
-	PayloadEncodingJSON     = "json"
+	// PayloadEncodingJSON is a payload as a JSON object. An empty encoding means JSON.
+	PayloadEncodingJSON = "json"
+	// PayloadEncodingProtobuf is a payload as binary protobuf bytes.
 	PayloadEncodingProtobuf = "protobuf"
 )
 
+// MessageFactory returns a new empty message.
 type MessageFactory func() proto.Message
 
+// ProtobufDecodeReuseMode says whether a request message may be reused across decodes.
 type ProtobufDecodeReuseMode string
 
 const (
-	ProtobufDecodeReuseDisabled         ProtobufDecodeReuseMode = ""
+	// ProtobufDecodeReuseDisabled resets the message before each decode. It is the default.
+	ProtobufDecodeReuseDisabled ProtobufDecodeReuseMode = ""
+	// ProtobufDecodeReuseCompleteMessages merges into the old message with no reset.
+	// CAUTION: Use it only when every request sets every field. An absent field keeps the old value.
 	ProtobufDecodeReuseCompleteMessages ProtobufDecodeReuseMode = "complete_messages"
 )
 
+// Binding connects one event type to its protobuf request and response messages.
 type Binding struct {
 	Request             MessageFactory
 	Response            MessageFactory
 	ProtobufDecodeReuse ProtobufDecodeReuseMode
 }
 
+// TypedHandlerFunc answers one decoded request message.
 type TypedHandlerFunc func(context.Context, proto.Message) (proto.Message, error)
 
+// DecodeRequestBytesIntoOptions configures DecodeRequestBytesIntoObject.
 type DecodeRequestBytesIntoOptions struct {
 	// CompleteMessage enables protobuf Merge reuse. Only use it when the payload
 	// contract does not rely on absent fields clearing prior state, or after the
@@ -42,6 +52,7 @@ type DecodeRequestBytesIntoOptions struct {
 	CompleteMessage bool
 }
 
+// Validate reports a binding with no request factory or another configuration error.
 func (b Binding) Validate() error {
 	if b.Request == nil {
 		return errors.New("request message factory is required")
@@ -63,10 +74,12 @@ func (b Binding) Validate() error {
 	return nil
 }
 
+// AllowsProtobufDecodeReuse reports whether the binding uses ProtobufDecodeReuseCompleteMessages.
 func (b Binding) AllowsProtobufDecodeReuse() bool {
 	return b.ProtobufDecodeReuse == ProtobufDecodeReuseCompleteMessages
 }
 
+// NewRequest returns a new request message.
 func (b Binding) NewRequest() (proto.Message, error) {
 	if b.Request == nil {
 		return nil, errors.New("request message factory is required")
@@ -78,6 +91,7 @@ func (b Binding) NewRequest() (proto.Message, error) {
 	return msg, nil
 }
 
+// NewResponse returns a new response message.
 func (b Binding) NewResponse() (proto.Message, error) {
 	if b.Response == nil {
 		return nil, errors.New("response message factory is required")
@@ -89,6 +103,8 @@ func (b Binding) NewResponse() (proto.Message, error) {
 	return msg, nil
 }
 
+// DecodeRequestObject decodes a JSON object payload into a new request message.
+// It copies metadata into the message metadata field, if the message has one.
 func (b Binding) DecodeRequestObject(payload extension.Object, metadata extension.Object) (proto.Message, error) {
 	msg, err := b.NewRequest()
 	if err != nil {
@@ -100,6 +116,7 @@ func (b Binding) DecodeRequestObject(payload extension.Object, metadata extensio
 	return msg, nil
 }
 
+// DecodeRequestBytesObject decodes protobuf bytes into a new request message, with metadata.
 func (b Binding) DecodeRequestBytesObject(payload []byte, metadata extension.Object) (proto.Message, error) {
 	msg, err := b.NewRequest()
 	if err != nil {
@@ -108,6 +125,8 @@ func (b Binding) DecodeRequestBytesObject(payload []byte, metadata extension.Obj
 	return b.DecodeRequestBytesIntoObject(msg, payload, metadata, DecodeRequestBytesIntoOptions{})
 }
 
+// DecodeRequestBytesIntoObject decodes protobuf bytes into target, with metadata.
+// It resets target first, unless opts.CompleteMessage is true and the payload is not empty.
 func (b Binding) DecodeRequestBytesIntoObject(target proto.Message, payload []byte, metadata extension.Object, opts DecodeRequestBytesIntoOptions) (proto.Message, error) {
 	if target == nil {
 		return nil, errors.New("target request message is required")
@@ -133,6 +152,7 @@ func (b Binding) DecodeRequestBytesIntoObject(target proto.Message, payload []by
 	return target, nil
 }
 
+// EncodeResponseObject converts msg to a JSON object payload. A nil msg gives an empty object.
 func (b Binding) EncodeResponseObject(msg proto.Message) (extension.Object, error) {
 	if msg == nil {
 		return extension.Object{}, nil
@@ -140,6 +160,7 @@ func (b Binding) EncodeResponseObject(msg proto.Message) (extension.Object, erro
 	return MessageToObject(msg)
 }
 
+// EncodeResponseBytes encodes msg as protobuf. A nil msg gives empty bytes.
 func (b Binding) EncodeResponseBytes(msg proto.Message) ([]byte, error) {
 	if msg == nil {
 		return []byte{}, nil
@@ -172,6 +193,8 @@ func (b Binding) EncodeResponseBytesArena(arena *scratch.Arena, msg proto.Messag
 	return proto.MarshalOptions{}.MarshalAppend(buf[:0], msg)
 }
 
+// ResponseFromObject decodes a JSON object into a new response message.
+// An unknown field is an error.
 func (b Binding) ResponseFromObject(payload extension.Object) (proto.Message, error) {
 	msg, err := b.NewResponse()
 	if err != nil {
@@ -183,6 +206,7 @@ func (b Binding) ResponseFromObject(payload extension.Object) (proto.Message, er
 	return msg, nil
 }
 
+// MessageToObject converts msg to an extension.Object with protobuf field names.
 func MessageToObject(msg proto.Message) (extension.Object, error) {
 	if msg == nil {
 		return extension.Object{}, nil
@@ -216,6 +240,8 @@ func metadataFieldDescriptor(msg proto.Message) protoreflect.FieldDescriptor {
 	return field
 }
 
+// DecodeObjectByEncoding decodes the request from payloadBytes for protobuf, or from payload for JSON.
+// An empty encoding means JSON. Any other encoding is an error.
 func DecodeObjectByEncoding(binding Binding, encoding string, payload extension.Object, payloadBytes []byte, metadata extension.Object) (proto.Message, error) {
 	switch normalizeEncoding(encoding) {
 	case PayloadEncodingProtobuf:

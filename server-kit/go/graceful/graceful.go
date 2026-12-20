@@ -15,6 +15,7 @@ import (
 )
 
 var (
+	// ErrRiverClientRequired reports a River emitter or scheduler with no client.
 	ErrRiverClientRequired = errors.New("graceful: river client is required")
 	// ErrEmitTxUnsupported is returned when a caller passes a non-nil pgx.Tx to
 	// an emitter that cannot honor transactional publish semantics (i.e. the
@@ -126,42 +127,49 @@ type Handler struct {
 // Option configures handler behavior.
 type Option func(*Handler)
 
+// WithLogger sets the handler logger.
 func WithLogger(l logger.Logger) Option {
 	return func(h *Handler) {
 		h.Log = l
 	}
 }
 
+// WithEventEmitter sets how the handler publishes events.
 func WithEventEmitter(emitter EventEmitter) Option {
 	return func(h *Handler) {
 		h.EventEmitter = emitter
 	}
 }
 
+// WithScheduler sets how the handler schedules jobs.
 func WithScheduler(scheduler Scheduler) Option {
 	return func(h *Handler) {
 		h.Scheduler = scheduler
 	}
 }
 
+// WithCache sets the handler cache.
 func WithCache(cache Cache) Option {
 	return func(h *Handler) {
 		h.Cache = cache
 	}
 }
 
+// WithService sets the service name in error contexts and events.
 func WithService(service string) Option {
 	return func(h *Handler) {
 		h.Service = service
 	}
 }
 
+// WithVersion sets the service version in events.
 func WithVersion(version string) Option {
 	return func(h *Handler) {
 		h.Version = version
 	}
 }
 
+// WithEventEnabled turns event publication on or off.
 func WithEventEnabled(enabled bool) Option {
 	return func(h *Handler) {
 		h.EventEnabled = enabled
@@ -283,6 +291,7 @@ type PublishEventArgs struct {
 	IdempotencyKey string           `json:"idempotency_key,omitempty"`
 }
 
+// Kind returns the River job kind "publish_event".
 func (PublishEventArgs) Kind() string { return "publish_event" }
 
 // InsertOptions captures queueing and timing hints for scheduled jobs.
@@ -297,10 +306,13 @@ type InMemoryEventEmitter struct {
 	Bus eventcontract.Bus
 }
 
+// NewInMemoryEventEmitter returns an emitter that publishes to bus at once. Use it in local development.
 func NewInMemoryEventEmitter(bus eventcontract.Bus) *InMemoryEventEmitter {
 	return &InMemoryEventEmitter{Bus: bus}
 }
 
+// EmitEvent validates the event type and publishes an envelope with the context correlation ID.
+// A nil emitter or bus does nothing.
 func (e *InMemoryEventEmitter) EmitEvent(ctx context.Context, eventType string, payload extension.Object, metadata extension.Object) error {
 	if e == nil || e.Bus == nil {
 		return nil
@@ -327,6 +339,8 @@ func (e *InMemoryEventEmitter) EmitEvent(ctx context.Context, eventType string, 
 	return e.Bus.Publish(ctx, envelope)
 }
 
+// EmitEventTx publishes at once and ignores the transaction.
+// CAUTION: The event is visible even if the transaction rolls back. Use RiverEventEmitter for transactional events.
 func (e *InMemoryEventEmitter) EmitEventTx(ctx context.Context, _ pgx.Tx, eventType string, payload extension.Object, metadata extension.Object) error {
 	return e.EmitEvent(ctx, eventType, payload, metadata)
 }
@@ -344,10 +358,12 @@ type ScheduledJob struct {
 	Opts  *InsertOptions
 }
 
+// NewInMemoryScheduler returns a scheduler that keeps jobs in memory, for tests.
 func NewInMemoryScheduler() *InMemoryScheduler {
 	return &InMemoryScheduler{jobs: make([]ScheduledJob, 0, 32)}
 }
 
+// Schedule records job to run at runAt.
 func (s *InMemoryScheduler) Schedule(ctx context.Context, job river.JobArgs, runAt time.Time) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -358,10 +374,12 @@ func (s *InMemoryScheduler) Schedule(ctx context.Context, job river.JobArgs, run
 	return nil
 }
 
+// ScheduleTx records job and ignores the transaction.
 func (s *InMemoryScheduler) ScheduleTx(ctx context.Context, _ pgx.Tx, job river.JobArgs, runAt time.Time) error {
 	return s.Schedule(ctx, job, runAt)
 }
 
+// ScheduleTxWithOpts records job with its insert options and ignores the transaction.
 func (s *InMemoryScheduler) ScheduleTxWithOpts(ctx context.Context, _ pgx.Tx, job river.JobArgs, runAt time.Time, opts *river.InsertOpts) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -375,6 +393,7 @@ func (s *InMemoryScheduler) ScheduleTxWithOpts(ctx context.Context, _ pgx.Tx, jo
 	return nil
 }
 
+// Jobs returns a copy of the recorded jobs.
 func (s *InMemoryScheduler) Jobs() []ScheduledJob {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -388,10 +407,13 @@ type RedisEventEmitter struct {
 	Bus eventcontract.Bus
 }
 
+// NewRedisEventEmitter returns an emitter that publishes to a Redis-backed bus.
 func NewRedisEventEmitter(bus eventcontract.Bus) *RedisEventEmitter {
 	return &RedisEventEmitter{Bus: bus}
 }
 
+// EmitEvent validates the event type and publishes an envelope with the context correlation ID.
+// A nil emitter or bus does nothing.
 func (e *RedisEventEmitter) EmitEvent(ctx context.Context, eventType string, payload extension.Object, metadata extension.Object) error {
 	if e == nil || e.Bus == nil {
 		return nil
@@ -417,6 +439,8 @@ func (e *RedisEventEmitter) EmitEvent(ctx context.Context, eventType string, pay
 	return e.Bus.Publish(ctx, envelope)
 }
 
+// EmitEventTx returns ErrEmitTxUnsupported for a non-nil transaction, because Redis cannot join it.
+// With a nil transaction it publishes at once.
 func (e *RedisEventEmitter) EmitEventTx(ctx context.Context, tx pgx.Tx, eventType string, payload extension.Object, metadata extension.Object) error {
 	if tx != nil {
 		return ErrEmitTxUnsupported
@@ -429,10 +453,12 @@ type RiverEventEmitter struct {
 	riverClient *river.Client[pgx.Tx]
 }
 
+// NewRiverEventEmitter returns an emitter that inserts a PublishEventArgs job for each event.
 func NewRiverEventEmitter(client *river.Client[pgx.Tx]) *RiverEventEmitter {
 	return &RiverEventEmitter{riverClient: client}
 }
 
+// EmitEvent inserts a PublishEventArgs job. The worker publishes the event later.
 func (e *RiverEventEmitter) EmitEvent(ctx context.Context, eventType string, payload extension.Object, metadata extension.Object) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -454,6 +480,7 @@ func (e *RiverEventEmitter) EmitEvent(ctx context.Context, eventType string, pay
 	return err
 }
 
+// EmitEventTx inserts the job in tx, so the event exists only if tx commits.
 func (e *RiverEventEmitter) EmitEventTx(ctx context.Context, tx pgx.Tx, eventType string, payload extension.Object, metadata extension.Object) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -480,10 +507,12 @@ type RiverScheduler struct {
 	riverClient *river.Client[pgx.Tx]
 }
 
+// NewRiverScheduler returns a scheduler that inserts River jobs.
 func NewRiverScheduler(client *river.Client[pgx.Tx]) *RiverScheduler {
 	return &RiverScheduler{riverClient: client}
 }
 
+// Schedule inserts job to run at runAt.
 func (s *RiverScheduler) Schedule(ctx context.Context, job river.JobArgs, runAt time.Time) error {
 	if s == nil || s.riverClient == nil {
 		return ErrRiverClientRequired
@@ -495,6 +524,7 @@ func (s *RiverScheduler) Schedule(ctx context.Context, job river.JobArgs, runAt 
 	return err
 }
 
+// ScheduleTx inserts job in tx, so it runs only if tx commits.
 func (s *RiverScheduler) ScheduleTx(ctx context.Context, tx pgx.Tx, job river.JobArgs, runAt time.Time) error {
 	if s == nil || s.riverClient == nil {
 		return ErrRiverClientRequired
@@ -506,6 +536,7 @@ func (s *RiverScheduler) ScheduleTx(ctx context.Context, tx pgx.Tx, job river.Jo
 	return err
 }
 
+// ScheduleTxWithOpts inserts job in tx with opts. runAt applies only when opts.ScheduledAt is zero.
 func (s *RiverScheduler) ScheduleTxWithOpts(ctx context.Context, tx pgx.Tx, job river.JobArgs, runAt time.Time, opts *river.InsertOpts) error {
 	if s == nil || s.riverClient == nil {
 		return ErrRiverClientRequired

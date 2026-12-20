@@ -70,6 +70,7 @@ type traceBuffer struct {
 	count  int
 }
 
+// TraceEvent is one recorded stage of a request, keyed by correlation ID.
 type TraceEvent struct {
 	CorrelationID string            `json:"correlation_id"`
 	Stage         string            `json:"stage"`
@@ -80,6 +81,7 @@ type TraceEvent struct {
 	Timestamp     time.Time         `json:"timestamp"`
 }
 
+// DatabasePoolPressure is the last recorded state of one connection pool.
 type DatabasePoolPressure struct {
 	ActiveConns          int32 `json:"active_conns"`
 	IdleConns            int32 `json:"idle_conns"`
@@ -89,6 +91,7 @@ type DatabasePoolPressure struct {
 	AcquireDurationMicro int64 `json:"acquire_duration_micro"`
 }
 
+// Snapshot is a copy of every counter at one time, for the snapshot endpoint.
 type Snapshot struct {
 	Timestamp   string              `json:"timestamp"`
 	HTTP        HTTPMetrics         `json:"http"`
@@ -100,37 +103,44 @@ type Snapshot struct {
 	Traces      TraceMetricsSummary `json:"traces"`
 }
 
+// HTTPMetrics counts HTTP requests by method, path, and status.
 type HTTPMetrics struct {
 	RequestCount map[string]int64 `json:"request_count"`
 }
 
+// DurationMetrics counts operations and their mean duration by operation and state.
 type DurationMetrics struct {
 	Count            map[string]int64 `json:"count"`
 	AvgDurationMicro map[string]int64 `json:"avg_duration_micro"`
 }
 
+// DatabaseMetrics counts database operations, their mean duration, and pool pressure.
 type DatabaseMetrics struct {
 	Count            map[string]int64                `json:"count"`
 	AvgDurationMicro map[string]int64                `json:"avg_duration_micro"`
 	Pool             map[string]DatabasePoolPressure `json:"pool"`
 }
 
+// WorkerMetrics counts worker jobs by kind, queue, and state, and the last queue depths.
 type WorkerMetrics struct {
 	Count      map[string]int64 `json:"count"`
 	QueueDepth map[string]int64 `json:"queue_depth"`
 }
 
+// ConcurrencyMetrics counts concurrency events, gauges, and mean durations by component.
 type ConcurrencyMetrics struct {
 	Count            map[string]int64 `json:"count"`
 	Gauge            map[string]int64 `json:"gauge"`
 	AvgDurationMicro map[string]int64 `json:"avg_duration_micro"`
 }
 
+// TraceMetricsSummary gives the size of the trace store.
 type TraceMetricsSummary struct {
 	CorrelationCount int `json:"correlation_count"`
 	EventCount       int `json:"event_count"`
 }
 
+// NewCollector returns an empty collector. Most code uses Default.
 func NewCollector() *Collector {
 	return &Collector{
 		httpRequests:          map[httpRequestKey]int64{},
@@ -156,10 +166,12 @@ func NewCollector() *Collector {
 
 var defaultCollector = NewCollector()
 
+// Default returns the process collector that the foundation middleware and workers record to.
 func Default() *Collector {
 	return defaultCollector
 }
 
+// RecordHTTPRequest counts one request. A nil collector does nothing, as do all Record methods.
 func (c *Collector) RecordHTTPRequest(method, path string, status int) {
 	if c == nil {
 		return
@@ -170,6 +182,7 @@ func (c *Collector) RecordHTTPRequest(method, path string, status int) {
 	c.mu.Unlock()
 }
 
+// RecordDispatch counts one event dispatch and its duration.
 func (c *Collector) RecordDispatch(eventType, state string, duration time.Duration) {
 	if c == nil {
 		return
@@ -187,6 +200,7 @@ func (c *Collector) RecordDispatch(eventType, state string, duration time.Durati
 	c.mu.Unlock()
 }
 
+// RecordRedisOperation counts one Redis operation and its duration.
 func (c *Collector) RecordRedisOperation(operation, state string, duration time.Duration) {
 	if c == nil {
 		return
@@ -204,6 +218,7 @@ func (c *Collector) RecordRedisOperation(operation, state string, duration time.
 	c.mu.Unlock()
 }
 
+// RecordDatabaseOperation counts one database operation and its duration.
 func (c *Collector) RecordDatabaseOperation(operation, state string, duration time.Duration) {
 	if c == nil {
 		return
@@ -221,6 +236,7 @@ func (c *Collector) RecordDatabaseOperation(operation, state string, duration ti
 	c.mu.Unlock()
 }
 
+// RecordDatabasePool stores the current state of the named pool. It replaces the previous state.
 func (c *Collector) RecordDatabasePool(name string, active, idle, total, max int32, acquireCount int64, acquireDuration time.Duration) {
 	if c == nil {
 		return
@@ -240,6 +256,7 @@ func (c *Collector) RecordDatabasePool(name string, active, idle, total, max int
 	c.mu.Unlock()
 }
 
+// RecordWorker counts one worker job state change.
 func (c *Collector) RecordWorker(kind, queue, state string) {
 	if c == nil {
 		return
@@ -259,6 +276,7 @@ func (c *Collector) RecordWorker(kind, queue, state string) {
 	c.mu.Unlock()
 }
 
+// RecordQueueDepth stores the current depth of queue.
 func (c *Collector) RecordQueueDepth(queue string, depth int) {
 	if c == nil {
 		return
@@ -274,6 +292,7 @@ func (c *Collector) RecordQueueDepth(queue string, depth int) {
 	c.mu.Unlock()
 }
 
+// RecordConcurrency counts one event of a concurrency primitive, for example a semaphore wait.
 func (c *Collector) RecordConcurrency(component, primitive, state string) {
 	if c == nil {
 		return
@@ -293,6 +312,7 @@ func (c *Collector) RecordConcurrency(component, primitive, state string) {
 	c.mu.Unlock()
 }
 
+// RecordConcurrencyGauge stores the current value of a named gauge.
 func (c *Collector) RecordConcurrencyGauge(component, name string, value int64) {
 	if c == nil {
 		return
@@ -312,6 +332,7 @@ func (c *Collector) RecordConcurrencyGauge(component, name string, value int64) 
 	c.mu.Unlock()
 }
 
+// RecordConcurrencyDuration counts one concurrency operation and its duration.
 func (c *Collector) RecordConcurrencyDuration(component, operation, state string, duration time.Duration) {
 	if c == nil {
 		return
@@ -332,6 +353,8 @@ func (c *Collector) RecordConcurrencyDuration(component, operation, state string
 	c.mu.Unlock()
 }
 
+// RecordTrace adds one stage to the trace of correlationID. Each trace is a ring buffer:
+// the oldest events go first. When there are too many traces, the oldest trace goes.
 func (c *Collector) RecordTrace(correlationID, stage, eventType, state, detail string, fields map[string]string) {
 	if c == nil {
 		return
@@ -377,6 +400,7 @@ func (c *Collector) RecordTrace(correlationID, stage, eventType, state, detail s
 	buf.start = (buf.start + 1) % len(buf.events)
 }
 
+// Trace returns the newest limit events of correlationID, oldest first. A limit of zero or less returns all.
 func (c *Collector) Trace(correlationID string, limit int) []TraceEvent {
 	if c == nil || correlationID == "" {
 		return nil
@@ -398,6 +422,7 @@ func (c *Collector) Trace(correlationID string, limit int) []TraceEvent {
 	return out
 }
 
+// Snapshot returns a copy of every counter.
 func (c *Collector) Snapshot() Snapshot {
 	if c == nil {
 		return Snapshot{}
@@ -460,6 +485,7 @@ func (c *Collector) Snapshot() Snapshot {
 	}
 }
 
+// Reset clears every counter and trace, for tests.
 func (c *Collector) Reset() {
 	if c == nil {
 		return

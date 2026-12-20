@@ -406,7 +406,9 @@ check_no_match_multiline "CP channel close must not use select-default race guar
 check_no_match_multiline "CP WaitGroup Add must happen before goroutine launch" "go\\s+func[\\s\\S]{0,240}\\b([A-Za-z0-9_]*wg|wg|group)\\.Add\\s*\\(" "$target" --glob '*.go'
 
 if [[ "$strict_foundation" == "true" ]]; then
-  check_no_match "CP foundation runtime SDK hot path avoids JSON materialization" "JSON\\.(parse|stringify)|map\\[string\\](any|interface\\{\\})" "$target/runtime-sdk" --glob '*.go' --glob '*.rs' --glob '*.ts' --glob '*.tsx'
+  # A JSON ABI boundary that runs once for each command, not on a hot path, needs an inline
+  # cp:allow-json-boundary waiver with its reason. Unwaived JSON still fails.
+  check_no_match_with_waiver "CP foundation runtime SDK hot path avoids JSON materialization" "cp:allow-json-boundary" "JSON\\.(parse|stringify)|map\\[string\\](any|interface\\{\\})" "$target/runtime-sdk" --glob '*.go' --glob '*.rs' --glob '*.ts' --glob '*.tsx'
   check_no_match "CP foundation consumers do not open raw websocket lanes" "__OVASABI_.*WEBSOCKET|window\\.__OVASABI_.*WS|new\\s+WebSocket\\s*\\(" "$target/frontend-kit" "$target/ui-minimal" --glob '*.ts' --glob '*.tsx'
   check_no_match "CP foundation no gRPC compatibility envelope as default" "grpcsvc\\.Envelope" "$target/server-kit" --glob '*.go'
   check_no_match "CP foundation app up migrations avoid destructive drops" "^\\s*drop\\s+(table|type|function|index|schema)\\b" "$target" --glob '*up.sql' --glob '!**/server-kit/sql/river_setup.up.sql'

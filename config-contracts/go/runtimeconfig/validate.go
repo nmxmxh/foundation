@@ -111,6 +111,9 @@ func ValidateServer(cfg ServerRuntimeConfig) error {
 	if cfg.ObjectStorage.Strict && (cfg.ObjectStorage.Endpoint == "" || cfg.ObjectStorage.Region == "" || cfg.ObjectStorage.Bucket == "" || cfg.ObjectStorage.AccessKey == "" || cfg.ObjectStorage.SecretKey == "") {
 		return fmt.Errorf("strict object storage requires endpoint, region, bucket, access key, and secret key")
 	}
+	if cfg.ObjectStorage.Strict && IsMemoryObjectEndpoint(cfg.ObjectStorage.Endpoint) {
+		return fmt.Errorf("strict object storage refuses a memory endpoint: objects in process memory are lost on restart")
+	}
 	if cfg.JWT.Secret == "" || cfg.JWT.Issuer == "" {
 		return fmt.Errorf("jwt secret and issuer are required")
 	}
@@ -203,4 +206,11 @@ func postQuantumConfigIsZero(cfg PostQuantumConfig) bool {
 
 func sloConfigIsZero(cfg SLOConfig) bool {
 	return cfg.DispatchP99LatencyMS == 0 && cfg.WorkerSuccessRate == 0 && cfg.EventDeliveryLagMS == 0
+}
+
+// IsMemoryObjectEndpoint reports an object storage endpoint that keeps objects in process memory:
+// one that starts with memory:// or mem://, in any case. Strict storage refuses it.
+func IsMemoryObjectEndpoint(endpoint string) bool {
+	endpoint = strings.ToLower(strings.TrimSpace(endpoint))
+	return strings.HasPrefix(endpoint, "memory://") || strings.HasPrefix(endpoint, "mem://")
 }

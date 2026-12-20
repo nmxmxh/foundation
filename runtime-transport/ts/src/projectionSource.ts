@@ -19,6 +19,7 @@ import { type JsonRecord } from "./jsonRecord";
 // Structural mirrors of frontend-kit's read-model types. Defined locally so the
 // transport layer does not import the higher UI layer; they meet frontend-kit's
 // HermesProjectionSource structurally at the scaffold seam.
+/** One tenant collection of a projection. */
 export type ProjectionScope = {
   tenantId: string;
   domain: string;
@@ -37,6 +38,7 @@ export type ProjectionMutation = {
   fields?: JsonRecord;
 };
 
+/** A projection read. `sinceWatermark` asks only for changes after that point. */
 export type ProjectionLoadRequest = {
   scope: ProjectionScope;
   sinceWatermark?: string;
@@ -301,6 +303,7 @@ export type ProjectionTransportPhase =
   | "degraded"
   | "closed";
 
+/** The connection state of a projection source, for status display. */
 export type ProjectionTransportStatus = {
   phase: ProjectionTransportPhase;
   scope: ProjectionScope;
@@ -677,6 +680,11 @@ export type DefaultProjectionSourceOptions = ProjectionEndpointOptions & {
 // createDefaultProjectionSource builds a projection source from derived
 // endpoints, sharing one proto codec across both lanes. Returns undefined when
 // no endpoint is resolvable, so the caller can fall back to offline mode.
+/**
+ * Builds a projection source with an HTTP load path and a WebSocket live path from derived endpoints.
+ * The two paths share one protobuf codec. It returns `undefined` when no endpoint resolves,
+ * so the caller can use offline mode.
+ */
 export const createDefaultProjectionSource = (
   options: DefaultProjectionSourceOptions = {},
 ): HermesProjectionSourceCompatible | undefined => {

@@ -30,6 +30,7 @@ export const MinimalGlobalStyles = () => {
   return block ? <style data-minimal-theme={theme.name}>{block}</style> : null;
 };
 
+/** Gives the theme to every Foundation primitive below it. `theme` overrides only the keys it sets. */
 export const MinimalThemeProvider = ({
   theme,
   children,

@@ -15,18 +15,22 @@ const (
 	defaultTailerIdle  = 25 * time.Millisecond
 )
 
+// SourceMessage is one stream message: its ID and its field values.
 type SourceMessage struct {
 	ID     string
 	Values redispkg.Values
 }
 
+// MessageSource reads stream messages and acknowledges them after they apply.
 type MessageSource interface {
 	Read(context.Context, int) ([]SourceMessage, error)
 	Ack(context.Context, ...string) error
 }
 
+// MessageDecoder turns one message into events. An error quarantines the message.
 type MessageDecoder func(context.Context, SourceMessage) ([]Event, error)
 
+// Tailer applies decoded stream messages to one projection.
 type Tailer struct {
 	store      *Store
 	projection string
@@ -36,11 +40,13 @@ type Tailer struct {
 	idleWait   time.Duration
 }
 
+// TailerOptions bounds a tailer. Zero values take the defaults.
 type TailerOptions struct {
 	MaxBatch int
 	IdleWait time.Duration
 }
 
+// TailResult counts what one PollOnce did.
 type TailResult struct {
 	Read    int
 	Decoded int
@@ -52,6 +58,7 @@ type TailResult struct {
 	Apply       ApplyResult
 }
 
+// NewTailer returns a tailer for projection. Zero options take the defaults.
 func NewTailer(store *Store, projection string, source MessageSource, decode MessageDecoder, opts TailerOptions) (*Tailer, error) {
 	projection = strings.TrimSpace(projection)
 	if store == nil || projection == "" || source == nil || decode == nil {
@@ -66,6 +73,9 @@ func NewTailer(store *Store, projection string, source MessageSource, decode Mes
 	return &Tailer{store: store, projection: projection, source: source, decode: decode, maxBatch: opts.MaxBatch, idleWait: opts.IdleWait}, nil
 }
 
+// PollOnce reads one batch, applies it, and acknowledges it. A message that does not decode
+// is quarantined: it is acknowledged and dropped. A system error from apply returns without
+// an acknowledgement, so the source delivers the batch again.
 func (t *Tailer) PollOnce(ctx context.Context) (TailResult, error) {
 	if err := ctxErr(ctx); err != nil {
 		return TailResult{}, err
@@ -98,6 +108,7 @@ func (t *Tailer) PollOnce(ctx context.Context) (TailResult, error) {
 	return result, nil
 }
 
+// Run calls PollOnce until ctx ends or an error occurs. It waits IdleWait after an empty read.
 func (t *Tailer) Run(ctx context.Context) error {
 	for {
 		if err := ctxErr(ctx); err != nil {
@@ -197,6 +208,7 @@ func waitForTailerIdle(ctx context.Context, wait time.Duration) error {
 	}
 }
 
+// RedisStreamSource reads messages from a Redis stream through a consumer group.
 type RedisStreamSource struct {
 	client   redispkg.Client
 	stream   string
@@ -204,6 +216,7 @@ type RedisStreamSource struct {
 	consumer string
 }
 
+// NewRedisStreamSource returns a source for stream, group, and consumer.
 func NewRedisStreamSource(client redispkg.Client, stream string, group string, consumer string) (*RedisStreamSource, error) {
 	stream = strings.TrimSpace(stream)
 	group = strings.TrimSpace(group)
@@ -214,6 +227,7 @@ func NewRedisStreamSource(client redispkg.Client, stream string, group string, c
 	return &RedisStreamSource{client: client, stream: stream, group: group, consumer: consumer}, nil
 }
 
+// Read reads up to count messages for the consumer, pending ones first.
 func (s *RedisStreamSource) Read(ctx context.Context, count int) ([]SourceMessage, error) {
 	messages, err := s.client.XReadGroupPending(ctx, s.stream, s.group, s.consumer, int64(count))
 	if err != nil {
@@ -232,6 +246,7 @@ func (s *RedisStreamSource) Read(ctx context.Context, count int) ([]SourceMessag
 	return out, nil
 }
 
+// Ack acknowledges messages by ID in the consumer group.
 func (s *RedisStreamSource) Ack(ctx context.Context, ids ...string) error {
 	if len(ids) == 0 {
 		return nil

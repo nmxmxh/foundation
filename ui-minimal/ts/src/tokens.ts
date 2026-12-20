@@ -196,6 +196,7 @@ export const mergeRecord = <T extends object>(base: T, override?: DeepPartial<T>
   return next;
 };
 
+/** Returns the default theme with `overrides` merged in, key by key. */
 export const createMinimalTheme = (overrides?: DeepPartial<MinimalTheme>): ResolvedMinimalTheme =>
   mergeRecord(minimalBaseTheme, overrides as DeepPartial<ResolvedMinimalTheme>);
 

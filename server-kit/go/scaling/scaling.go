@@ -12,10 +12,14 @@ import (
 type Tier int
 
 const (
-	TierDevelopment Tier = iota // 1-4 cores
-	TierMidRange                // 5-8 cores
-	TierProduction              // 9-16 cores
-	TierHyperscale              // 16+ cores
+	// TierDevelopment is 1 to 4 cores.
+	TierDevelopment Tier = iota
+	// TierMidRange is 5 to 8 cores.
+	TierMidRange
+	// TierProduction is 9 to 16 cores.
+	TierProduction
+	// TierHyperscale is 17 cores or more.
+	TierHyperscale
 )
 
 // Config holds auto-tuned scaling parameters.

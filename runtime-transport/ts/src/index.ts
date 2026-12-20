@@ -1,6 +1,7 @@
 import { encodeCanonicalJSON } from "./binaryEnvelope";
 import { type JsonRecord } from "./jsonRecord";
 export type TransportKind = "postMessage" | "transferable" | "sab" | "native" | "webtransport" | "ws" | "http" | "wasm";
+/** How an envelope payload is encoded on the wire. */
 export type PayloadEncoding = "json" | "protobuf" | "capnp" | "binary";
 export type ProtobufCodec<TPayload> = {
   encode: (payload: TPayload) => Uint8Array;
@@ -16,6 +17,10 @@ export type EnvelopeMetadata = {
   extra: JsonRecord;
 };
 
+/**
+ * The message that every transport carries: an event type, a payload, and request metadata.
+ * Build it with `createEnvelope`.
+ */
 export type RuntimeEnvelope<TPayload = JsonRecord> = {
   eventType: string;
   payload: TPayload;
@@ -23,6 +28,7 @@ export type RuntimeEnvelope<TPayload = JsonRecord> = {
   metadata: EnvelopeMetadata;
 };
 
+/** Maps one event type to its HTTP method and path, the capability it needs, and the transports to try in order. */
 export type RuntimeRoute = {
   method: string;
   path: string;
@@ -56,8 +62,10 @@ export type EnvelopeFactoryInput<TPayload> = {
   schemaVersion?: string;
 };
 
+/** The route lookup that `createRouteRegistry` returns. */
 export type RouteRegistry = ReturnType<typeof createRouteRegistry>;
 
+/** A handle that stops a subscription when you call `unsubscribe`. */
 export type Subscription = {
   unsubscribe: () => void;
 };
@@ -219,6 +227,12 @@ export const parseEventType = (eventType: string): ParsedEventType => {
 
 export const eventTerminalState = (eventType: string): string => parseEventType(eventType).state;
 
+/**
+ * Builds a JSON envelope. It generates a correlation ID, request ID, and idempotency key when you do not give them.
+ * CAUTION: To retry a command, send the same envelope again or pass the same `idempotencyKey`.
+ * `emitEvent` takes it as `EmitEventOptions.idempotencyKey`.
+ * A new envelope has a new key, so the server applies the command again.
+ */
 export const createEnvelope = <TPayload>(input: EnvelopeFactoryInput<TPayload>): RuntimeEnvelope<TPayload> => {
   return {
     eventType: parseEventType(input.eventType).raw,
@@ -259,6 +273,10 @@ export const decodeProtobufPayload = <TPayload>(payload: unknown, codec: Protobu
   throw new Error("protobuf payloads require Uint8Array transport bodies");
 };
 
+/**
+ * Builds the route lookup by event type and by method and path.
+ * It throws on a route with no method or path, or on a duplicate event type or path.
+ */
 export const createRouteRegistry = (routes: RuntimeRoute[]) => {
   const normalizedRoutes = routes.map((route) => ({
     ...route,

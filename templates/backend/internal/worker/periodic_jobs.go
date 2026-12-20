@@ -10,6 +10,11 @@ import (
 // PeriodicJobs returns the list of periodic jobs to be scheduled.
 // Add your periodic job definitions here.
 //
+// Foundation modules return their own periodic jobs from a RegisterX call in
+// cmd/worker/main.go, for example eventlog.RegisterMaintenance and
+// statemachine.RegisterReplayAudit. Do not copy those jobs here.
+// See the package doc of server-kit/go/worker for the convention.
+//
 // Two rules govern a recurring producer, and both are load-bearing.
 //
 // A durable queue is a crash-safety mechanism, not a scheduler clock. A sweep

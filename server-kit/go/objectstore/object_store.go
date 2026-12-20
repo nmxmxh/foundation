@@ -3,6 +3,7 @@ package objectstore
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -23,11 +24,17 @@ import (
 
 const maxInt64 = int64(1<<63 - 1)
 
+// ErrStrictMemoryEndpoint reports a strict store configured with a memory endpoint.
+// Strict storage must keep objects across a restart, and process memory does not.
+var ErrStrictMemoryEndpoint = errors.New("objectstore: strict storage refuses a memory endpoint")
+
+// PutOptions sets the content type and user metadata of a stored object.
 type PutOptions struct {
 	ContentType string
 	Metadata    map[string]string
 }
 
+// Object describes one stored object.
 type Object struct {
 	Key         string
 	Bucket      string
@@ -44,6 +51,9 @@ type storedObject struct {
 	metadata    map[string]string
 }
 
+// Store reads and writes objects in one S3-compatible bucket. An endpoint that starts with
+// memory:// or mem:// keeps objects in process memory, for tests and local work.
+// With Strict, a memory endpoint is refused: every call returns ErrStrictMemoryEndpoint.
 type Store struct {
 	Endpoint        string
 	PresignEndpoint string
@@ -63,8 +73,12 @@ type Store struct {
 
 	presignSession *session.Session
 	presignClient  *s3.S3
+
+	// configErr fails every call of a store that New refused to configure.
+	configErr error
 }
 
+// New returns a store for cfg. It makes no network call: the S3 client is created on first use.
 func New(cfg runtimeconfig.ObjectStorageConfig) *Store {
 	store := &Store{
 		Endpoint:        strings.TrimSpace(cfg.Endpoint),
@@ -77,6 +91,11 @@ func New(cfg runtimeconfig.ObjectStorageConfig) *Store {
 		Strict:          cfg.Strict,
 	}
 	if isMemoryEndpoint(store.Endpoint) {
+		if store.Strict {
+			// Strict storage must survive a restart. Every call fails, so the mistake shows at once.
+			store.configErr = ErrStrictMemoryEndpoint
+			return store
+		}
 		store.memory = true
 		store.blobs = map[string]storedObject{}
 		return store
@@ -84,6 +103,7 @@ func New(cfg runtimeconfig.ObjectStorageConfig) *Store {
 	return store
 }
 
+// Describe returns the driver, endpoint, region, and bucket for diagnostics. It never includes credentials.
 func (s *Store) Describe() map[string]string {
 	if s == nil {
 		return map[string]string{}
@@ -100,6 +120,7 @@ func (s *Store) Describe() map[string]string {
 	}
 }
 
+// PutBytes stores payload under key and returns the stored object.
 func (s *Store) PutBytes(ctx context.Context, key string, payload []byte, opts PutOptions) (Object, error) {
 	if s == nil {
 		return Object{}, fmt.Errorf("object store is required")
@@ -163,6 +184,8 @@ func (s *Store) PutBytes(ctx context.Context, key string, payload []byte, opts P
 	}, nil
 }
 
+// PresignPut returns a URL that lets a client upload key until expiry ends.
+// An empty contentType means application/octet-stream. Memory mode returns ObjectURL.
 func (s *Store) PresignPut(ctx context.Context, key, contentType string, expiry time.Duration) (string, error) {
 	if s == nil {
 		return "", fmt.Errorf("object store is required")
@@ -192,6 +215,7 @@ func (s *Store) PresignPut(ctx context.Context, key, contentType string, expiry 
 	return req.Presign(expiry)
 }
 
+// PresignGet returns a URL that lets a client download key until expiry ends.
 func (s *Store) PresignGet(ctx context.Context, key string, expiry time.Duration) (string, error) {
 	if s == nil {
 		return "", fmt.Errorf("object store is required")
@@ -215,6 +239,7 @@ func (s *Store) PresignGet(ctx context.Context, key string, expiry time.Duration
 	return req.Presign(expiry)
 }
 
+// PutFile streams the file at localPath to key.
 func (s *Store) PutFile(ctx context.Context, key, localPath string, opts PutOptions) (Object, error) {
 	if s == nil {
 		return Object{}, fmt.Errorf("object store is required")
@@ -278,6 +303,7 @@ func (s *Store) PutFile(ctx context.Context, key, localPath string, opts PutOpti
 	}, nil
 }
 
+// PutStream stores size bytes from reader under key.
 func (s *Store) PutStream(ctx context.Context, key string, reader io.Reader, size int64, opts PutOptions) (Object, error) {
 	if s == nil {
 		return Object{}, fmt.Errorf("object store is required")
@@ -352,6 +378,8 @@ func (s *Store) PutStream(ctx context.Context, key string, reader io.Reader, siz
 	}, nil
 }
 
+// ReadBytes returns the whole object.
+// CAUTION: It reads the object into memory. Use Open or GetRange for large objects.
 func (s *Store) ReadBytes(ctx context.Context, key string) ([]byte, error) {
 	if s == nil {
 		return nil, fmt.Errorf("object store is required")
@@ -385,6 +413,7 @@ func (s *Store) ReadBytes(ctx context.Context, key string) ([]byte, error) {
 	return io.ReadAll(output.Body)
 }
 
+// Open returns a reader of the object and its description. The caller must close the reader.
 func (s *Store) Open(ctx context.Context, key string) (io.ReadCloser, Object, error) {
 	if s == nil {
 		return nil, Object{}, fmt.Errorf("object store is required")
@@ -434,6 +463,8 @@ func (s *Store) Open(ctx context.Context, key string) (io.ReadCloser, Object, er
 	return output.Body, object, nil
 }
 
+// GetRange returns a reader of length bytes from offset. A negative offset or a length
+// of zero or less is an error. The caller must close the reader.
 func (s *Store) GetRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, Object, error) {
 	if s == nil {
 		return nil, Object{}, fmt.Errorf("object store is required")
@@ -506,6 +537,7 @@ func checkedRangeEnd(offset, length int64) (int64, error) {
 	return offset + length, nil
 }
 
+// Delete removes the object.
 func (s *Store) Delete(ctx context.Context, key string) error {
 	if s == nil {
 		return fmt.Errorf("object store is required")
@@ -531,6 +563,8 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 	return err
 }
 
+// StageToTempFile copies the object to a new temporary file and returns its path and a cleanup function.
+// The caller must call cleanup to remove the file.
 func (s *Store) StageToTempFile(ctx context.Context, key, prefix, suffix string) (string, func() error, error) {
 	if s == nil {
 		return "", nil, fmt.Errorf("object store is required")
@@ -570,6 +604,7 @@ func (s *Store) StageToTempFile(ctx context.Context, key, prefix, suffix string)
 	return path, cleanup, nil
 }
 
+// ObjectURL returns the URL of key on the endpoint. It does not sign the URL.
 func (s *Store) ObjectURL(key string) string {
 	if s == nil {
 		return ""
@@ -596,6 +631,9 @@ func (s *Store) ObjectURL(key string) string {
 func (s *Store) s3Client() (*s3.S3, error) {
 	if s == nil {
 		return nil, fmt.Errorf("object store is required")
+	}
+	if s.configErr != nil {
+		return nil, s.configErr
 	}
 	if s.client != nil {
 		return s.client, nil
@@ -629,6 +667,9 @@ func (s *Store) getPresignClient() (*s3.S3, error) {
 	if s == nil {
 		return nil, fmt.Errorf("object store is required")
 	}
+	if s.configErr != nil {
+		return nil, s.configErr
+	}
 	if s.PresignEndpoint == "" || s.PresignEndpoint == s.Endpoint {
 		return s.s3Client()
 	}
@@ -658,8 +699,7 @@ func (s *Store) getPresignClient() (*s3.S3, error) {
 }
 
 func isMemoryEndpoint(endpoint string) bool {
-	endpoint = strings.ToLower(strings.TrimSpace(endpoint))
-	return strings.HasPrefix(endpoint, "memory://") || strings.HasPrefix(endpoint, "mem://")
+	return runtimeconfig.IsMemoryObjectEndpoint(endpoint)
 }
 
 func normalizeKey(key string) string {

@@ -2,6 +2,7 @@ package intelligence
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -126,5 +127,57 @@ func BenchmarkCollectEntities(b *testing.B) {
 		if len(refs) != 3 {
 			b.Fatalf("len(refs) = %d", len(refs))
 		}
+	}
+}
+
+// largePayload builds a payload whose nested objects hold more than 512 distinct tokens
+// in total, so the token cap decides which objects are read.
+func largePayload() extension.Object {
+	payload := extension.Object{}
+	for i := 0; i < 40; i++ {
+		nested := extension.Object{}
+		for j := 0; j < 20; j++ {
+			nested[fmt.Sprintf("field%c%c", 'a'+i%26, 'a'+j%26)] = extension.String(fmt.Sprintf("word%c%c%c value%c%c", 'a'+i%26, 'a'+j%26, 'a'+(i/26), 'a'+j%26, 'a'+i%26))
+		}
+		payload[fmt.Sprintf("section%c%c", 'a'+i%26, 'a'+i/26)] = extension.ObjectValue(nested)
+	}
+	return payload
+}
+
+func smallPayload() extension.Object {
+	return extension.Object{
+		"brand_profile_id": extension.String("brand_123"),
+		"name":             extension.String("Ovasabi Studio research memo"),
+		"status":           extension.String("draft"),
+	}
+}
+
+func TestExtractIsDeterministicForPayloadsAboveTheTokenCap(t *testing.T) {
+	input := Input{EventType: "brand:create:v1:requested", Payload: largePayload()}
+	want := Extract(input, DefaultKeywordLimit, DefaultVectorDims)
+	for i := 0; i < 50; i++ {
+		got := Extract(input, DefaultKeywordLimit, DefaultVectorDims)
+		if !slices.Equal(got.Keywords, want.Keywords) {
+			t.Fatalf("run %d: keywords differ:\n got %v\nwant %v", i, got.Keywords, want.Keywords)
+		}
+		if !slices.Equal(got.Relevance, want.Relevance) {
+			t.Fatalf("run %d: relevance vector differs", i)
+		}
+	}
+}
+
+func BenchmarkExtractSmallPayload(b *testing.B) {
+	input := Input{EventType: "brand:create:v1:requested", Payload: smallPayload()}
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = Extract(input, DefaultKeywordLimit, DefaultVectorDims)
+	}
+}
+
+func BenchmarkExtractLargePayload(b *testing.B) {
+	input := Input{EventType: "brand:create:v1:requested", Payload: largePayload()}
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = Extract(input, DefaultKeywordLimit, DefaultVectorDims)
 	}
 }

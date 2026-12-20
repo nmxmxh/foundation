@@ -1,14 +1,17 @@
 package events
 
 import (
-	foundationpb "github.com/nmxmxh/ovasabi_foundation/runtime-transport/go/generated/foundation/v1"
-	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/extension"
-	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/scratch"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/timestamppb"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	foundationpb "github.com/nmxmxh/ovasabi_foundation/runtime-transport/go/generated/foundation/v1"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/extension"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/scratch"
 )
 
 func TestEnvelopeBinaryRoundTripWithJSONPayload(t *testing.T) {
@@ -260,8 +263,11 @@ func TestValidateLazyMetadataFastPath(t *testing.T) {
 			wantErr: "missing timestamp",
 		},
 		"binary encoding requires bytes": {
-			mut:     func(env *Envelope, _ *foundationpb.Metadata) { env.PayloadEncoding = PayloadEncodingProtobuf },
+			mut:     func(env *Envelope, _ *foundationpb.Metadata) { env.PayloadEncoding = PayloadEncodingCapnp },
 			wantErr: "requires payload bytes",
+		},
+		"empty protobuf message is valid": {
+			mut: func(env *Envelope, _ *foundationpb.Metadata) { env.PayloadEncoding = PayloadEncodingProtobuf },
 		},
 		"binary encoding with bytes": {
 			mut: func(env *Envelope, _ *foundationpb.Metadata) {
@@ -777,4 +783,143 @@ func TestInternStringBoundsAndCapacity(t *testing.T) {
 	if currentCount > maxInternCacheEntries {
 		t.Fatalf("internCacheCount %d exceeded max %d", currentCount, maxInternCacheEntries)
 	}
+}
+
+// These tests guard a silent-loss bug. ToBinary used to write "{}" for a JSON envelope whose
+// payload was only in PayloadBytes, which is the state FromBinary leaves. A decode and
+// re-encode therefore emptied the payload without an error.
+
+func payloadBytesEnvelope(payload string) Envelope {
+	return Envelope{EventType: "account:deposited:success", PayloadEncoding: PayloadEncodingJSON,
+		PayloadBytes: []byte(payload), CorrelationID: "corr_payload_bytes", Timestamp: time.Unix(1, 0).UTC()}
+}
+
+func decodedPayload(t *testing.T, raw []byte) extension.Object {
+	t.Helper()
+	env, err := FromBinary(raw)
+	if err != nil {
+		t.Fatalf("FromBinary: %v", err)
+	}
+	if err := env.MaterializePayload(); err != nil {
+		t.Fatalf("MaterializePayload: %v", err)
+	}
+	return env.Payload
+}
+
+// amountOf returns the amount field as text, whatever numeric kind the decoder chose.
+func amountOf(payload extension.Object) string {
+	value, ok := payload["amount"]
+	if !ok {
+		return "<missing>"
+	}
+	return fmt.Sprint(value.Interface())
+}
+
+func TestToBinaryKeepsJSONPayloadBytes(t *testing.T) {
+	raw, err := payloadBytesEnvelope(`{"amount":5}`).ToBinary()
+	if err != nil {
+		t.Fatalf("ToBinary: %v", err)
+	}
+	if got := amountOf(decodedPayload(t, raw)); got != "5" {
+		t.Fatalf("amount = %s, want 5; the payload bytes were dropped", got)
+	}
+}
+
+func TestDecodeThenReencodeKeepsJSONPayload(t *testing.T) {
+	original := Envelope{EventType: "account:deposited:success", PayloadEncoding: PayloadEncodingJSON,
+		Payload: extension.Object{"amount": extension.Int(7)}, CorrelationID: "corr_relay", Timestamp: time.Unix(1, 0).UTC()}
+	raw, err := original.ToBinary()
+	if err != nil {
+		t.Fatalf("ToBinary: %v", err)
+	}
+	relayed, err := FromBinary(raw)
+	if err != nil {
+		t.Fatalf("FromBinary: %v", err)
+	}
+	if relayed.Payload != nil {
+		t.Fatalf("FromBinary materialized the payload; this test needs the lazy state")
+	}
+	again, err := relayed.ToBinary()
+	if err != nil {
+		t.Fatalf("relay ToBinary: %v", err)
+	}
+	if got := amountOf(decodedPayload(t, again)); got != "7" {
+		t.Fatalf("amount after relay = %s, want 7", got)
+	}
+	arenaRaw, err := relayed.ToBinaryWithArena(nil)
+	if err != nil || amountOf(decodedPayload(t, arenaRaw)) != "7" {
+		t.Fatalf("arena relay lost the payload: %v", err)
+	}
+}
+
+func TestToBinaryPayloadObjectWinsOverBytes(t *testing.T) {
+	env := payloadBytesEnvelope(`{"amount":1}`)
+	env.Payload = extension.Object{"amount": extension.Int(2)}
+	raw, err := env.ToBinary()
+	if err != nil {
+		t.Fatalf("ToBinary: %v", err)
+	}
+	if got := amountOf(decodedPayload(t, raw)); got != "2" {
+		t.Fatalf("amount = %s, want the Payload object value 2", got)
+	}
+}
+
+func TestToBinaryRejectsNonObjectJSONPayloadBytes(t *testing.T) {
+	for _, payload := range []string{`[1,2]`, `5`, `"text"`, `{"open":`, ` `} {
+		_, err := payloadBytesEnvelope(payload).ToBinary()
+		if strings.TrimSpace(payload) == "" {
+			if err != nil {
+				t.Fatalf("blank payload bytes must encode as {}: %v", err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), "JSON object") {
+			t.Fatalf("payload %q: err = %v, want a JSON object error", payload, err)
+		}
+	}
+}
+
+// BenchmarkRelayReencode decodes an envelope and encodes it again without touching the payload.
+func BenchmarkRelayReencode(b *testing.B) {
+	raw := relayFixture(b)
+	b.ReportAllocs()
+	for b.Loop() {
+		env, err := FromBinary(raw)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if _, err := env.ToBinary(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkRelayMaterializeReencode is the workaround that a correct relay needed before the fix.
+func BenchmarkRelayMaterializeReencode(b *testing.B) {
+	raw := relayFixture(b)
+	b.ReportAllocs()
+	for b.Loop() {
+		env, err := FromBinary(raw)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := env.MaterializePayload(); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := env.ToBinary(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func relayFixture(b *testing.B) []byte {
+	b.Helper()
+	payload := extension.Object{"amount": extension.Int(1250), "currency": extension.String("NGN"),
+		"memo": extension.String("monthly settlement for the northern region"), "lines": extension.Int(12)}
+	raw, err := Envelope{EventType: "ledger:settled:success", PayloadEncoding: PayloadEncodingJSON, Payload: payload,
+		CorrelationID: "corr_relay_bench", Timestamp: time.Unix(1, 0).UTC()}.ToBinary()
+	if err != nil {
+		b.Fatal(err)
+	}
+	return raw
 }

@@ -300,6 +300,8 @@ func normalizeQuery(query Query) Query {
 	return query
 }
 
+// NewQueryFilter builds an equality filter for a scalar value. ok is false for an empty
+// field or a value that has no scalar index form.
 func NewQueryFilter(field string, value any) (QueryFilter, bool) {
 	recordValue, ok := database.RecordValueFromAny(value)
 	if !ok {
@@ -316,10 +318,12 @@ func NewQueryFilter(field string, value any) (QueryFilter, bool) {
 	return QueryFilter{Field: field, Kind: kind, Value: encoded}, true
 }
 
+// RecordQuery converts q to the database query with the same filters and limit.
 func (q Query) RecordQuery() database.RecordQuery {
 	return database.RecordQuery{Limit: q.Limit, Filters: q.Plan.RecordFilters()}.Normalize()
 }
 
+// QueryWithFilters builds a Query for the tenant. Filters with an empty field are dropped.
 func QueryWithFilters(organizationID string, limit int, filters ...QueryFilter) Query {
 	planned := make([]QueryFilter, 0, len(filters))
 	for _, filter := range filters {
@@ -345,6 +349,8 @@ func QueryWithFilters(organizationID string, limit int, filters ...QueryFilter) 
 	}
 }
 
+// QueryFromRecordQuery converts a database query to a Query for the tenant.
+// A filter whose value has no scalar index form is dropped, so the result can match more records.
 func QueryFromRecordQuery(organizationID string, query database.RecordQuery) Query {
 	if len(query.Filters) == 1 {
 		filter := query.Filters[0]
@@ -374,6 +380,7 @@ func QueryFromRecordQuery(organizationID string, query database.RecordQuery) Que
 	return QueryWithFilters(organizationID, query.Limit, filters...)
 }
 
+// RecordFilters returns the planned filters as database filters.
 func (p QueryPlan) RecordFilters() []database.RecordFilter {
 	if p.count == 0 {
 		return nil

@@ -1299,6 +1299,10 @@ returns its River periodic job. The template worker main calls it before
 same call to existing apps. A worker main without the canonical shape is left
 alone and reported as a manual step.
 
+`statemachine.RegisterReplayAudit` uses the same convention for the state
+machine lane. See `state_machine_lane.md` and the package doc of
+`server-kit/go/worker`.
+
 | Variable | Default | Meaning |
 | :--- | :--- | :--- |
 | `EVENTLOG_ARCHIVE_DIR` | empty (off) | Directory for archive files. Use a durable volume. |

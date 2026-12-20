@@ -28,7 +28,9 @@ import (
 // deleted. The directory must be on durable storage (a mounted volume in a
 // container), because rows are deleted once their file is written.
 const (
-	MaintenanceJobKind     = "foundation_eventlog_maintenance"
+	// MaintenanceJobKind is the worker job kind of event log maintenance.
+	MaintenanceJobKind = "foundation_eventlog_maintenance"
+	// MaintenanceQueue is the queue of scheduled maintenance jobs.
 	MaintenanceQueue       = "scheduled_maintenance"
 	maintenanceMaxAttempts = 3
 	defaultMaintenanceTick = time.Hour
@@ -37,9 +39,13 @@ const (
 	// bounds a slow archive volume or a stalled database.
 	maintenanceJobTimeout = 10 * time.Minute
 
-	EnvArchiveDir         = "EVENTLOG_ARCHIVE_DIR"
-	EnvRetention          = "EVENTLOG_RETENTION"
-	EnvMaintenanceTick    = "EVENTLOG_MAINTENANCE_INTERVAL"
+	// EnvArchiveDir names the archive directory. Empty turns maintenance off.
+	EnvArchiveDir = "EVENTLOG_ARCHIVE_DIR"
+	// EnvRetention is the retention as a Go duration. Default 24h, minimum 1h.
+	EnvRetention = "EVENTLOG_RETENTION"
+	// EnvMaintenanceTick is the interval between passes. Default 1h, minimum 1m.
+	EnvMaintenanceTick = "EVENTLOG_MAINTENANCE_INTERVAL"
+	// EnvArchiveUnpublished set to true archives rows that no relay published. Use it only in an app with no relay.
 	EnvArchiveUnpublished = "EVENTLOG_ARCHIVE_UNPUBLISHED"
 )
 
@@ -127,8 +133,13 @@ func NewMaintenanceProcessor(db database.DBTX, opts MaintenanceOptions, log Main
 	return &MaintenanceProcessor{db: db, opts: opts, log: log}, nil
 }
 
-func (p *MaintenanceProcessor) Kind() string     { return MaintenanceJobKind }
-func (p *MaintenanceProcessor) Queue() string    { return MaintenanceQueue }
+// Kind returns MaintenanceJobKind.
+func (p *MaintenanceProcessor) Kind() string { return MaintenanceJobKind }
+
+// Queue returns MaintenanceQueue.
+func (p *MaintenanceProcessor) Queue() string { return MaintenanceQueue }
+
+// MaxAttempts returns the attempt limit of one pass.
 func (p *MaintenanceProcessor) MaxAttempts() int { return maintenanceMaxAttempts }
 
 // Handle runs one bounded pass. Work left by MaxChunks waits for the next tick.

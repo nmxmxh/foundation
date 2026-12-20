@@ -3,6 +3,24 @@ import { describe, expect, it, vi } from "vitest";
 import { buildRequestFingerprint, clearLoadingState, createEventStore, isMutationRequestedEvent, isReplayEligibleRequest, setLoadingState, stableStringify } from "./eventStore";
 
 describe("createEventStore", () => {
+  it("sends the caller's idempotency key on every retry of a command", async () => {
+    const keys: string[] = [];
+    const dispatch = vi.fn(async (envelope: { metadata: { idempotencyKey: string } }) => {
+      keys.push(envelope.metadata.idempotencyKey);
+      if (keys.length === 1) throw new Error("response lost");
+      return { ok: true };
+    });
+    const eventStore = createEventStore(dispatch);
+    const options = { idempotencyKey: "submit-order-7f3a" };
+    await expect(eventStore.emitEvent("order:create:v1:requested", { sku: "a" }, options)).rejects.toThrow("response lost");
+    await eventStore.emitEvent("order:create:v1:requested", { sku: "a" }, options);
+    expect(keys).toEqual(["submit-order-7f3a", "submit-order-7f3a"]);
+
+    await eventStore.emitEvent("order:create:v1:requested", { sku: "b" });
+    await eventStore.emitEvent("order:create:v1:requested", { sku: "b" });
+    expect(keys[2]).not.toBe(keys[3]);
+  });
+
   it("coalesces semantically identical read requests within the same metadata context", async () => {
     let resolveDispatch: ((value: { ok: boolean }) => void) | undefined;
     const dispatch = vi.fn(

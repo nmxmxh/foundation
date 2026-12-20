@@ -9,8 +9,10 @@ import (
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/worker"
 )
 
+// JobDecoder turns one worker job into projection events.
 type JobDecoder func(context.Context, worker.Job) ([]Event, error)
 
+// WorkerProcessor is a worker processor that applies decoded job events to one projection.
 type WorkerProcessor struct {
 	store       *Store
 	projection  string
@@ -20,6 +22,7 @@ type WorkerProcessor struct {
 	decode      JobDecoder
 }
 
+// NewWorkerProcessor returns a processor for job kind on queue.
 func NewWorkerProcessor(store *Store, projection string, kind string, queue string, decode JobDecoder) (*WorkerProcessor, error) {
 	if store == nil {
 		return nil, errors.New("hermes store is required")
@@ -40,6 +43,7 @@ func NewWorkerProcessor(store *Store, projection string, kind string, queue stri
 	}, nil
 }
 
+// WithMaxAttempts sets the attempt limit. A value of zero or less keeps the current limit.
 func (p *WorkerProcessor) WithMaxAttempts(maxAttempts int) *WorkerProcessor {
 	if maxAttempts > 0 {
 		p.maxAttempts = maxAttempts
@@ -47,18 +51,23 @@ func (p *WorkerProcessor) WithMaxAttempts(maxAttempts int) *WorkerProcessor {
 	return p
 }
 
+// Kind returns the job kind.
 func (p *WorkerProcessor) Kind() string {
 	return p.kind
 }
 
+// Queue returns the queue name.
 func (p *WorkerProcessor) Queue() string {
 	return p.queue
 }
 
+// MaxAttempts returns the attempt limit.
 func (p *WorkerProcessor) MaxAttempts() int {
 	return p.maxAttempts
 }
 
+// Handle decodes the job and applies its events. An event without a correlation ID or
+// SourceID takes the job correlation ID or idempotency key, so a job retry is a duplicate.
 func (p *WorkerProcessor) Handle(ctx context.Context, job worker.Job) error {
 	events, err := p.decode(ctx, job)
 	if err != nil {
@@ -112,6 +121,7 @@ type RecordWorkerProcessor struct {
 	decode      RecordDecoder
 }
 
+// NewRecordWorkerProcessor returns a processor that writes decoded records through the projected store.
 func NewRecordWorkerProcessor(projected *ProjectedRuntimeStore, kind string, queue string, decode RecordDecoder) (*RecordWorkerProcessor, error) {
 	if projected == nil {
 		return nil, errors.New("hermes projected runtime store is required")
@@ -130,6 +140,7 @@ func NewRecordWorkerProcessor(projected *ProjectedRuntimeStore, kind string, que
 	}, nil
 }
 
+// WithMaxAttempts sets the attempt limit. A value of zero or less keeps the current limit.
 func (p *RecordWorkerProcessor) WithMaxAttempts(maxAttempts int) *RecordWorkerProcessor {
 	if maxAttempts > 0 {
 		p.maxAttempts = maxAttempts
@@ -137,12 +148,16 @@ func (p *RecordWorkerProcessor) WithMaxAttempts(maxAttempts int) *RecordWorkerPr
 	return p
 }
 
+// Kind returns the job kind.
 func (p *RecordWorkerProcessor) Kind() string { return p.kind }
 
+// Queue returns the queue name.
 func (p *RecordWorkerProcessor) Queue() string { return p.queue }
 
+// MaxAttempts returns the attempt limit.
 func (p *RecordWorkerProcessor) MaxAttempts() int { return p.maxAttempts }
 
+// Handle decodes the job and upserts its records in one batch: the durable store first, then the projection.
 func (p *RecordWorkerProcessor) Handle(ctx context.Context, job worker.Job) error {
 	records, err := p.decode(ctx, job)
 	if err != nil {

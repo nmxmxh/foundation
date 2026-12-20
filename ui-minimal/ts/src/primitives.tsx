@@ -57,6 +57,10 @@ type LandingVisualMode = "inline" | "background" | "side" | "canvas" | "none";
 type LandingIntensity = "calm" | "standard" | "statement";
 type InfoLayout = "row" | "stack" | "split";
 
+/**
+ * One choice in a dropdown or segmented control.
+ * `searchableText` gives the words that dropdown search matches when `label` is not plain text.
+ */
 export interface MinimalOption<T extends string> {
   value: T;
   label: ReactNode;
@@ -80,6 +84,7 @@ export interface MinimalHeaderProps extends Omit<HTMLAttributes<HTMLElement>, "c
   titleAs?: "h1" | "h2" | "h3" | "h4";
 }
 
+/** Props of `MinimalButton`. All native button attributes pass through. */
 export interface MinimalButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children"> {
   children?: ReactNode;
   variant?: ButtonVariant;
@@ -102,6 +107,10 @@ export interface MinimalCardProps extends Omit<HTMLAttributes<HTMLElement>, "chi
   hoverable?: boolean;
 }
 
+/**
+ * Props of `MinimalInput`. All native input attributes pass through, except `size` and `prefix`.
+ * Use `inputSize` for the control size.
+ */
 export interface MinimalInputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, "prefix" | "size"> {
   label?: ReactNode;
   description?: ReactNode;
@@ -1523,6 +1532,11 @@ const Style = {
       cursor: pointer;
     }
 
+    tbody tr[data-clickable="true"]:focus-visible {
+      outline: 2px solid ${minimalVars.color.borderFocus};
+      outline-offset: -2px;
+    }
+
     @media (hover: hover) and (pointer: fine) {
       tbody tr[data-clickable="true"]:hover {
         background: ${minimalVars.color.bgSurfaceHover};
@@ -2907,6 +2921,10 @@ export const MinimalInfoPanel = ({
   </InfoPanel>
 );
 
+/**
+ * A button with variants, tones, sizes, and a loading state. `variant` sets the shape and `tone` sets the color.
+ * While `loading`, it is disabled, sets `aria-busy`, and shows a spinner in place of `leading` and `trailing`.
+ */
 export const MinimalButton = ({
   children,
   variant = "primary",
@@ -2942,6 +2960,10 @@ export const MinimalButton = ({
   );
 };
 
+/**
+ * A loading placeholder with the given size. Screen readers ignore it.
+ * Put a text status near it for assistive technology.
+ */
 export const MinimalSkeleton = ({
   width,
   height,
@@ -3026,6 +3048,10 @@ export const MinimalImage = forwardRef<HTMLImageElement, MinimalImageProps>(func
   );
 });
 
+/**
+ * A surface for grouped content, with an optional header and footer.
+ * It plays a mount animation unless `enter` is `false`.
+ */
 export const MinimalCard = ({
   children,
   header,
@@ -3052,6 +3078,11 @@ export const MinimalCard = ({
   );
 };
 
+/**
+ * A labelled text input with hint and error text.
+ * It links the hint and error to the input through `aria-describedby` and sets `aria-invalid` when `error` is set.
+ * The error text has `role="alert"`. `locked` disables the input. It forwards its ref to the input element.
+ */
 export const MinimalInput = forwardRef<HTMLInputElement, MinimalInputProps>(function MinimalInput(
   {
     label,
@@ -3105,6 +3136,10 @@ export const MinimalInput = forwardRef<HTMLInputElement, MinimalInputProps>(func
   );
 });
 
+/**
+ * A select control for a list of `MinimalOption` values.
+ * It shows a search field when `searchable` is true, or by default when there are more than 7 options.
+ */
 export const MinimalDropdown = <T extends string>({
   options,
   value,
@@ -3463,6 +3498,7 @@ export const MinimalDropdown = <T extends string>({
   );
 };
 
+/** A small status label. `tone` sets the color and `emphasis` sets the fill. */
 export const MinimalBadge = ({
   children,
   tone = "neutral",
@@ -3477,6 +3513,10 @@ export const MinimalBadge = ({
   </BadgeShell>
 );
 
+/**
+ * A message box. A `warning` or `danger` tone uses `role="alert"` and an assertive live region.
+ * Other tones use `role="status"` and a polite live region.
+ */
 export const MinimalAlert = ({
   children,
   tone = "info",
@@ -3500,6 +3540,7 @@ export const MinimalAlert = ({
   );
 };
 
+/** The content for an empty list or a page with no data, with an optional action. */
 export const MinimalEmptyState = ({
   title,
   description,
@@ -3549,6 +3590,10 @@ export const MinimalFilterBar = <T extends string>({
   </FilterBarShell>
 );
 
+/**
+ * A row of toggle buttons that selects one value. Each button sets `aria-pressed`.
+ * Give `ariaLabel`, because the group has no visible label.
+ */
 export const MinimalSegmentedControl = <T extends string>({
   value,
   options,
@@ -3642,6 +3687,7 @@ export const MinimalExplainer = ({
   );
 };
 
+/** A card that shows one metric with its label, an optional trend, and a hint. */
 export const MinimalStatCard = ({
   label,
   value,
@@ -3685,6 +3731,7 @@ export const MinimalFormSection = ({
   </FormSectionShell>
 );
 
+/** A grid for form fields. It is one column on narrow screens and `columns` columns from the page breakpoint. */
 export const MinimalFieldGrid = ({
   children,
   columns = 2,
@@ -3750,6 +3797,20 @@ export const MinimalActionRow = ({
   </ActionRowShell>
 );
 
+// activateRowFromKey runs activate for Enter or Space pressed on the row itself.
+// A key from a control inside a cell belongs to that control.
+const activateRowFromKey = (event: React.KeyboardEvent<HTMLTableRowElement>, activate: () => void) => {
+  if (event.target !== event.currentTarget) return;
+  if (event.key !== "Enter" && event.key !== " ") return;
+  event.preventDefault();
+  activate();
+};
+
+/**
+ * A data table. `columns` defines each cell and `rowKey` gives each row a stable key.
+ * With `onRowClick`, each row is focusable and Enter or Space activates it, as a click does.
+ * Keys pressed inside a control in a cell go to that control, not to the row.
+ */
 export const MinimalTable = <T,>({
   rows,
   columns,
@@ -3796,7 +3857,9 @@ export const MinimalTable = <T,>({
               <tr
                 key={key}
                 data-clickable={clickable}
+                tabIndex={clickable ? 0 : undefined}
                 onClick={clickable ? () => onRowClick?.(row, rowIndex) : undefined}
+                onKeyDown={clickable ? (event) => activateRowFromKey(event, () => onRowClick?.(row, rowIndex)) : undefined}
               >
                 {columns.map((column) => (
                   <TableCell
@@ -3824,6 +3887,10 @@ const CalendarChevron = ({ direction }: { direction: "left" | "right" | "down" }
   );
 };
 
+/**
+ * A month calendar for one date. Arrow keys move the focused day.
+ * Control the visible month with `month` and `onMonthChange`, or leave both unset.
+ */
 export const MinimalCalendar = ({
   value,
   onChange,
@@ -4235,6 +4302,11 @@ export const MinimalTooltip = ({
   );
 };
 
+/**
+ * A confirm dialog in a portal, with `role="dialog"` and `aria-modal`.
+ * Escape, the backdrop, and cancel call `onClose`. Confirm awaits `onConfirm`, then calls `onClose`.
+ * If `onConfirm` throws, the dialog stays open.
+ */
 export const MinimalActionModal = ({
   open,
   title,

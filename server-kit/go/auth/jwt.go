@@ -23,7 +23,9 @@ var (
 )
 
 const (
-	TokenTypeAccess  = "access"
+	// TokenTypeAccess is the token type of a short-lived access token.
+	TokenTypeAccess = "access"
+	// TokenTypeRefresh is the token type of a refresh token. It must not authorize a request.
 	TokenTypeRefresh = "refresh"
 
 	// ClockSkewLeeway tolerates clock drift between the issuer and validator
@@ -492,6 +494,7 @@ func assignClaimCapabilities(dst *[]string, val string) bool {
 	return true
 }
 
+// IsRefreshToken reports whether the claims belong to a refresh token. A nil receiver gives false.
 func (c *Claims) IsRefreshToken() bool {
 	if c == nil {
 		return false

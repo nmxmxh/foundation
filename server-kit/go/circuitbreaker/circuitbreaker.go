@@ -44,6 +44,7 @@ const (
 	StateHalfOpen
 )
 
+// String returns the state name, for logs and metrics.
 func (s State) String() string {
 	switch s {
 	case StateClosed:
@@ -504,6 +505,7 @@ type Stats struct {
 	Config          ConfigStats `json:"config"`
 }
 
+// ConfigStats is the breaker configuration inside Stats.
 type ConfigStats struct {
 	FailureThreshold uint32        `json:"failure_threshold"`
 	SuccessThreshold uint32        `json:"success_threshold"`

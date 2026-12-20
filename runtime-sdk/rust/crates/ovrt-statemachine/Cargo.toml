@@ -1,0 +1,19 @@
+[package]
+name = "ovrt-statemachine"
+version = "0.1.0"
+edition = "2021"
+license-file.workspace = true
+rust-version.workspace = true
+
+# One transition, three runtimes. The rlib runs natively and in tests. The cdylib
+# with the reference-wasm feature exports the reference ledger for the browser
+# host. Every runtime must reproduce vectors/ledger.v1.json, which Go records.
+[lib]
+name = "ovrt_statemachine"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[features]
+# Export the reference ledger through the WASM ABI. Off by default, so that an
+# application crate can export its own machine without a symbol clash.
+reference-wasm = []

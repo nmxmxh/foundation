@@ -17,21 +17,26 @@ import (
 )
 
 const (
+	// ProjectionEnvelopeEventType is the event type of a projection envelope.
 	ProjectionEnvelopeEventType = "hermes:projection:v1:success"
-	ProjectionPayloadSchema     = "foundation.hermes.projection.v1"
-	maxProjectionMutations      = 4096
+	// ProjectionPayloadSchema is the schema version of a projection envelope payload.
+	ProjectionPayloadSchema = "foundation.hermes.projection.v1"
+	maxProjectionMutations  = 4096
 )
 
+// EnvelopeMessage is one envelope from an EnvelopeSource and the ID that acknowledges it.
 type EnvelopeMessage struct {
 	AckID    string
 	Envelope events.Envelope
 }
 
+// EnvelopeSource reads envelopes and acknowledges them after they apply.
 type EnvelopeSource interface {
 	ReadEnvelopes(context.Context, int) ([]EnvelopeMessage, error)
 	Ack(context.Context, ...string) error
 }
 
+// EnvelopeTailer applies projection envelopes from an EnvelopeSource to one projection.
 type EnvelopeTailer struct {
 	store      *Store
 	projection string
@@ -40,6 +45,7 @@ type EnvelopeTailer struct {
 	idleWait   time.Duration
 }
 
+// NewProjectionEnvelope wraps record mutations in a protobuf projection envelope with correlationID.
 func NewProjectionEnvelope(mutations []*foundationpb.RecordMutation, correlationID string) (events.Envelope, error) {
 	raw, err := proto.Marshal(&foundationpb.RecordMutationBatch{Mutations: mutations})
 	if err != nil {
@@ -60,6 +66,7 @@ func NewProjectionEnvelope(mutations []*foundationpb.RecordMutation, correlation
 	}, nil
 }
 
+// ApplyEnvelopeBytes decodes one binary envelope and applies it to projection.
 func (s *Store) ApplyEnvelopeBytes(ctx context.Context, projection string, raw []byte) (ApplyResult, error) {
 	envelope, err := events.FromBinary(raw)
 	if err != nil {
@@ -68,10 +75,13 @@ func (s *Store) ApplyEnvelopeBytes(ctx context.Context, projection string, raw [
 	return s.ApplyEnvelope(ctx, projection, envelope)
 }
 
+// ApplyEnvelope applies the record mutations of one projection envelope.
 func (s *Store) ApplyEnvelope(ctx context.Context, projection string, envelope events.Envelope) (ApplyResult, error) {
 	return s.ApplyEnvelopes(ctx, projection, []events.Envelope{envelope})
 }
 
+// ApplyEnvelopes applies the record mutations of envelopes as one batch. Each envelope must
+// be a terminal protobuf projection envelope; see EventsFromEnvelope.
 func (s *Store) ApplyEnvelopes(ctx context.Context, projection string, envelopes []events.Envelope) (ApplyResult, error) {
 	if err := ctxErr(ctx); err != nil {
 		return ApplyResult{}, err
@@ -126,6 +136,8 @@ func (s *Store) ApplyEnvelopesObserved(ctx context.Context, projection string, e
 	return s.ApplyBatchObserved(ctx, projection, out, observe)
 }
 
+// EventsFromEnvelope decodes the record mutations of a projection envelope into events.
+// The envelope must be protobuf, terminal (success or ack), and valid. Otherwise it returns ErrInvalidEvent.
 func EventsFromEnvelope(envelope events.Envelope) ([]Event, error) {
 	envelope.Normalize()
 	if envelope.PayloadEncoding != events.PayloadEncodingProtobuf {
@@ -276,6 +288,7 @@ func timestampTime(ts interface{ AsTime() time.Time }) time.Time {
 	return ts.AsTime().UTC()
 }
 
+// NewEnvelopeTailer returns a tailer for projection. Zero options take the defaults.
 func NewEnvelopeTailer(store *Store, projection string, source EnvelopeSource, opts TailerOptions) (*EnvelopeTailer, error) {
 	projection = strings.TrimSpace(projection)
 	if store == nil || projection == "" || source == nil {
@@ -290,6 +303,9 @@ func NewEnvelopeTailer(store *Store, projection string, source EnvelopeSource, o
 	return &EnvelopeTailer{store: store, projection: projection, source: source, maxBatch: opts.MaxBatch, idleWait: opts.IdleWait}, nil
 }
 
+// PollOnce reads one batch, applies it, and acknowledges it. An envelope that does not decode
+// is quarantined: it is acknowledged and dropped, and TailResult counts it. A system error
+// from apply returns without an acknowledgement, so the source delivers the batch again.
 func (t *EnvelopeTailer) PollOnce(ctx context.Context) (TailResult, error) {
 	if err := ctxErr(ctx); err != nil {
 		return TailResult{}, err
@@ -336,6 +352,7 @@ func (t *EnvelopeTailer) PollOnce(ctx context.Context) (TailResult, error) {
 	return result, nil
 }
 
+// Run calls PollOnce until ctx ends or an error occurs. It waits IdleWait after an empty read.
 func (t *EnvelopeTailer) Run(ctx context.Context) error {
 	for {
 		if err := ctxErr(ctx); err != nil {
@@ -354,6 +371,7 @@ func (t *EnvelopeTailer) Run(ctx context.Context) error {
 	}
 }
 
+// RedisStreamEnvelopeSource reads envelopes from a Redis stream through a consumer group.
 type RedisStreamEnvelopeSource struct {
 	client   redispkg.Client
 	stream   string
@@ -362,6 +380,8 @@ type RedisStreamEnvelopeSource struct {
 	field    string
 }
 
+// NewRedisStreamEnvelopeSource returns a source for stream, group, and consumer.
+// The envelope bytes are in field, default "envelope".
 func NewRedisStreamEnvelopeSource(client redispkg.Client, stream string, group string, consumer string, field string) (*RedisStreamEnvelopeSource, error) {
 	stream = strings.TrimSpace(stream)
 	group = strings.TrimSpace(group)
@@ -376,6 +396,7 @@ func NewRedisStreamEnvelopeSource(client redispkg.Client, stream string, group s
 	return &RedisStreamEnvelopeSource{client: client, stream: stream, group: group, consumer: consumer, field: field}, nil
 }
 
+// ReadEnvelopes reads up to count messages for the consumer, pending ones first.
 func (s *RedisStreamEnvelopeSource) ReadEnvelopes(ctx context.Context, count int) ([]EnvelopeMessage, error) {
 	messages, err := s.client.XReadGroupPending(ctx, s.stream, s.group, s.consumer, int64(count))
 	if err != nil {
@@ -408,6 +429,7 @@ func (s *RedisStreamEnvelopeSource) ReadEnvelopes(ctx context.Context, count int
 	return out, nil
 }
 
+// Ack acknowledges messages by ID in the consumer group.
 func (s *RedisStreamEnvelopeSource) Ack(ctx context.Context, ids ...string) error {
 	if len(ids) == 0 {
 		return nil
