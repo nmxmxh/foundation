@@ -252,3 +252,42 @@ func TestDescriptorCodecRoundTripsEveryField(t *testing.T) {
 		t.Fatal("short rows must fail")
 	}
 }
+
+func TestDecideWithLocalityTiersPrefersLocalClusterAndSpillsOnPressure(t *testing.T) {
+	descriptors := make([]DispatchLaneDescriptor, 6)
+	stats := make([]DispatchLaneStats, 6)
+	for i := range descriptors {
+		descriptors[i] = DispatchLaneDescriptor{
+			LaneID:         uint16(i),
+			UnitClassMask:  1,
+			Jurisdiction:   0,
+			MaxConcurrency: 4,
+		}
+	}
+	const now = uint64(100)
+	stats[0] = DispatchLaneStats{EwmaNs: 2_000, MaxConcurrency: 4, LastTickSeen: now}
+	stats[4] = DispatchLaneStats{EwmaNs: 1_000, MaxConcurrency: 4, LastTickSeen: now}
+
+	req := DispatchRequest{RequiredClassMask: 1, Jurisdiction: 0, DeadlineNs: 10_000}
+	tiers := []uint64{0x000F, 0x00F0}
+
+	got, ok := DecideWithLocalityTiers(now, descriptors, stats, req, tiers)
+	if !ok || got != 0 {
+		t.Fatalf("expected tier-0 lane 0, got lane=%d ok=%v", got, ok)
+	}
+
+	// Push tier-0 lane past deadline; selection must spill to tier 1.
+	stats[0].EwmaNs = 20_000
+	got, ok = DecideWithLocalityTiers(now, descriptors, stats, req, tiers)
+	if !ok || got != 4 {
+		t.Fatalf("expected spillover to tier-1 lane 4, got lane=%d ok=%v", got, ok)
+	}
+
+	// Empty and full-mask tiers match Decide identically.
+	refLane, refOK := Decide(now, descriptors, stats, req)
+	emptyLane, emptyOK := DecideWithLocalityTiers(now, descriptors, stats, req, nil)
+	fullLane, fullOK := DecideWithLocalityTiers(now, descriptors, stats, req, []uint64{^uint64(0)})
+	if emptyLane != refLane || emptyOK != refOK || fullLane != refLane || fullOK != refOK {
+		t.Fatalf("tier parity mismatch: ref=(%d,%v) empty=(%d,%v) full=(%d,%v)", refLane, refOK, emptyLane, emptyOK, fullLane, fullOK)
+	}
+}

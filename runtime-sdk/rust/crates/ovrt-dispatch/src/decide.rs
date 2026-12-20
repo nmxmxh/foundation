@@ -137,8 +137,52 @@ pub fn decide(
     stats: &[Option<DispatchLaneStats>],
     request: &DispatchRequest,
 ) -> Option<u16> {
+    decide_masked(tick_now, descriptors, stats, request, u64::MAX)
+}
+
+/// Selects the fastest eligible lane by walking caller-supplied locality tier
+/// bitmasks in preference order (for example, local L3 / P-core cluster first,
+/// then remote / E-core cluster).
+///
+/// Bit `i` of a tier mask enables lane index `i` (`0..MAX_LANES`). Within each
+/// tier the selection rules are identical to [`decide`]: capability cover,
+/// jurisdiction, freshness, sampling, deadline feasibility, and argmin score.
+/// Returns the first tier that contains an eligible lane. An empty `tier_masks`
+/// slice delegates directly to [`decide`].
+pub fn decide_with_locality_tiers(
+    tick_now: u64,
+    descriptors: &[DispatchLaneDescriptor],
+    stats: &[Option<DispatchLaneStats>],
+    request: &DispatchRequest,
+    tier_masks: &[u64],
+) -> Option<u16> {
+    if tier_masks.is_empty() {
+        return decide(tick_now, descriptors, stats, request);
+    }
+    for &mask in tier_masks {
+        if mask == 0 {
+            continue;
+        }
+        if let Some(lane_id) = decide_masked(tick_now, descriptors, stats, request, mask) {
+            return Some(lane_id);
+        }
+    }
+    None
+}
+
+fn decide_masked(
+    tick_now: u64,
+    descriptors: &[DispatchLaneDescriptor],
+    stats: &[Option<DispatchLaneStats>],
+    request: &DispatchRequest,
+    lane_mask: u64,
+) -> Option<u16> {
     let mut best: Option<(u64, u16)> = None;
-    for index in 0..descriptors.len().min(MAX_LANES).min(stats.len()) {
+    let bound = descriptors.len().min(MAX_LANES).min(stats.len());
+    for index in 0..bound {
+        if (lane_mask >> index) & 1 == 0 {
+            continue;
+        }
         let descriptor = &descriptors[index];
         let Some(lane_stats) = stats[index] else {
             continue;
@@ -612,5 +656,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn locality_tiers_prefer_local_cluster_before_remote_spill() {
+        // Lane 0 (local P-core tier) is slightly slower than Lane 4 (remote tier)
+        // but still within deadline; tier 0 must win.
+        let mut descriptors = [DispatchLaneDescriptor::default(); 6];
+        let mut table = [None; 6];
+        for (i, slot) in descriptors.iter_mut().enumerate() {
+            *slot = lane(i as u16);
+        }
+        table[0] = stats(2_000);
+        table[4] = stats(1_000);
+
+        let req = request(10_000);
+        let tiers = [0x000F_u64, 0x00F0_u64];
+        assert_eq!(decide_with_locality_tiers(TICK, &descriptors, &table, &req, &tiers), Some(0));
+
+        // When Tier 0 exceeds deadline, selection spills cleanly to Tier 1.
+        table[0] = stats(20_000);
+        assert_eq!(decide_with_locality_tiers(TICK, &descriptors, &table, &req, &tiers), Some(4));
+
+        // Empty or full-mask tiers match `decide` identically.
+        assert_eq!(
+            decide_with_locality_tiers(TICK, &descriptors, &table, &req, &[]),
+            decide(TICK, &descriptors, &table, &req)
+        );
+        assert_eq!(
+            decide_with_locality_tiers(TICK, &descriptors, &table, &req, &[u64::MAX]),
+            decide(TICK, &descriptors, &table, &req)
+        );
     }
 }

@@ -108,6 +108,16 @@ Skipping a no-op CAS avoids a pointless RFO bus transaction.
 Use Go garbage collection, epoch-gated reclamation (`runtime-sdk/rust/crates/ovrt-core/src/epoch.rs`), or fixed generation-and-refcount slot tables (`NativeGpuSlot`).
 Avoid hardware transactional memory (for example, Intel TSX), because modern CPUs disable or mitigate TSX for speculative side channels.
 
+#### Hierarchical Bitmask Invariants and Unconditional Parent RMW
+
+Hierarchical 64-bit bitmasks (`ovrt_native::BitmaskScheduler`) index up to 64 subtrees per priority level with O(1) bit scans.
+Follow four rules when you maintain a lock-free bitmask hierarchy:
+
+1. **A set bit may lie; a cleared bit may not**: Publish bits bottom-up (slot, then leaf mask, then root mask). Never leave a parent bit clear while child work exists.
+2. **Repair parent bits unconditionally**: After clearing an empty parent bit (`fetch_and` with `AcqRel`), re-check the child mask (`Acquire`). If work exists, restore the parent bit with an unconditional `fetch_or` (`Release`). Never guard a parent repair with a separate load of the parent, because ARM64 and RC11 store buffers can strand work.
+3. **Use explicit `SeqCst` fences for cross-variable Dekker barriers**: When waking parked workers via an `idle_mask`, place `fence(Ordering::SeqCst)` between the publish store and the `idle_mask` load, and on the worker between setting `idle_mask` and re-checking root work. Verify every protocol under `make test-rust-loom`.
+4. **Keep the uncontended fast path L1d-hot**: Probe `trailing_zeros()` first so local loops reuse one hot slot. Apply an odd rotated stride only after an atomic RMW collision.
+
 ### 4. Critical-Word Offset 0, Hot/Cold Splitting, and GC Bitmap Layout
 
 CPUs fetch a cache line using critical-word-first delivery and early restart.
@@ -229,6 +239,12 @@ macOS captures are never evidence for Linux counter claims (see [system_profilin
 | `ovrt_core::ScratchArena` | Real-pointer `alloc_bytes_aligned` (power of two up to 4,096 bytes) | `runtime-sdk/rust/crates/ovrt-core/src/scratch.rs` | `test_scratch_arena_alloc_bytes_aligned` |
 | `hermes.ColumnarTable` | Structure-of-arrays contiguous vectors, SWAR, and opt-in Go SIMD | `server-kit/go/hermes/columnar_table.go` | `make bench-simd` and `BenchmarkHermesColumnarBitmapFilterSum` |
 | `runtimehost` warmup | Pre-fault shared memory pages at pool startup | `runtime-sdk/go/runtimehost/warmup.go` | `transport_evidence_test.go` |
+| `runtimehost.ProcessPool` | Cache-line padded 64-bit `busyMask` with O(1) idle bit scan | `runtime-sdk/go/runtimehost/process_pool.go` | `TestProcessPoolCacheLineIsolation` and `TestProcessPoolBusyMaskSelectsIdleWorkerAndClearsAfterUnlock` |
+| `ovrt_native::BitmaskScheduler` | 128-byte aligned subtrees, 4-priority bitmasks, idle-mask wake, and in-place boost | `runtime-sdk/rust/crates/ovrt-native/src/scheduler.rs` | `make test-rust-loom` and `scheduler_bench` |
+| `ovrt_dispatch::decide_with_locality_tiers` | Pure zero-allocation locality tier masks (Rust and Go parity) | `runtime-sdk/rust/crates/ovrt-dispatch/src/decide.rs` | `locality_tiers_prefer_local_cluster_before_remote_spill` and `TestDecideWithLocalityTiersPrefersLocalClusterAndSpillsOnPressure` |
+| `browser-host` `SabBitmaskQueue` | 128-byte strided `SharedArrayBuffer` 4-priority bitmask queue and `idleMask` | `runtime-sdk/ts/browser-host/src/sabBitmaskQueue.ts` | `sabBitmaskQueue.test.ts` (4-thread `Atomics.wait`) and `browserScheduler.bench.ts` |
+| `browser-host` `RuntimeWorkerPool` | Zero-allocation 32-bit `readyMask` and `idleMask` worker selection | `runtime-sdk/ts/browser-host/src/runtimeWorkerPool.ts` | `runtimeWorkerPool.test.ts` and `browserScheduler.bench.ts` |
+| `browser-host` `frameClock` & `GpuComputeScheduler` | 4-band priority bitmasks, frame/duty budgets, and starvation aging | `runtime-sdk/ts/browser-host/src/gpuComputeScheduler.ts` | `frameClock.test.ts` and `gpuComputeScheduler.test.ts` |
 
 ### Measured 2026-12-13 Verification Summary
 

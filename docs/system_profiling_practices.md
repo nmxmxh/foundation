@@ -144,6 +144,10 @@ Use `frontend_runtime_workbench.md` for browser profiles and module attribution.
   `PERF_COUNTERS=1` lane runs `perf stat` when perf exists and prints an
   explicit skip otherwise. **A macOS capture is never evidence for a Linux
   claim** — record the platform or the number is not usable.
+- On Apple Silicon PMU captures, prefer `_NONSPEC` cache-miss counters (for
+  example, `L1D_CACHE_MISS_ST_NONSPEC`) over plain speculative events. Plain
+  `L1D_CACHE_MISS_ST` includes discarded speculative operations (up to 79% of
+  reported misses under 8-thread contention) and distorts cache diagnosis.
 
 ## Reading a profile without being fooled
 

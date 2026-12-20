@@ -934,6 +934,81 @@ cd server-kit/go && go test -run=^$ -bench='BenchmarkRateLimiterAllow_HotKey|Ben
 NOTE: `AdaptiveConcurrencyController.tryAcquire` intentionally kept its CAS loop instead of switching to add-then-rollback.
 Add-then-rollback can transiently raise `inflight` above `limit`, breaking `wakeNext` liveness and `Stats().Inflight <= Stats().Limit`.
 
+### Bitmask Scheduler, Busy-Mask Pool Selection, and Locality-Tier Pass (2026-12-20)
+
+Measured warm on Apple M1 Pro (`darwin/arm64`, 6 performance cores and 2 efficiency cores, 128-byte cache lines, Go 1.26.12, Rust release build).
+Owning practices: [memory_cpu_sympathy_practices.md](memory_cpu_sympathy_practices.md) and [game_runtime_practices.md](game_runtime_practices.md).
+
+#### 1. Rust `ovrt-native` `BitmaskScheduler` vs legacy `Arc<Mutex<mpsc::Receiver>>`
+
+Command:
+
+```bash
+cargo build --release --manifest-path runtime-sdk/rust/Cargo.toml -p ovrt-native --bin scheduler_bench
+runtime-sdk/rust/target/release/scheduler_bench
+```
+
+| Workload (`250 ms/cell`, 2 runs) | Legacy shared mutex queue | `BitmaskScheduler` (4 priorities) | Notes |
+| :--- | ---: | ---: | :--- |
+| Steady state, 1 thread | `63.25–74.25 M ops/s` | `26.08–26.33 M ops/s` | Safe-Rust per-slot `Mutex` cost (`#![forbid(unsafe_code)]`) |
+| Steady state, 2 threads | `31.58–39.40 M ops/s` | `40.54–52.51 M ops/s` | `1.0x–1.6x`; `<2%` spread across priorities |
+| Steady state, 4 threads | `14.60–16.74 M ops/s` | `78.31–96.10 M ops/s` | `4.7x–6.5x` (`norm_cv 0.006–0.075`) |
+| Steady state, 6 threads (P-core knee) | `12.67–13.89 M ops/s` | `98.53–131.41 M ops/s` | `7.6x–10.4x` (`norm_cv 0.035–0.049`) |
+| Steady state, 8 threads | `11.35–11.58 M ops/s` | `104.76–145.31 M ops/s` | `9.2x–11.5x` (`norm_cv 0.072–0.083`) |
+| Oversubscription, 8 threads on 1 subtree | `12.13–12.56 M ops/s` | `4.61–4.64 M ops/s` | Single-subtree safe-Rust slot mutex + 4 RMWs vs 1 channel lock |
+| 1P-NC handoff, 1–6 consumers (200k items) | `5.87–14.46 M ops/s` | `2.02–6.31 M ops/s` | Bounded by safe-Rust slot mutex on empty `u64` payloads |
+| Urgent `Realtime` wait (`workers=6`, `n=1000`) | No priorities | `p50 1.67–1.71 µs`, `p99 2.92–3.21 µs` | `low_starvation_completed = 64/64 (100.0%)` via `boost_starved` |
+| End-to-end `NativeRuntimeHost::dispatch_with_priority` (64 B echo) | — | `310k–339k ops/s` (1c), `220k–249k ops/s` (6–8c) | Pre-park bounded spin (256 iters) improved 1c throughput `+72%` vs 16-iter spin |
+
+#### 2. Go `runtimehost.ProcessPool` `busyMask` selection and `DecideWithLocalityTiers`
+
+Command:
+
+```bash
+cd runtime-sdk/go && go test -run=^$ -bench='BenchmarkProcessPoolSelectContended|BenchmarkProcessPoolExecute|BenchmarkDispatchDecide' -benchmem -count=3 ./runtimehost
+```
+
+| Benchmark (`-count=3` range) | Linear `TryLock` / Baseline | `busyMask` / New | Heap (`B/op`, `allocs/op`) | Change |
+| :--- | :--- | :--- | :--- | :--- |
+| `ProcessPoolSelectContended16` | `20.07–20.13 ns/op` | `22.05–22.12 ns/op` | `0 B, 0 -> 0 B, 0` | Parity at 16 workers (`O(1)` floor) |
+| `ProcessPoolSelectContended64` | `76.57–79.39 ns/op` | `22.01–22.59 ns/op` | `0 B, 0 -> 0 B, 0` | `~3.5x` faster; flat `22 ns` from 16 to 64 workers |
+| `ProcessPoolSelectContended64_Parallel` | `42.97–43.54 ns/op` | `0.80–0.84 ns/op` | `0 B, 0 -> 0 B, 0` | `~52x` faster; reads shared MESI `S` mask instead of 63 speculative `TryLock` RFOs |
+| `ProcessPoolExecuteOwned1KB` | `1,799–1,842 ns/op` | `1,792–1,863 ns/op` | `1257 B, 5 -> 1257 B, 5` | No regression |
+| `ProcessPoolExecuteInto1KB` | `1,679–1,713 ns/op` | `1,674–1,689 ns/op` | `232 B, 4 -> 232 B, 4` | No regression |
+| `DispatchDecideLocalityTiers` (32 lanes, 3 tiers) | New baseline | `28.18–28.30 ns/op` | `0 B, 0` | Allocation-free tiered placement |
+
+#### 3. Browser game-runtime & WebGPU upgrades (`@ovasabi/runtime-browser`)
+
+Command:
+
+```bash
+cd runtime-sdk/ts/browser-host && npm run typecheck && npm test && npm run bench -- --run src/browserScheduler.bench.ts
+```
+
+| Benchmark (Apple M1 Pro, Vitest 5) | Baseline / FIFO | New (4 priorities / bitmask) | Mean / p99 | Change |
+| :--- | ---: | ---: | :--- | :--- |
+| `SabBitmaskQueue` vs `RuntimeSharedArena` FIFO (`realtime`) | `1.05 M ops/s` (`±5.27%`) | `7.16 M ops/s` (`±0.09%`) | `140 ns` / `200 ns` | `~6.8x` faster, zero-alloc `tryPopInto` |
+| `SabBitmaskQueue` (`low`) | `1.05 M ops/s` (`±5.27%`) | `7.07 M ops/s` (`±0.10%`) | `141 ns` / `200 ns` | `~6.7x` faster (`1.01x` spread vs `realtime`) |
+| `SabBitmaskQueue` (`normal`) | `1.05 M ops/s` (`±5.27%`) | `6.00 M ops/s` (`±0.12%`) | `167 ns` / `300 ns` | `~5.7x` faster |
+| `RuntimeWorkerPool` 32-worker select (legacy `Array.from().filter()` vs `idleMask`) | `4.39 M ops/s` (`±0.24%`) | `35.50 M ops/s` (`±0.42%`) | `28 ns` / `<100 ns` | `~8.1x` faster, zero array allocations |
+| `GpuComputeScheduler` enqueue (4 bands) + `drainFrame(4)` | New baseline | `1.23 M batches/s` (`±0.38%`) | `~813 ns/batch` / `1.3 µs` | `~203 ns/pass` with pacer duty gating |
+
+Limits of this evidence:
+
+1. `ovrt-native` forbids `unsafe` code (`#![forbid(unsafe_code)]`), so `BitmaskScheduler` stores payloads in per-slot `Mutex<Option<T>>` cells instead of raw `UnsafeCell` pointers. That costs ~25 ns per round-trip on single-thread and single-subtree microbenchmarks, while still scaling `9.2x–11.5x` faster on multi-worker workloads.
+2. `ProcessPoolSelectContended64_Parallel` measures the worst-case saturation probe where 63 workers are busy and 1 worker is contended across 8 goroutines; real process exchanges remain bounded by kernel round-trip latency (`~2.9 µs` on `shm-epoch`).
+3. `browserScheduler.bench.ts` runs in Node V8 on Apple M1 Pro without a browser GPU driver; real WebGPU frame timings remain governed by `GpuFramePacer` hardware timestamps.
+
+Evidence ledger:
+
+- Public contracts: additive Rust APIs (`ovrt_native::scheduler::{BitmaskScheduler, TaskPriority, BoostCursor, SchedulerConfig, PushError}`, `NativeRuntimeHost::{with_slots_per_subtree, dispatch_with_priority, contains_higher_priority, boost_starved}`, `ovrt_dispatch::decide_with_locality_tiers`), additive Go API (`runtimehost.DecideWithLocalityTiers`), and additive TypeScript APIs (`frameClock` `FramePriority` / `frameBudgetMs` / `frameClockHasHigherPriority` / `frameClockMetrics`, `GpuComputeScheduler`, `SabBitmaskQueue`). Existing signatures and Cap'n Proto layouts are unchanged.
+- Invariants preserved: `#![forbid(unsafe_code)]`, bounded queue capacities (`CP-02`), default `NativeRuntimeHost::new` saturation bound (`workers * 1`), fail-closed jurisdiction/deadline filtering, 128-byte cache-line isolation, and backward-compatible `onFrame(cb, cadenceMs)` and `RuntimeWorkerPool` load balancing.
+- Evidence: 40 `ovrt-native` tests, 32 `ovrt-dispatch` tests, `cargo clippy --all-targets -- -D warnings`, `make test-rust-loom` (all 10 models including 3 new bitmask/idle-mask/boost proofs), `go test -race ./runtimehost`, 38 `@ovasabi/runtime-browser` test files (345 tests including 4-thread `worker_threads` `SharedArrayBuffer` `Atomics.wait`/`notify`), `tsc --noEmit`, `reuse_catalog.mjs check`, and warm Apple M1 Pro before/after benchmarks.
+- Fallbacks preserved: `ProcessPool` pools above 64 workers fall back to the linear scan; `RuntimeWorkerPool` above 32 workers or when all workers are busy falls back to allocation-free least-in-flight scan; empty `tier_masks` / `tierMasks` delegate directly to `decide` / `Decide`; `onFrame` defaults to `normal` priority and unbounded frame budget (`0`); `NativeRuntimeHost::dispatch` defaults to `TaskPriority::Normal`.
+- Scope touched: `runtime-sdk/rust/crates/ovrt-native`, `runtime-sdk/rust/crates/ovrt-dispatch`, `runtime-sdk/go/runtimehost`, `runtime-sdk/ts/browser-host`, `tooling/reuse_catalog.tsv`, and three performance docs.
+- Regression guards: Loom interleaving proofs, `TestProcessPoolCacheLineIsolation`, priority ordering and locality-tier unit tests, `frameClock.test.ts`, `gpuComputeScheduler.test.ts`, `sabBitmaskQueue.test.ts`, `scheduler_bench`, `BenchmarkProcessPoolSelectContended*`, and `browserScheduler.bench.ts`.
+- Documentation updated: `memory_cpu_sympathy_practices.md`, `system_profiling_practices.md`, and `foundation_benchmarks.md`.
+
 ## Guardrails
 
 1. Same-process hot dispatch must stay allocation-free.

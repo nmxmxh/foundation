@@ -288,3 +288,160 @@ func makeRuntimeBufferFrame() []byte {
 	}
 	return frame
 }
+
+func makeContendedSelectionPool(workerCount, idleIdx int) (*ProcessPool, func()) {
+	workers := make([]*processWorker, workerCount)
+	for i := range workers {
+		workers[i] = &processWorker{index: i, testExchange: benchmarkProcessExchange{}}
+	}
+	pool := &ProcessPool{
+		exchangeTimeout: DefaultProcessExchangeTimeout,
+		allWorkers:      workers,
+		bufferPool:      sync.Pool{New: newPooledBuffer},
+	}
+	for i := range workers {
+		if i == idleIdx {
+			continue
+		}
+		workers[i].mu.Lock()
+		if workerCount <= 64 {
+			pool.busyMask.Or(uint64(1) << uint(i))
+		}
+	}
+	cleanup := func() {
+		for i := range workers {
+			if i == idleIdx {
+				continue
+			}
+			if workerCount <= 64 {
+				pool.busyMask.And(^(uint64(1) << uint(i)))
+			}
+			workers[i].mu.Unlock()
+		}
+	}
+	return pool, cleanup
+}
+
+// benchmarkLinearSelect reproduces the pre-busyMask linear TryLock scan on the
+// same pool fixture so before/after comparisons run in one benchmark session.
+func benchmarkLinearSelect(p *ProcessPool, preferredIndex int) int {
+	n := len(p.allWorkers)
+	for offset := 0; offset < n; offset++ {
+		idx := (preferredIndex + offset) % n
+		if p.allWorkers[idx].mu.TryLock() {
+			p.allWorkers[idx].mu.Unlock()
+			return idx
+		}
+	}
+	return -1
+}
+
+func benchmarkBusyMaskSelect(p *ProcessPool, preferredIndex int) int {
+	validMask := poolValidMask(len(p.allWorkers))
+	idle := (^p.busyMask.Load()) & validMask
+	for idle != 0 {
+		idx := nextIdleBitFrom(idle, preferredIndex)
+		idle &^= uint64(1) << uint(idx)
+		if p.allWorkers[idx].mu.TryLock() {
+			bit := uint64(1) << uint(idx)
+			p.busyMask.Or(bit)
+			p.allWorkers[idx].mu.Unlock()
+			p.busyMask.And(^bit)
+			return idx
+		}
+	}
+	return -1
+}
+
+func BenchmarkProcessPoolSelectContended16_Linear(b *testing.B) {
+	pool, cleanup := makeContendedSelectionPool(16, 15)
+	defer cleanup()
+	b.ReportAllocs()
+	for b.Loop() {
+		if got := benchmarkLinearSelect(pool, 0); got != 15 {
+			b.Fatalf("got %d want 15", got)
+		}
+	}
+}
+
+func BenchmarkProcessPoolSelectContended16_BusyMask(b *testing.B) {
+	pool, cleanup := makeContendedSelectionPool(16, 15)
+	defer cleanup()
+	b.ReportAllocs()
+	for b.Loop() {
+		if got := benchmarkBusyMaskSelect(pool, 0); got != 15 {
+			b.Fatalf("got %d want 15", got)
+		}
+	}
+}
+
+func BenchmarkProcessPoolSelectContended64_Linear(b *testing.B) {
+	pool, cleanup := makeContendedSelectionPool(64, 63)
+	defer cleanup()
+	b.ReportAllocs()
+	for b.Loop() {
+		if got := benchmarkLinearSelect(pool, 0); got != 63 {
+			b.Fatalf("got %d want 63", got)
+		}
+	}
+}
+
+func BenchmarkProcessPoolSelectContended64_BusyMask(b *testing.B) {
+	pool, cleanup := makeContendedSelectionPool(64, 63)
+	defer cleanup()
+	b.ReportAllocs()
+	for b.Loop() {
+		if got := benchmarkBusyMaskSelect(pool, 0); got != 63 {
+			b.Fatalf("got %d want 63", got)
+		}
+	}
+}
+
+func BenchmarkProcessPoolSelectContended64_Parallel_Linear(b *testing.B) {
+	pool, cleanup := makeContendedSelectionPool(64, 63)
+	defer cleanup()
+	b.ReportAllocs()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			_ = benchmarkLinearSelect(pool, 0)
+		}
+	})
+}
+
+func BenchmarkProcessPoolSelectContended64_Parallel_BusyMask(b *testing.B) {
+	pool, cleanup := makeContendedSelectionPool(64, 63)
+	defer cleanup()
+	b.ReportAllocs()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			_ = benchmarkBusyMaskSelect(pool, 0)
+		}
+	})
+}
+
+func BenchmarkDispatchDecideLocalityTiers(b *testing.B) {
+	descriptors := make([]DispatchLaneDescriptor, 32)
+	stats := make([]DispatchLaneStats, 32)
+	for i := range descriptors {
+		descriptors[i] = DispatchLaneDescriptor{
+			LaneID:         uint16(i),
+			UnitClassMask:  1,
+			Jurisdiction:   0,
+			MaxConcurrency: 4,
+		}
+		stats[i] = DispatchLaneStats{
+			EwmaNs:         uint64(1_000 + i*100),
+			MaxConcurrency: 4,
+			LastTickSeen:   100,
+		}
+	}
+	req := DispatchRequest{RequiredClassMask: 1, Jurisdiction: 0, DeadlineNs: 50_000}
+	tiers := []uint64{0x0000_000F, 0x0000_00F0, ^uint64(0)}
+	b.ReportAllocs()
+	for b.Loop() {
+		lane, ok := DecideWithLocalityTiers(100, descriptors, stats, req, tiers)
+		if !ok || lane != 0 {
+			b.Fatalf("got lane=%d ok=%v", lane, ok)
+		}
+	}
+}

@@ -153,10 +153,51 @@ func Decide(
 	stats []DispatchLaneStats,
 	request DispatchRequest,
 ) (laneID uint16, ok bool) {
+	return decideMasked(now, descriptors, stats, request, ^uint64(0))
+}
+
+// DecideWithLocalityTiers selects the fastest eligible lane by walking
+// caller-supplied locality tier bitmasks in preference order (for example,
+// local L3 / P-core cluster first, then remote / E-core cluster).
+//
+// Bit i of a tier mask enables lane index i (0..DISPATCH_MAX_LANES). Within
+// each tier the scoring rules match Decide identically. An empty tierMasks
+// slice delegates directly to Decide.
+func DecideWithLocalityTiers(
+	now uint64,
+	descriptors []DispatchLaneDescriptor,
+	stats []DispatchLaneStats,
+	request DispatchRequest,
+	tierMasks []uint64,
+) (laneID uint16, ok bool) {
+	if len(tierMasks) == 0 {
+		return Decide(now, descriptors, stats, request)
+	}
+	for _, mask := range tierMasks {
+		if mask == 0 {
+			continue
+		}
+		if laneID, ok := decideMasked(now, descriptors, stats, request, mask); ok {
+			return laneID, true
+		}
+	}
+	return 0, false
+}
+
+func decideMasked(
+	now uint64,
+	descriptors []DispatchLaneDescriptor,
+	stats []DispatchLaneStats,
+	request DispatchRequest,
+	laneMask uint64,
+) (laneID uint16, ok bool) {
 	bestScore := maxUint64
 	found := false
 	count := min(min(len(stats), len(descriptors)), int(generated.DISPATCH_MAX_LANES))
 	for index := range count {
+		if (laneMask>>uint(index))&1 == 0 {
+			continue
+		}
 		descriptor := descriptors[index]
 		laneStats := stats[index]
 		// Retired or unpublished slots carry an empty class mask and must

@@ -24,6 +24,8 @@ export * from "./canvasStage";
 export * from "./frameClock";
 export * from "./frameTelemetry";
 export * from "./gpuFramePacer";
+export * from "./gpuComputeScheduler";
+export * from "./sabBitmaskQueue";
 export * from "./uiQuality";
 export * from "./renderMarks";
 export * from "./webgpuDeviceProbe";

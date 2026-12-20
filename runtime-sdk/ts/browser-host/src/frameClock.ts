@@ -24,6 +24,30 @@ export interface Tick {
   readonly delta: number;
 }
 
+/** Strict frame-loop priority band (`realtime` is protected from frame-budget deferral). */
+export type FramePriority = "realtime" | "high" | "normal" | "low";
+
+const PRIORITY_TO_BAND: Record<FramePriority, 0 | 1 | 2 | 3> = {
+  realtime: 0,
+  high: 1,
+  normal: 2,
+  low: 3,
+};
+
+const DEFAULT_MAX_DEFER: readonly [number, number, number, number] = [0, 3, 6, 12];
+
+export interface FrameSubscriptionOptions {
+  /** Minimum milliseconds between runs for this subscriber. Defaults to 1000 / 30. */
+  cadenceMs?: number;
+  /** Execution priority band. Defaults to `"normal"`. */
+  priority?: FramePriority;
+  /**
+   * Maximum consecutive frames a deferred subscriber waits before starvation
+   * aging admits it despite a hot frame budget. Ignored for `"realtime"`.
+   */
+  maxDeferFrames?: number;
+}
+
 export interface FrameSubscription {
   /** Adjust the cadence interval in milliseconds. */
   setCadence: (ms: number) => void;
@@ -36,30 +60,66 @@ export interface FrameClockOptions {
   createWorker?: () => Worker;
   /** Target ticks per second. Defaults to 60. */
   targetTPS?: number;
+  /**
+   * Optional per-frame CPU budget in milliseconds (0 = unbounded).
+   * When exceeded, `"realtime"` subscribers still run while lower bands defer
+   * until their starvation aging ceiling (`maxDeferFrames`) triggers.
+   */
+  frameBudgetMs?: number;
+  /** Optional monotonic millisecond clock for deterministic tests. */
+  now?: () => number;
+}
+
+export interface FrameClockMetrics {
+  deferredTotal: number;
+  boostedTotal: number;
+  budgetOverruns: number;
 }
 
 interface Subscriber {
   run: (tick: Tick) => void;
   cadenceMs: number;
+  priorityBand: 0 | 1 | 2 | 3;
+  maxDeferFrames: number;
+  deferredFrames: number;
   lastRunAt: number;
   released: boolean;
 }
 
 const DEFAULT_TARGET_TPS = 60;
-const subscriberList: Subscriber[] = [];
+const priorityBands: [Subscriber[], Subscriber[], Subscriber[], Subscriber[]] = [[], [], [], []];
+let activeBandMask = 0;
+let activeSubscriberCount = 0;
 const reusedTick: { now: number; delta: number } = { now: 0, delta: 0 };
 // A release during dispatch only marks the subscriber. Splicing mid-loop would
 // shift the next subscriber into the current index, and that one would skip a frame.
 let dispatching = false;
 let needsCompaction = false;
+let frameBudgetMs = 0;
+let clockNow: () => number = () =>
+  typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
+let deferredTotal = 0;
+let boostedTotal = 0;
+let budgetOverruns = 0;
 
 function compactSubscribers(): void {
-  let write = 0;
-  for (let read = 0; read < subscriberList.length; read++) {
-    const subscriber = subscriberList[read];
-    if (subscriber && !subscriber.released) subscriberList[write++] = subscriber;
+  let total = 0;
+  let mask = 0;
+  for (let band = 0; band < 4; band++) {
+    const list = priorityBands[band]!;
+    let write = 0;
+    for (let read = 0; read < list.length; read++) {
+      const subscriber = list[read];
+      if (subscriber && !subscriber.released) {
+        list[write++] = subscriber;
+      }
+    }
+    list.length = write;
+    total += write;
+    if (write > 0) mask |= 1 << band;
   }
-  subscriberList.length = write;
+  activeSubscriberCount = total;
+  activeBandMask = mask;
   needsCompaction = false;
 }
 
@@ -77,6 +137,10 @@ let workerTicksReceived = 0;
 export function configureFrameClock(options: FrameClockOptions): void {
   if (options.createWorker) customWorkerFactory = options.createWorker;
   if (options.targetTPS && options.targetTPS > 0) targetTPS = options.targetTPS;
+  if (options.frameBudgetMs !== undefined && options.frameBudgetMs >= 0) {
+    frameBudgetMs = options.frameBudgetMs;
+  }
+  if (options.now) clockNow = options.now;
 }
 
 /**
@@ -166,7 +230,7 @@ function fallbackToFrames(): void {
   const loop = (now?: number) => {
     // Released: the worker pulse has taken the clock back.
     if (!selfDriven) return;
-    if (subscriberList.length === 0) {
+    if (activeSubscriberCount === 0) {
       selfDriven = false;
       return;
     }
@@ -198,21 +262,45 @@ function schedule(): void {
 function run(now: number): void {
   scheduled = false;
   if (typeof document !== "undefined" && document.hidden) return;
+  if (activeBandMask === 0) return;
 
-  const count = subscriberList.length;
+  const hasBudget = frameBudgetMs > 0;
+  const frameStart = hasBudget ? clockNow() : 0;
+  let frameOverrunRecorded = false;
+
   dispatching = true;
-  for (let i = 0; i < count; i++) {
-    const subscriber = subscriberList[i];
-    if (!subscriber || subscriber.released) continue;
-    const delta = subscriber.lastRunAt === 0 ? subscriber.cadenceMs : now - subscriber.lastRunAt;
-    if (delta < subscriber.cadenceMs - 2.5) continue;
-    subscriber.lastRunAt = now;
-    reusedTick.now = now;
-    reusedTick.delta = delta;
-    try {
-      subscriber.run(reusedTick);
-    } catch {
-      // Individual subscriber errors are isolated so other passes continue uninterrupted.
+  for (let band = 0; band < 4; band++) {
+    if ((activeBandMask & (1 << band)) === 0) continue;
+    const list = priorityBands[band]!;
+    const count = list.length;
+    for (let i = 0; i < count; i++) {
+      const subscriber = list[i];
+      if (!subscriber || subscriber.released) continue;
+      const delta = subscriber.lastRunAt === 0 ? subscriber.cadenceMs : now - subscriber.lastRunAt;
+      if (delta < subscriber.cadenceMs - 2.5) continue;
+
+      if (band > 0 && hasBudget && clockNow() - frameStart >= frameBudgetMs) {
+        if (!frameOverrunRecorded) {
+          budgetOverruns += 1;
+          frameOverrunRecorded = true;
+        }
+        if (subscriber.deferredFrames < subscriber.maxDeferFrames) {
+          subscriber.deferredFrames += 1;
+          deferredTotal += 1;
+          continue;
+        }
+        boostedTotal += 1;
+      }
+
+      subscriber.deferredFrames = 0;
+      subscriber.lastRunAt = now;
+      reusedTick.now = now;
+      reusedTick.delta = delta;
+      try {
+        subscriber.run(reusedTick);
+      } catch {
+        // Individual subscriber errors are isolated so other passes continue uninterrupted.
+      }
     }
   }
   dispatching = false;
@@ -220,20 +308,55 @@ function run(now: number): void {
 }
 
 /**
- * Register a callback to execute on scheduled clock frames.
+ * Cooperative priority check: returns true when any priority band strictly
+ * higher than `priority` currently has active subscribers.
  */
-export function onFrame(runCallback: (tick: Tick) => void, cadenceMs = 1000 / 30): FrameSubscription {
+export function frameClockHasHigherPriority(priority: FramePriority): boolean {
+  const band = PRIORITY_TO_BAND[priority];
+  return (activeBandMask & ((1 << band) - 1)) !== 0;
+}
+
+/**
+ * Returns cumulative deferral, starvation-boost, and budget-overrun counters.
+ */
+export function frameClockMetrics(): FrameClockMetrics {
+  return { deferredTotal, boostedTotal, budgetOverruns };
+}
+
+/**
+ * Register a callback to execute on scheduled clock frames.
+ * Accepts either a cadence number (ms) or a `FrameSubscriptionOptions` object.
+ */
+export function onFrame(
+  runCallback: (tick: Tick) => void,
+  cadenceMsOrOptions: number | FrameSubscriptionOptions = 1000 / 30,
+): FrameSubscription {
   ensurePulse();
-  const subscriber: Subscriber = { run: runCallback, cadenceMs, lastRunAt: 0, released: false };
-  subscriberList.push(subscriber);
+  const options = typeof cadenceMsOrOptions === "number" ? { cadenceMs: cadenceMsOrOptions } : cadenceMsOrOptions;
+  const cadenceMs = options.cadenceMs ?? 1000 / 30;
+  const priorityBand = PRIORITY_TO_BAND[options.priority ?? "normal"];
+  const maxDeferFrames = Math.max(0, Math.floor(options.maxDeferFrames ?? DEFAULT_MAX_DEFER[priorityBand]));
+  const subscriber: Subscriber = {
+    run: runCallback,
+    cadenceMs,
+    priorityBand,
+    maxDeferFrames,
+    deferredFrames: 0,
+    lastRunAt: 0,
+    released: false,
+  };
+  const bandList = priorityBands[priorityBand]!;
+  bandList.push(subscriber);
+  activeBandMask |= 1 << priorityBand;
+  activeSubscriberCount += 1;
   schedule();
 
-  if (selfDriven === false && subscriberList.length > 0) {
+  if (selfDriven === false && activeSubscriberCount > 0) {
     if (typeof SharedArrayBuffer === "undefined") {
       fallbackToFrames();
     } else {
       setTimeout(() => {
-        if (!selfDriven && subscriberList.length > 0 && workerTicksReceived === 0) {
+        if (!selfDriven && activeSubscriberCount > 0 && workerTicksReceived === 0) {
           fallbackToFrames();
           // Honest while bridging: the pulse reported "worker" when it started,
           // but no tick has arrived, so animation frames are driving the clock.
@@ -255,13 +378,18 @@ export function onFrame(runCallback: (tick: Tick) => void, cadenceMs = 1000 / 30
     release() {
       if (subscriber.released) return;
       subscriber.released = true;
+      activeSubscriberCount = Math.max(0, activeSubscriberCount - 1);
       if (dispatching) {
         needsCompaction = true;
         return;
       }
-      const index = subscriberList.indexOf(subscriber);
+      const list = priorityBands[subscriber.priorityBand]!;
+      const index = list.indexOf(subscriber);
       if (index !== -1) {
-        subscriberList.splice(index, 1);
+        list.splice(index, 1);
+      }
+      if (list.length === 0) {
+        activeBandMask &= ~(1 << subscriber.priorityBand);
       }
     },
   };
@@ -274,9 +402,7 @@ export function frameClockMode(): { mode: string; degraded: boolean; subscribers
   return {
     mode: selfDriven ? "frames" : (diagnosticsSeen?.mode ?? "stopped"),
     degraded: diagnosticsSeen?.degraded ?? false,
-    subscribers: needsCompaction
-      ? subscriberList.filter((subscriber) => !subscriber.released).length
-      : subscriberList.length,
+    subscribers: activeSubscriberCount,
   };
 }
 
@@ -290,7 +416,17 @@ export function _resetFrameClockForTesting(): void {
   selfDriven = false;
   diagnosticsSeen = null;
   workerTicksReceived = 0;
-  subscriberList.length = 0;
+  for (let band = 0; band < 4; band++) {
+    priorityBands[band]!.length = 0;
+  }
+  activeBandMask = 0;
+  activeSubscriberCount = 0;
   dispatching = false;
   needsCompaction = false;
+  frameBudgetMs = 0;
+  clockNow = () =>
+    typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
+  deferredTotal = 0;
+  boostedTotal = 0;
+  budgetOverruns = 0;
 }

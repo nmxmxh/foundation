@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { _resetFrameClockForTesting, frameClockMode, onFrame } from "./frameClock";
+import {
+  _resetFrameClockForTesting,
+  configureFrameClock,
+  frameClockHasHigherPriority,
+  frameClockMetrics,
+  frameClockMode,
+  onFrame,
+} from "./frameClock";
 
 describe("unified frame clock", () => {
   beforeEach(() => {
@@ -81,5 +88,62 @@ describe("unified frame clock", () => {
 
     expect(fastCalls).toBeGreaterThanOrEqual(initialCalls);
     subscription.release();
+  });
+
+  it("executes subscribers in strict priority order regardless of registration order", async () => {
+    const order: string[] = [];
+    const sLow = onFrame(() => order.push("low"), { cadenceMs: 25, priority: "low" });
+    const sNorm = onFrame(() => order.push("normal"), { cadenceMs: 25, priority: "normal" });
+    const sHigh = onFrame(() => order.push("high"), { cadenceMs: 25, priority: "high" });
+    const sRt = onFrame(() => order.push("realtime"), { cadenceMs: 25, priority: "realtime" });
+
+    expect(frameClockHasHigherPriority("low")).toBe(true);
+    expect(frameClockHasHigherPriority("high")).toBe(true);
+    expect(frameClockHasHigherPriority("realtime")).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(40);
+    expect(order.slice(0, 4)).toEqual(["realtime", "high", "normal", "low"]);
+
+    sRt.release();
+    sHigh.release();
+    sNorm.release();
+    sLow.release();
+    expect(frameClockHasHigherPriority("low")).toBe(false);
+  });
+
+  it("protects realtime under hot frame budgets while starvation-aging deferred low passes", async () => {
+    let syntheticNow = 0;
+    configureFrameClock({ frameBudgetMs: 8, now: () => syntheticNow });
+
+    let rtRuns = 0;
+    let lowRuns = 0;
+    const sRt = onFrame(
+      () => {
+        rtRuns += 1;
+        // Consume 10 ms (> 8 ms budget) on every frame.
+        syntheticNow += 10;
+      },
+      { cadenceMs: 16, priority: "realtime" },
+    );
+    const sLow = onFrame(
+      () => {
+        lowRuns += 1;
+      },
+      { cadenceMs: 16, priority: "low", maxDeferFrames: 2 },
+    );
+
+    // Advance several frames so realtime always runs and low defers twice then boosts.
+    await vi.advanceTimersByTimeAsync(200);
+
+    const metrics = frameClockMetrics();
+    expect(rtRuns).toBeGreaterThanOrEqual(4);
+    expect(lowRuns).toBeGreaterThanOrEqual(1);
+    expect(lowRuns).toBeLessThan(rtRuns);
+    expect(metrics.budgetOverruns).toBeGreaterThanOrEqual(2);
+    expect(metrics.deferredTotal).toBeGreaterThanOrEqual(2);
+    expect(metrics.boostedTotal).toBeGreaterThanOrEqual(1);
+
+    sRt.release();
+    sLow.release();
   });
 });

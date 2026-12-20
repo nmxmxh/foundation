@@ -6,13 +6,13 @@ mod buffer;
 mod diagnostics;
 #[cfg(unix)]
 pub mod epoch_transport;
+pub mod scheduler;
 mod shared_memory;
 mod stdio;
 
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -26,6 +26,10 @@ use ovrt_dispatch::{class_mask_for_role_index, DispatchRequest, SampledUnit};
 
 pub use arena_blob::{ArenaBlobUnit, ARENA_BLOB_MAGIC, ARENA_BLOB_REQUEST_BYTES};
 pub use buffer::NativeBuffer;
+pub use scheduler::{
+    BitmaskScheduler, BoostCursor, PushError, SchedulerConfig, TaskPriority,
+    MAX_SLOTS_PER_SUBTREE, MAX_SUBTREES, NUM_PRIORITIES,
+};
 pub use shared_memory::serve_transport;
 pub use stdio::{
     process_runtime_buffer, process_runtime_buffer_in_place, process_runtime_buffer_unpublished,
@@ -183,7 +187,7 @@ impl Drop for Task {
 pub struct NativeRuntimeHost {
     registry: UnitRegistry,
     diagnostics: Arc<NativeDiagnostics>,
-    senders: BTreeMap<RuntimeRole, SyncSender<Task>>,
+    schedulers: BTreeMap<RuntimeRole, Arc<BitmaskScheduler<Task>>>,
     response_pool: ResponseSlotPool,
     in_flight: Arc<AtomicU32>,
     dispatch_timeout: Duration,
@@ -199,28 +203,47 @@ pub struct NativeRuntimeHost {
     dispatch_jurisdiction: u16,
 }
 
+impl Drop for NativeRuntimeHost {
+    fn drop(&mut self) {
+        for scheduler in self.schedulers.values() {
+            scheduler.shutdown();
+        }
+    }
+}
+
 impl NativeRuntimeHost {
+    /// Builds a native host using one queued slot per worker subtree (preserving
+    /// bounded backpressure parity with single-slot per-worker queues).
     pub fn new(role_limits: BTreeMap<RuntimeRole, usize>) -> Self {
+        Self::with_slots_per_subtree(role_limits, 1)
+    }
+
+    /// Builds a native host with an explicit bounded slot count (`1..=64`) per
+    /// worker subtree for higher-fanout compute pools.
+    pub fn with_slots_per_subtree(
+        role_limits: BTreeMap<RuntimeRole, usize>,
+        slots_per_subtree: usize,
+    ) -> Self {
         let registry = UnitRegistry::default();
         let diagnostics = Arc::new(NativeDiagnostics::default());
         let in_flight = Arc::new(AtomicU32::new(0));
-        let mut senders = BTreeMap::new();
+        let mut schedulers = BTreeMap::new();
         let mut startup_errors = Vec::new();
+        let bounded_slots = slots_per_subtree.clamp(1, MAX_SLOTS_PER_SUBTREE);
 
         let mut total_workers = 0usize;
         for (role, workers) in role_limits {
-            total_workers = total_workers.saturating_add(workers.max(1) * 2);
-            // Each worker permits one queued request in addition to its active request.
-            let (sender, receiver) = mpsc::sync_channel::<Task>(workers.max(1));
-            let shared_receiver = Arc::new(Mutex::new(receiver));
+            let worker_count = workers.clamp(1, MAX_SUBTREES);
+            total_workers = total_workers.saturating_add(worker_count * 2);
+            let scheduler = Arc::new(BitmaskScheduler::<Task>::new(worker_count, bounded_slots));
             let mut spawned_workers = 0;
-            for worker_index in 0..workers.max(1) {
-                let worker_receiver = Arc::clone(&shared_receiver);
+            for worker_index in 0..worker_count {
+                let worker_scheduler = Arc::clone(&scheduler);
                 let worker_diagnostics = Arc::clone(&diagnostics);
                 match thread::Builder::new()
                     .name(format!("ovrt-native-{role}-{worker_index}"))
                     .spawn(move || {
-                        worker_loop(worker_receiver, worker_diagnostics);
+                        worker_loop(worker_index, worker_scheduler, worker_diagnostics);
                     }) {
                     Ok(_) => {
                         spawned_workers += 1;
@@ -233,8 +256,9 @@ impl NativeRuntimeHost {
                 }
             }
             if spawned_workers > 0 {
-                senders.insert(role, sender);
+                schedulers.insert(role, scheduler);
             } else {
+                scheduler.shutdown();
                 startup_errors.push(format!("native runtime role {role} has no workers"));
             }
         }
@@ -246,7 +270,7 @@ impl NativeRuntimeHost {
         Self {
             registry,
             diagnostics,
-            senders,
+            schedulers,
             response_pool: ResponseSlotPool::new(total_workers.max(8)),
             in_flight,
             dispatch_timeout: DEFAULT_DISPATCH_TIMEOUT,
@@ -305,7 +329,18 @@ impl NativeRuntimeHost {
         Ok(())
     }
 
+    /// Dispatches a unit at default (`TaskPriority::Normal`) priority.
     pub fn dispatch(&self, unit_id: &str, input: Vec<u8>) -> Result<Vec<u8>, String> {
+        self.dispatch_with_priority(unit_id, input, TaskPriority::Normal)
+    }
+
+    /// Dispatches a unit at an explicit user-space [`TaskPriority`].
+    pub fn dispatch_with_priority(
+        &self,
+        unit_id: &str,
+        input: Vec<u8>,
+        priority: TaskPriority,
+    ) -> Result<Vec<u8>, String> {
         let unit = self
             .registry
             .resolve(unit_id)?
@@ -320,28 +355,29 @@ impl NativeRuntimeHost {
         };
         #[cfg(not(unix))]
         let target_role = descriptor.role;
-        let sender = self.senders.get(&target_role).ok_or_else(|| {
+        let scheduler = self.schedulers.get(&target_role).ok_or_else(|| {
             format!("runtime role {target_role} does not have a native worker pool")
         })?;
 
         let in_flight = InFlightGuard::new(Arc::clone(&self.in_flight));
         let (respond_to, slot_generation) = self.response_pool.checkout();
-        sender
-            .try_send(Task {
-                unit,
-                input,
-                respond_to: Arc::clone(&respond_to),
-                generation: slot_generation,
-                completed: false,
-            })
+        scheduler
+            .push(
+                Task {
+                    unit,
+                    input,
+                    respond_to: Arc::clone(&respond_to),
+                    generation: slot_generation,
+                    completed: false,
+                },
+                priority,
+            )
             .map_err(|error| {
                 respond_to.invalidate();
                 self.response_pool.checkin(Arc::clone(&respond_to));
                 match error {
-                    mpsc::TrySendError::Full(_) => "native runtime queue is saturated".to_string(),
-                    mpsc::TrySendError::Disconnected(_) => {
-                        "native runtime queue is unavailable".to_string()
-                    }
+                    PushError::Full(_) => "native runtime queue is saturated".to_string(),
+                    PushError::Shutdown(_) => "native runtime queue is unavailable".to_string(),
                 }
             })?;
 
@@ -372,6 +408,27 @@ impl NativeRuntimeHost {
         }
 
         result
+    }
+
+    /// Cooperative priority poll: returns `true` when `role` has queued work at
+    /// a strictly higher priority than `priority`.
+    pub fn contains_higher_priority(&self, role: RuntimeRole, priority: TaskPriority) -> bool {
+        self.schedulers
+            .get(&role)
+            .is_some_and(|scheduler| scheduler.contains_higher_priority(priority))
+    }
+
+    /// Off-hot-path starvation defense: promotes up to `budget` queued tasks in
+    /// `role` one priority band upward (never into `TaskPriority::Realtime`).
+    pub fn boost_starved(
+        &self,
+        role: RuntimeRole,
+        cursor: &mut BoostCursor,
+        budget: usize,
+    ) -> usize {
+        self.schedulers
+            .get(&role)
+            .map_or(0, |scheduler| scheduler.boost_starved(cursor, budget))
     }
 
     pub fn dispatch_direct(&self, unit_id: &str, input: &[u8]) -> Result<Vec<u8>, String> {
@@ -504,19 +561,13 @@ impl Drop for InFlightGuard {
     }
 }
 
-fn worker_loop(receiver: Arc<Mutex<Receiver<Task>>>, diagnostics: Arc<NativeDiagnostics>) {
-    loop {
-        let mut task = {
-            let guard = match receiver.lock() {
-                Ok(guard) => guard,
-                Err(_) => return,
-            };
-            match guard.recv() {
-                Ok(task) => task,
-                Err(_) => return,
-            }
-        };
-
+fn worker_loop(
+    worker_index: usize,
+    scheduler: Arc<BitmaskScheduler<Task>>,
+    diagnostics: Arc<NativeDiagnostics>,
+) {
+    let mut pop_counter = 0_u32;
+    while let Some(mut task) = scheduler.pop_blocking_with_cursor(worker_index, &[], &mut pop_counter) {
         let result = match catch_unwind(AssertUnwindSafe(|| task.unit.run(&task.input))) {
             Ok(result) => result,
             Err(payload) => Err(panic_payload_message(payload)),
@@ -638,7 +689,7 @@ mod tests {
     }
 
     struct BlockingUnit {
-        entered: mpsc::SyncSender<()>,
+        entered: std::sync::mpsc::SyncSender<()>,
         release: Arc<(Mutex<bool>, std::sync::Condvar)>,
     }
 
@@ -671,7 +722,7 @@ mod tests {
 
     #[test]
     fn saturated_queue_rejects_work_and_pins_the_accepted_implementation() {
-        let (entered, starts) = mpsc::sync_channel(2);
+        let (entered, starts) = std::sync::mpsc::sync_channel(2);
         let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
         let host = Arc::new(NativeRuntimeHost::new(BTreeMap::from([(RuntimeRole::Compute, 1)])));
         host.register_unit(Arc::new(BlockingUnit { entered, release: Arc::clone(&release) }))
@@ -681,14 +732,17 @@ mod tests {
         starts.recv_timeout(Duration::from_secs(2)).expect("active request");
         let queued = Arc::new(ResponseSlot::new());
         let unit = host.registry.resolve("text.compute").expect("resolve").expect("unit");
-        assert!(host.senders[&RuntimeRole::Compute]
-            .try_send(Task {
-                unit,
-                input: vec![],
-                respond_to: Arc::clone(&queued),
-                generation: 0,
-                completed: false,
-            })
+        assert!(host.schedulers[&RuntimeRole::Compute]
+            .push(
+                Task {
+                    unit,
+                    input: vec![],
+                    respond_to: Arc::clone(&queued),
+                    generation: 0,
+                    completed: false,
+                },
+                TaskPriority::Normal,
+            )
             .is_ok());
         assert_eq!(
             host.dispatch("text.compute", vec![]).expect_err("queue must reject"),
@@ -708,6 +762,75 @@ mod tests {
         );
         assert_eq!(host.dispatch("text.compute", b"new".to_vec()).expect("replacement"), b"NEW");
         assert_eq!(host.diagnostics().expect("diagnostics").in_flight, 0);
+    }
+
+    #[test]
+    fn dispatch_with_priority_serves_realtime_ahead_of_low() {
+        let (entered, starts) = std::sync::mpsc::sync_channel(4);
+        let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let order = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        struct RecordingUnit {
+            order: Arc<Mutex<Vec<String>>>,
+        }
+        impl RuntimeUnit for RecordingUnit {
+            fn descriptor(&self) -> RuntimeUnitDescriptor {
+                RuntimeUnitDescriptor {
+                    unit_id: "record.order".to_string(),
+                    role: RuntimeRole::Compute,
+                    input_schema: "test".to_string(),
+                    output_schema: "test".to_string(),
+                    supports_wasm: false,
+                    supports_native: true,
+                    requires_shared_memory: false,
+                    supports_gpu: false,
+                    max_concurrency: 1,
+                }
+            }
+            fn execute(&self, input: &[u8], out: &mut dyn RuntimeOutput) -> Result<(), String> {
+                let label = String::from_utf8_lossy(input).to_string();
+                self.order.lock().expect("order lock").push(label);
+                out.write(input)
+            }
+        }
+
+        let host = Arc::new(NativeRuntimeHost::with_slots_per_subtree(
+            BTreeMap::from([(RuntimeRole::Compute, 1)]),
+            4,
+        ));
+        host.register_unit(Arc::new(BlockingUnit { entered, release: Arc::clone(&release) }))
+            .expect("register blocker");
+        host.register_unit(Arc::new(RecordingUnit { order: Arc::clone(&order) }))
+            .expect("register recorder");
+
+        // Occupy the single worker so subsequent tasks queue in the bitmask tree.
+        let h_block = Arc::clone(&host);
+        let blocker = thread::spawn(move || h_block.dispatch("text.compute", vec![]));
+        starts.recv_timeout(Duration::from_secs(2)).expect("blocker active");
+
+        let h_low = Arc::clone(&host);
+        let t_low = thread::spawn(move || {
+            h_low.dispatch_with_priority("record.order", b"low".to_vec(), TaskPriority::Low)
+        });
+        // Give low a brief moment to enqueue before realtime.
+        thread::sleep(Duration::from_millis(5));
+        let h_rt = Arc::clone(&host);
+        let t_rt = thread::spawn(move || {
+            h_rt.dispatch_with_priority("record.order", b"realtime".to_vec(), TaskPriority::Realtime)
+        });
+        // Wait until Realtime appears in the root bitmask.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !host.contains_higher_priority(RuntimeRole::Compute, TaskPriority::High) {
+            assert!(Instant::now() < deadline, "realtime task did not enqueue");
+            thread::yield_now();
+        }
+
+        *release.0.lock().expect("release lock") = true;
+        release.1.notify_all();
+        blocker.join().expect("blocker join").expect("blocker ok");
+        assert_eq!(t_rt.join().expect("rt join").expect("rt ok"), b"realtime");
+        assert_eq!(t_low.join().expect("low join").expect("low ok"), b"low");
+        assert_eq!(*order.lock().expect("order"), vec!["realtime", "low"]);
     }
 
     impl RuntimeUnit for UppercaseUnit {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/bits"
 	"os"
 	"os/exec"
 	"runtime"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/nmxmxh/ovasabi_foundation/runtime-sdk/go/runtimehost/generated"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/logger"
+	"golang.org/x/sys/cpu"
 )
 
 type ProcessRequest struct {
@@ -142,9 +144,15 @@ type ProcessPool struct {
 	logger          logger.Logger
 	bufferPool      sync.Pool
 	allWorkers      []*processWorker
-	nextWorker      atomic.Uint32
 	exchangeTimeout time.Duration
 	transport       ProcessTransportSupport
+	_               cpu.CacheLinePad
+	nextWorker      atomic.Uint32
+	_               cpu.CacheLinePad
+	// busyMask tracks active workers for pools of up to 64 processes.
+	// Zero-value means every worker starts idle, so struct-literal test pools work automatically.
+	busyMask atomic.Uint64
+	_        cpu.CacheLinePad
 }
 
 type workerExchange interface {
@@ -463,7 +471,8 @@ func (p *ProcessPool) Diagnostics() ProcessPoolDiagnostics {
 }
 
 func (p *ProcessPool) executeOnSelectedWorker(ctx context.Context, req ProcessRequest, buffer []byte, pinned ...*processWorker) error {
-	if len(p.allWorkers) == 0 {
+	workerCount := len(p.allWorkers)
+	if workerCount == 0 {
 		return errors.New("process pool has no workers")
 	}
 	if err := ctx.Err(); err != nil {
@@ -475,12 +484,35 @@ func (p *ProcessPool) executeOnSelectedWorker(ctx context.Context, req ProcessRe
 	// A pinned worker bypasses selection entirely: the request references that
 	// worker's arena, so any other worker would read an empty one.
 	if len(pinned) > 0 && pinned[0] != nil {
-		return pinned[0].execute(ctx, req.UnitID, buffer, deadline)
+		pinIdx := -1
+		if workerCount <= 64 && pinned[0].index >= 0 && pinned[0].index < workerCount && p.allWorkers[pinned[0].index] == pinned[0] {
+			pinIdx = pinned[0].index
+		}
+		return pinned[0].executeWithMask(ctx, req.UnitID, buffer, deadline, &p.busyMask, pinIdx)
 	}
 
 	preferredIndex := p.preferredWorkerIndex(req.ContextHash)
-	for offset := 0; offset < len(p.allWorkers); offset++ {
-		index := (preferredIndex + offset) % len(p.allWorkers)
+	if workerCount <= 64 {
+		validMask := poolValidMask(workerCount)
+		idle := (^p.busyMask.Load()) & validMask
+		for idle != 0 {
+			index := nextIdleBitFrom(idle, preferredIndex)
+			idle &^= uint64(1) << uint(index)
+			err := p.allWorkers[index].tryExecuteWithMask(ctx, req.UnitID, buffer, deadline, &p.busyMask, index)
+			switch {
+			case err == nil:
+				return nil
+			case errors.Is(err, errWorkerBusy):
+				continue
+			default:
+				return err
+			}
+		}
+		return p.allWorkers[preferredIndex].executeWithMask(ctx, req.UnitID, buffer, deadline, &p.busyMask, preferredIndex)
+	}
+
+	for offset := 0; offset < workerCount; offset++ {
+		index := (preferredIndex + offset) % workerCount
 		err := p.allWorkers[index].tryExecute(ctx, req.UnitID, buffer, deadline)
 		switch {
 		case err == nil:
@@ -492,6 +524,25 @@ func (p *ProcessPool) executeOnSelectedWorker(ctx context.Context, req ProcessRe
 		}
 	}
 	return p.allWorkers[preferredIndex].execute(ctx, req.UnitID, buffer, deadline)
+}
+
+func poolValidMask(workerCount int) uint64 {
+	if workerCount >= 64 {
+		return ^uint64(0)
+	}
+	if workerCount <= 0 {
+		return 0
+	}
+	return (uint64(1) << uint(workerCount)) - 1
+}
+
+// nextIdleBitFrom returns the lowest set bit index at or above start, wrapping
+// back to bit 0 when no upper bits are set.
+func nextIdleBitFrom(mask uint64, start int) int {
+	if upper := mask >> uint(start); upper != 0 {
+		return start + bits.TrailingZeros64(upper)
+	}
+	return bits.TrailingZeros64(mask)
 }
 
 // internalDeadline returns when an exchange started now must terminate. Zero
@@ -777,6 +828,10 @@ func (w *processWorker) restartLocked() error {
 }
 
 func (w *processWorker) execute(ctx context.Context, unitID string, buffer []byte, deadline time.Time) error {
+	return w.executeWithMask(ctx, unitID, buffer, deadline, nil, -1)
+}
+
+func (w *processWorker) executeWithMask(ctx context.Context, unitID string, buffer []byte, deadline time.Time, busyMask *atomic.Uint64, workerIndex int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -784,14 +839,31 @@ func (w *processWorker) execute(ctx context.Context, unitID string, buffer []byt
 	w.busy.Store(true)
 	defer w.busy.Store(false)
 	w.mu.Lock()
+	if busyMask != nil && workerIndex >= 0 && workerIndex < 64 {
+		bit := uint64(1) << uint(workerIndex)
+		busyMask.Or(bit)
+		// LIFO defer order: clear the mask bit after w.mu.Unlock() so callers
+		// observing an idle bit never race against a still-held lock.
+		defer busyMask.And(^bit)
+	}
 	defer w.mu.Unlock()
 
 	return w.executeHeld(ctx, unitID, buffer, deadline)
 }
 
 func (w *processWorker) tryExecute(ctx context.Context, unitID string, buffer []byte, deadline time.Time) error {
+	return w.tryExecuteWithMask(ctx, unitID, buffer, deadline, nil, -1)
+}
+
+func (w *processWorker) tryExecuteWithMask(ctx context.Context, unitID string, buffer []byte, deadline time.Time, busyMask *atomic.Uint64, workerIndex int) error {
 	if !w.mu.TryLock() {
 		return errWorkerBusy
+	}
+	if busyMask != nil && workerIndex >= 0 && workerIndex < 64 {
+		bit := uint64(1) << uint(workerIndex)
+		busyMask.Or(bit)
+		// LIFO defer order: clear the mask bit after w.mu.Unlock().
+		defer busyMask.And(^bit)
 	}
 	defer w.mu.Unlock()
 
