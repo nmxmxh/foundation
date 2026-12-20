@@ -243,6 +243,7 @@ macro_rules! export_machine {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn sm_free(ptr: u32, len: u32) {
             let slice = core::ptr::slice_from_raw_parts_mut(ptr as *mut u8, len as usize);
+            // SAFETY: the caller contract says `slice` is a boxed buffer from this module, freed once.
             drop(unsafe { Box::from_raw(slice) });
         }
 
@@ -253,6 +254,7 @@ macro_rules! export_machine {
         #[allow(unsafe_code)]
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn sm_call(ptr: u32, len: u32) -> u64 {
+            // SAFETY: the caller contract says `ptr` and `len` describe a live `sm_alloc` buffer.
             let input = unsafe { core::slice::from_raw_parts(ptr as *const u8, len as usize) };
             let reply = match core::str::from_utf8(input) {
                 Ok(request) => $crate::call_json(&$machine, request),

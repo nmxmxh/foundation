@@ -247,7 +247,7 @@ func (e *RealtimeDatagramEndpoint) Start(ctx context.Context) error {
 	}
 	e.server, e.listener, e.conn, e.port = server, listener, conn, port
 	e.mu.Unlock()
-	go e.accept(server, listener)
+	go e.accept(ctx, server, listener)
 	go func() {
 		<-ctx.Done()
 		e.Close()
@@ -256,10 +256,10 @@ func (e *RealtimeDatagramEndpoint) Start(ctx context.Context) error {
 }
 
 // accept serves each QUIC connection until the listener closes.
-func (e *RealtimeDatagramEndpoint) accept(server *webtransport.Server, listener *quic.Listener) {
-	// Bounded by the listener's life: Accept fails once Close closes it.
+func (e *RealtimeDatagramEndpoint) accept(ctx context.Context, server *webtransport.Server, listener *quic.Listener) {
+	// Bounded by the listener's life: Accept fails once Close closes it or ctx ends.
 	for {
-		qconn, err := listener.Accept(context.Background())
+		qconn, err := listener.Accept(ctx)
 		if err != nil {
 			return
 		}

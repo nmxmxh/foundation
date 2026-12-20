@@ -123,6 +123,7 @@ Read in order:
 | `projection_freshness_contract.md` | Freshness modes and evidence for Hermes, read models, search, views, caches — plus the audience, enforcement point, and field allowlist every projection note must state |
 | `vector_projection_practices.md` | Dense-vector projection lane: what a projection carries and what it must not |
 | `transfer_lane.md` | Progress-bearing transfer operations: upload/download lifecycle, resumability |
+| `object_archive_lane.md` | S3 archive lane: pooled transport, adaptive write limit, throttle retry, archive envelope and keys, seal-then-prune, presigned manifests |
 | `websocket_scaling.md` | Socket routing, metrics, fanout, scaling budgets |
 
 ---

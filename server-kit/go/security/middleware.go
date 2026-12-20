@@ -598,7 +598,7 @@ var (
 // Entries that parse as neither are skipped.
 func parseTrustedCIDRs(list string) []netip.Prefix {
 	var out []netip.Prefix
-	for _, raw := range strings.Split(list, ",") {
+	for raw := range strings.SplitSeq(list, ",") {
 		raw = strings.TrimSpace(raw)
 		if raw == "" {
 			continue
@@ -674,7 +674,7 @@ func GetClientIP(r *http.Request) string {
 func forwardedHops(values []string) []string {
 	var hops []string
 	for _, v := range values {
-		for _, part := range strings.Split(v, ",") {
+		for part := range strings.SplitSeq(v, ",") {
 			if ip := cleanIP(part); ip != "" {
 				hops = append(hops, ip)
 			}

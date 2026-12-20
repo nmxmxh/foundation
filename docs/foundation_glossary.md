@@ -63,7 +63,7 @@ pre-answered questions without scanning multiple files.
 | **Movement accounting** | Counts executed payload operations within an explicit measurement boundary. Allocation counts, declared copies, and hardware traffic remain separate evidence. | `performance_lab.md` |
 | **Money** | `server-kit/go/money` — integer minor-unit financial arithmetic with checked operations. Floats are forbidden for ledger balances. | `coding_practices.md` |
 | **Nervous system** | The canonical lifecycle path connecting contracts, metadata, dispatch, workers, Redis, WebSocket, frontend stores, and observability. | `foundation_nervous_system.md` |
-| **Object store** | `server-kit/go/objectstore` — object-storage helpers with tenant-scoped key derivation, streaming put/get, and presigned URLs. | `transfer_lane.md` |
+| **Object store** | `server-kit/go/objectstore` — object-storage helpers with tenant-scoped key derivation, streaming put/get, presigned URLs and manifests, an adaptive write limit, and the archive envelope. | `object_archive_lane.md`, `transfer_lane.md` |
 | **Overwrite mode** | Scaffold manifest mode: foundation-owned file, always synchronized during updates. | `scaffold_manifest.md` |
 | **Platform module** | Shared modules versioned, tested, and rarely edited inside applications: `server-kit`, `runtime-transport`, `runtime-sdk`, and related modules. | `foundation_architecture_contract.md` |
 | **Policy engine** | `server-kit/go/policy` — Cedar-inspired policy-as-code authorization with principal/action/resource matching. | `foundation_guide.md` |

@@ -266,8 +266,7 @@ fn main() {
     let rounds = calibrate_rounds(&prng_buf, 2.0);
     let host = NativeRuntimeHost::new(BTreeMap::from([(RuntimeRole::Compute, 16)]));
     host.register_unit(Arc::new(DenseComputeUnit { rounds })).expect("register dense");
-    host.register_unit(Arc::new(CacheProbeUnit { steps: 120_000 }))
-        .expect("register cache");
+    host.register_unit(Arc::new(CacheProbeUnit { steps: 120_000 })).expect("register cache");
 
     println!("rust sustained_power_bench rounds={rounds} threads_sweep=1,2,4,6,8,12");
 
@@ -312,8 +311,10 @@ fn main() {
     let mut knee_json = String::from("[");
     let mut base_ops = 0.0_f64;
     for (idx, &threads) in thread_counts.iter().enumerate() {
-        let _ = run_burst(&host, threads, "bench.compute_dense", &prng_buf, Duration::from_millis(150));
-        let (samples, elapsed) = run_burst(&host, threads, "bench.compute_dense", &prng_buf, Duration::from_secs(2));
+        let _ =
+            run_burst(&host, threads, "bench.compute_dense", &prng_buf, Duration::from_millis(150));
+        let (samples, elapsed) =
+            run_burst(&host, threads, "bench.compute_dense", &prng_buf, Duration::from_secs(2));
         let latencies: Vec<f64> = samples.iter().map(|s| s.1).collect();
         let sum = summarize(&latencies, elapsed);
         if threads == 1 {
@@ -349,7 +350,8 @@ fn main() {
         for is_zero in order {
             thread::sleep(Duration::from_millis(200));
             let buf = if is_zero { &zero_buf } else { &prng_buf };
-            let (samples, elapsed) = run_burst(&host, 4, "bench.compute_dense", buf, Duration::from_millis(400));
+            let (samples, elapsed) =
+                run_burst(&host, 4, "bench.compute_dense", buf, Duration::from_millis(400));
             if is_zero {
                 zero_lat.extend(samples.into_iter().map(|s| s.1));
                 zero_dur += elapsed;

@@ -166,8 +166,8 @@ func TestFollowerRefusesBadInput(t *testing.T) {
 	if _, _, _, err := f.Get(context.Background(), "acct_1"); domainerr.KindOf(err) != domainerr.KindUnauthorized {
 		t.Fatalf("Get without tenant: %v", err)
 	}
-	//nolint:staticcheck // A nil context is the case under test.
-	if _, _, _, err := f.Get(nil, "acct_1"); err == nil {
+	var nilCtx context.Context // A nil context is the case under test.
+	if _, _, _, err := f.Get(nilCtx, "acct_1"); err == nil {
 		t.Fatal("Get with a nil context must fail")
 	}
 	if _, err := NewFollower(Machine[Account, LedgerCommand, LedgerEvent]{}, store, FollowerOptions{}); err == nil {

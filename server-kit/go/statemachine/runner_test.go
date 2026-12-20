@@ -76,8 +76,8 @@ func TestExecuteRequiresTenantCorrelationAndValidID(t *testing.T) {
 			t.Fatalf("id %q: err = %v, want Validation", id, err)
 		}
 	}
-	//nolint:staticcheck // A nil context is the case under test.
-	if _, err := r.Execute(nil, "acct", LedgerCommand{}); err == nil {
+	var nilCtx context.Context // A nil context is the case under test.
+	if _, err := r.Execute(nilCtx, "acct", LedgerCommand{}); err == nil {
 		t.Fatal("nil context must fail")
 	}
 	if _, _, _, err := r.Get(noTenant, "acct"); err == nil {

@@ -1,5 +1,7 @@
 package metadata
 
+import "maps"
+
 import "github.com/nmxmxh/ovasabi_foundation/server-kit/go/extension"
 
 // Object accessors for metadata carried as extension.Object.
@@ -83,14 +85,10 @@ func AttributeFromObject(obj extension.Object, key string) string {
 // Use it to stamp a per-event value on metadata that a whole batch shares.
 func WithAttribute(obj extension.Object, key, value string) extension.Object {
 	out := make(extension.Object, len(obj)+1)
-	for k, v := range obj {
-		out[k] = v
-	}
+	maps.Copy(out, obj)
 	prior, _ := obj[keyAttributes].ObjectView()
 	attributes := make(extension.Object, len(prior)+1)
-	for k, v := range prior {
-		attributes[k] = v
-	}
+	maps.Copy(attributes, prior)
 	attributes[key] = extension.String(value)
 	out[keyAttributes] = extension.ObjectValueOwned(attributes)
 	return out

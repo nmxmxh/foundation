@@ -13,6 +13,7 @@ import (
 	apperrors "github.com/nmxmxh/ovasabi_foundation/server-kit/go/errors"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/httpapi"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/metadata"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/objectstore"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/registry"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/security"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/transfer"
@@ -240,6 +241,10 @@ func (h *resumableHandler) patch(w http.ResponseWriter, r *http.Request) {
 	body := http.MaxBytesReader(w, r.Body, h.cfg.MaxChunkBytes)
 	if _, err := h.cfg.Bulk.AcceptPart(ctx, transferID, desc, body); err != nil {
 		h.failProgress(ctx, transferID, err)
+		if objectstore.IsSaturated(err) {
+			// bulk maps a store failure to 503. A saturated store also tells the client when to retry the part.
+			w.Header().Set("Retry-After", storeRetryAfterSeconds)
+		}
 		apperrors.HTTPError(w, err)
 		return
 	}

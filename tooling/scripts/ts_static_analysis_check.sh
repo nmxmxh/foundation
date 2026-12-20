@@ -35,8 +35,14 @@ for pkg in "${packages[@]}"; do
   if [[ ! -f "$pkg_dir/package.json" ]]; then
     continue
   fi
-  if ! rg -q '"sideEffects"[[:space:]]*:[[:space:]]*false' "$pkg_dir/package.json"; then
-    echo "[FAIL] Foundation TypeScript package must declare sideEffects=false: $pkg/package.json" >&2
+  # sideEffects is false, or a list of worker entries only. A worker entry
+  # registers its message handler on import, so a bundler must keep it.
+  if ! node -e '
+    const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).sideEffects;
+    const ok = s === false || (Array.isArray(s) && s.length > 0 && s.every((p) => /\.worker\.ts$/.test(p)));
+    process.exit(ok ? 0 : 1);
+  ' "$pkg_dir/package.json"; then
+    echo "[FAIL] Foundation TypeScript package must declare sideEffects=false or list only *.worker.ts entries: $pkg/package.json" >&2
     exit 1
   fi
   echo "[OK] side-effect-free package metadata: $pkg"

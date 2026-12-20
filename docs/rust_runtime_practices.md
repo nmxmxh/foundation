@@ -111,8 +111,9 @@ Informational maintenance and unsoundness warnings remain visible.
 Core CI pins `cargo-audit` to version 0.22.2.
 Generated security workflows run the same audit without requiring native application compilation.
 
-Wasmtime execution requires version 36.0.21 or a later compatible patch.
+Wasmtime execution requires version 36.0.25 or a later compatible patch.
 This minimum addresses `RUSTSEC-2026-0566`, `RUSTSEC-2026-0569`, and `RUSTSEC-2026-0571`.
+It also addresses `RUSTSEC-2026-0633`, `RUSTSEC-2026-0634`, `RUSTSEC-2026-0637`, `RUSTSEC-2026-0638`, `RUSTSEC-2026-0639`, `RUSTSEC-2026-0640`, `RUSTSEC-2026-0642`, `RUSTSEC-2026-0646`, `RUSTSEC-2026-0648`, `RUSTSEC-2026-0691`, and `RUSTSEC-2026-0693`.
 The `wasm-runtime` feature remains optional.
 A disabled feature does not justify retaining vulnerable dependency metadata.
 

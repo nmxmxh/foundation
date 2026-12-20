@@ -76,6 +76,8 @@ export type ObjectStorageConfig = {
   secretKey: string;
   useTLS: boolean;
   strict: boolean;
+  /** Ceiling of concurrent S3 writes for one store. Zero or absent selects the objectstore default. */
+  maxConcurrentWrites?: number;
 };
 
 export type JWTConfig = {
@@ -317,6 +319,10 @@ export const validateServerRuntimeConfig = (value: unknown): value is ServerRunt
     typeof (storage.useTLS ?? storage.use_tls) !== "boolean" ||
     typeof storage.strict !== "boolean"
   ) {
+    return false;
+  }
+  const maxConcurrentWrites = storage.maxConcurrentWrites ?? storage.max_concurrent_writes;
+  if (maxConcurrentWrites !== undefined && !hasNonNegativeNumber(maxConcurrentWrites)) {
     return false;
   }
 

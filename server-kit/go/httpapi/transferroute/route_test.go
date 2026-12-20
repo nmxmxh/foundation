@@ -1,6 +1,7 @@
 package transferroute
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/events"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/httpapi"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/objectstore"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/objectstore/objectstoretest"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/security"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/transfer"
 )
@@ -216,13 +218,44 @@ func TestNew_StoreFailureFailsTransfer(t *testing.T) {
 	rec := httptest.NewRecorder()
 	route.Handler(rec, req)
 
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("status=%d want 400", rec.Code)
+	// A store failure is not the client's fault: 502, not 400, so clients may retry.
+	if rec.Code != http.StatusBadGateway {
+		t.Errorf("status=%d want 502", rec.Code)
 	}
 	if types := seen(); fmt.Sprint(types) != fmt.Sprint([]string{"media:upload:v1:requested", "media:upload:v1:failed"}) {
 		t.Errorf("bookends=%v want requested,failed", types)
 	}
 }
+
+func TestNew_StreamErrorStatuses(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		storeErr   error
+		body       io.Reader
+		wantStatus int
+		retryAfter string
+	}{
+		{"saturated store", fmt.Errorf("put: %w", objectstore.ErrWriteSlotUnavailable), strings.NewReader("data"), http.StatusServiceUnavailable, "1"},
+		{"throttled store", objectstore.ErrProviderThrottled, strings.NewReader("data"), http.StatusServiceUnavailable, "1"},
+		{"client body", nil, io.MultiReader(strings.NewReader("da"), brokenBody{}), http.StatusBadRequest, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := newRouteManager(t, events.NewInMemoryBus(16))
+			store := failingStore{err: tc.storeErr, passReadErr: tc.storeErr == nil}
+			route, _ := New(baseConfig(mgr, store))
+			rec := httptest.NewRecorder()
+			route.Handler(rec, httptest.NewRequest(http.MethodPut, "/media/upload", tc.body))
+			if rec.Code != tc.wantStatus || rec.Header().Get("Retry-After") != tc.retryAfter {
+				t.Fatalf("status=%d Retry-After=%q, want %d %q", rec.Code, rec.Header().Get("Retry-After"), tc.wantStatus, tc.retryAfter)
+			}
+		})
+	}
+}
+
+type brokenBody struct{}
+
+func (brokenBody) Read([]byte) (int, error) { return 0, errors.New("connection reset") }
 
 func TestNew_BeginFailureReturns500(t *testing.T) {
 	t.Parallel()
@@ -364,10 +397,17 @@ func TestProgressReader_ReportsThresholdAndEOF(t *testing.T) {
 
 // --- test doubles ---
 
-type failingStore struct{ err error }
+type failingStore struct {
+	err error
+	// passReadErr returns the body read error, as objectstore does when the client body fails.
+	passReadErr bool
+}
 
 func (f failingStore) PutStream(_ context.Context, _ string, r io.Reader, _ int64, _ objectstore.PutOptions) (objectstore.Object, error) {
-	_, _ = io.Copy(io.Discard, r) // drain so the progress reader runs
+	_, readErr := io.Copy(io.Discard, r) // drain so the progress reader runs
+	if f.passReadErr && readErr != nil {
+		return objectstore.Object{}, readErr
+	}
 	return objectstore.Object{}, f.err
 }
 
@@ -402,4 +442,50 @@ func decodeTransferResponse(t *testing.T, rec *httptest.ResponseRecorder) Respon
 		t.Fatalf("decode response: %v (body=%s)", err, rec.Body.String())
 	}
 	return resp
+}
+
+// s3Store returns a store that sends real SDK v2 requests to a fake S3 server.
+func s3Store(t *testing.T) (*objectstore.Store, *objectstoretest.Server) {
+	t.Helper()
+	fake := objectstoretest.NewServer(t)
+	return objectstore.New(runtimeconfig.ObjectStorageConfig{
+		Endpoint: fake.URL, Region: "hel1", Bucket: "bucket", AccessKey: "access", SecretKey: "secret",
+	}), fake
+}
+
+func TestTransferRouteStreamsAChunkedUploadToS3(t *testing.T) {
+	// The unit tests above use memory stores. This test sends a chunked upload through the real S3 client.
+	store, fake := s3Store(t)
+	manager, err := transfer.NewManager(transfer.Config{Domain: "media", Action: "upload", Version: "v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	route, err := New(Config{
+		Method: http.MethodPut, Path: "/media/upload", EventType: "media:upload:v1:requested",
+		Manager: manager, Store: store, KeyPrefix: "uploads", MaxBytes: 64 << 20,
+		NewTransferID: func() string { return "tr-1" },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := bytes.Repeat([]byte("0123456789abcdefg"), (17<<20+5)/17)
+	// An io.Reader body without a length makes httptest send it as a chunked upload: ContentLength is -1.
+	req := httptest.NewRequest(http.MethodPut, "/media/upload", io.MultiReader(bytes.NewReader(payload)))
+	req.ContentLength = -1
+	rec := httptest.NewRecorder()
+	route.Handler(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var response Response
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Size != int64(len(payload)) || fake.Parts() != 3 {
+		t.Fatalf("response size %d, parts %d; want %d and 3", response.Size, fake.Parts(), len(payload))
+	}
+	stored, err := store.ReadBytes(context.Background(), response.Key)
+	if err != nil || !bytes.Equal(stored, payload) {
+		t.Fatalf("stored %d bytes, err %v; want the uploaded bytes", len(stored), err)
+	}
 }

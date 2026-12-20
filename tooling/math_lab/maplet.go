@@ -10,10 +10,10 @@ import (
 // "Time To Replace Your Filter: How Maplets Simplify System Design".
 //
 // Invariant (One-Sided Error):
-// 1. If key k in S, Lookup(k) returns (v, true) with the exact canonical value v.
-// 2. If key k not in S, Lookup(k) returns (0, false) with probability 1 - epsilon.
-// 3. Any false positive (returning non-zero with true for an absent key) occurs
-//    with bounded probability <= epsilon.
+//  1. If key k in S, Lookup(k) returns (v, true) with the exact canonical value v.
+//  2. If key k not in S, Lookup(k) returns (0, false) with probability 1 - epsilon.
+//  3. Any false positive (returning non-zero with true for an absent key) occurs
+//     with bounded probability <= epsilon.
 //
 // Memory Layout:
 // Contiguous uint32 slab formatted into 4-slot buckets (16 bytes per bucket = 1/4 cache line).
@@ -119,14 +119,14 @@ func (m *Maplet) Insert(key string, val uint8) error {
 
 	// Check if already present (update value if exists)
 	base1 := i1 * slotsPerBucket
-	for s := uint32(0); s < slotsPerBucket; s++ {
+	for s := range uint32(slotsPerBucket) {
 		if m.buckets[base1+s] != 0 && (m.buckets[base1+s]>>valueBits) == fp {
 			m.buckets[base1+s] = slotEntry
 			return nil
 		}
 	}
 	base2 := i2 * slotsPerBucket
-	for s := uint32(0); s < slotsPerBucket; s++ {
+	for s := range uint32(slotsPerBucket) {
 		if m.buckets[base2+s] != 0 && (m.buckets[base2+s]>>valueBits) == fp {
 			m.buckets[base2+s] = slotEntry
 			return nil
@@ -134,7 +134,7 @@ func (m *Maplet) Insert(key string, val uint8) error {
 	}
 
 	// Try inserting into empty slot in i1
-	for s := uint32(0); s < slotsPerBucket; s++ {
+	for s := range uint32(slotsPerBucket) {
 		if m.buckets[base1+s] == 0 {
 			m.buckets[base1+s] = slotEntry
 			m.count++
@@ -143,7 +143,7 @@ func (m *Maplet) Insert(key string, val uint8) error {
 	}
 
 	// Try inserting into empty slot in i2
-	for s := uint32(0); s < slotsPerBucket; s++ {
+	for s := range uint32(slotsPerBucket) {
 		if m.buckets[base2+s] == 0 {
 			m.buckets[base2+s] = slotEntry
 			m.count++
@@ -154,7 +154,7 @@ func (m *Maplet) Insert(key string, val uint8) error {
 	// Cuckoo displacement loop
 	currBucket := i1
 	currEntry := slotEntry
-	for kick := 0; kick < maxCuckooKicks; kick++ {
+	for kick := range maxCuckooKicks {
 		slotIdx := uint32(kick % slotsPerBucket)
 		targetIdx := currBucket*slotsPerBucket + slotIdx
 
@@ -167,7 +167,7 @@ func (m *Maplet) Insert(key string, val uint8) error {
 		currEntry = victim
 
 		base := currBucket * slotsPerBucket
-		for s := uint32(0); s < slotsPerBucket; s++ {
+		for s := range uint32(slotsPerBucket) {
 			if m.buckets[base+s] == 0 {
 				m.buckets[base+s] = currEntry
 				m.count++
@@ -188,7 +188,7 @@ func (m *Maplet) Lookup(key string) (uint8, bool) {
 
 	// Check bucket 1 (contiguous 4 uint32s = 16 bytes, quarter of a single cache line)
 	base1 := i1 * slotsPerBucket
-	for s := uint32(0); s < slotsPerBucket; s++ {
+	for s := range uint32(slotsPerBucket) {
 		slot := m.buckets[base1+s]
 		if slot != 0 && (slot>>valueBits) == fp {
 			return uint8(slot & uint32(maxValue)), true
@@ -197,7 +197,7 @@ func (m *Maplet) Lookup(key string) (uint8, bool) {
 
 	// Check bucket 2
 	base2 := i2 * slotsPerBucket
-	for s := uint32(0); s < slotsPerBucket; s++ {
+	for s := range uint32(slotsPerBucket) {
 		slot := m.buckets[base2+s]
 		if slot != 0 && (slot>>valueBits) == fp {
 			return uint8(slot & uint32(maxValue)), true

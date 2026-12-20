@@ -38,7 +38,7 @@ func TestMaplet_OneSidedInvariant(t *testing.T) {
 	truth := make(map[string]uint8, n)
 	keys := make([]string, n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		key := fmt.Sprintf("tenant_%d:record_%d", i%10, i)
 		val := uint8((i % 15) + 1)
 		truth[key] = val
@@ -68,7 +68,7 @@ func TestMaplet_FalsePositiveRate(t *testing.T) {
 	const probeCount = 100000
 	m := NewMaplet(n)
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		key := fmt.Sprintf("inserted_key_%d", i)
 		val := uint8((i % 15) + 1)
 		if err := m.Insert(key, val); err != nil {
@@ -77,7 +77,7 @@ func TestMaplet_FalsePositiveRate(t *testing.T) {
 	}
 
 	falsePositives := 0
-	for i := 0; i < probeCount; i++ {
+	for i := range probeCount {
 		absentKey := fmt.Sprintf("absent_key_%d", i)
 		_, found := m.Lookup(absentKey)
 		if found {
@@ -105,7 +105,7 @@ func TestMaplet_TwoTierMetadataLifecycle(t *testing.T) {
 
 	classifications := []string{"public", "internal", "confidential", "restricted"}
 
-	for i := 0; i < count; i++ {
+	for i := range count {
 		key := fmt.Sprintf("scope_record_%d", i)
 		class := classifications[i%4]
 		val := encodeClassification(class)
@@ -131,7 +131,7 @@ func TestMaplet_TwoTierMetadataLifecycle(t *testing.T) {
 	permittedCount := 0
 
 	// Test 10,000 incoming requests (5,000 known, 5,000 unknown)
-	for i := 0; i < 10000; i++ {
+	for i := range 10000 {
 		var candidateKey string
 		if i < count {
 			candidateKey = fmt.Sprintf("scope_record_%d", i)
@@ -170,7 +170,7 @@ func TestMaplet_TwoTierMetadataLifecycle(t *testing.T) {
 
 func TestMaplet_ZeroAllocationsOnLookup(t *testing.T) {
 	m := NewMaplet(1000)
-	for i := 0; i < 800; i++ {
+	for i := range 800 {
 		_ = m.Insert(fmt.Sprintf("key_%d", i), uint8((i%15)+1))
 	}
 
@@ -192,7 +192,7 @@ func TestMaplet_MemoryFootprintComparison(t *testing.T) {
 
 	// 1. Maplet
 	m := NewMaplet(n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		_ = m.Insert(fmt.Sprintf("record_%d", i), uint8((i%15)+1))
 	}
 	mapletBytes := m.MemoryBytes()
@@ -226,7 +226,7 @@ func BenchmarkMetadataLookup_Maplet(b *testing.B) {
 	const n = 10000
 	m := NewMaplet(n)
 	keys := make([]string, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		keys[i] = fmt.Sprintf("bench_key_%d", i)
 		_ = m.Insert(keys[i], uint8((i%15)+1))
 	}
@@ -246,7 +246,7 @@ func BenchmarkMetadataLookup_GoMapInt(b *testing.B) {
 	const n = 10000
 	goMap := make(map[string]int, n)
 	keys := make([]string, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		keys[i] = fmt.Sprintf("bench_key_%d", i)
 		goMap[keys[i]] = (i % 15) + 1
 	}
@@ -266,7 +266,7 @@ func BenchmarkMetadataLookup_EnvelopeMetadata(b *testing.B) {
 	const n = 10000
 	canonMap := make(map[string]*MockEnvelopeMetadata, n)
 	keys := make([]string, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		keys[i] = fmt.Sprintf("bench_key_%d", i)
 		canonMap[keys[i]] = &MockEnvelopeMetadata{
 			CorrelationID:      "corr_12345",

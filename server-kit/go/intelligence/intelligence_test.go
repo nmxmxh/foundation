@@ -134,9 +134,9 @@ func BenchmarkCollectEntities(b *testing.B) {
 // in total, so the token cap decides which objects are read.
 func largePayload() extension.Object {
 	payload := extension.Object{}
-	for i := 0; i < 40; i++ {
+	for i := range 40 {
 		nested := extension.Object{}
-		for j := 0; j < 20; j++ {
+		for j := range 20 {
 			nested[fmt.Sprintf("field%c%c", 'a'+i%26, 'a'+j%26)] = extension.String(fmt.Sprintf("word%c%c%c value%c%c", 'a'+i%26, 'a'+j%26, 'a'+(i/26), 'a'+j%26, 'a'+i%26))
 		}
 		payload[fmt.Sprintf("section%c%c", 'a'+i%26, 'a'+i/26)] = extension.ObjectValue(nested)
@@ -155,7 +155,7 @@ func smallPayload() extension.Object {
 func TestExtractIsDeterministicForPayloadsAboveTheTokenCap(t *testing.T) {
 	input := Input{EventType: "brand:create:v1:requested", Payload: largePayload()}
 	want := Extract(input, DefaultKeywordLimit, DefaultVectorDims)
-	for i := 0; i < 50; i++ {
+	for i := range 50 {
 		got := Extract(input, DefaultKeywordLimit, DefaultVectorDims)
 		if !slices.Equal(got.Keywords, want.Keywords) {
 			t.Fatalf("run %d: keywords differ:\n got %v\nwant %v", i, got.Keywords, want.Keywords)

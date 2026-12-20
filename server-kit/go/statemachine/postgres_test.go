@@ -287,7 +287,7 @@ func TestTemplateMigrationCarriesSchemaSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	template := strings.Join(strings.Fields(string(raw)), " ")
-	for _, stmt := range strings.Split(SchemaSQL, ";") {
+	for stmt := range strings.SplitSeq(SchemaSQL, ";") {
 		if want := strings.Join(strings.Fields(stmt), " "); want != "" && !strings.Contains(template, want) {
 			t.Fatalf("template migration lacks SchemaSQL statement:\n%s", want)
 		}

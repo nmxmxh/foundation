@@ -245,3 +245,51 @@ func BenchmarkHasCriticalFailureOrdered(b *testing.B) {
 		HasCriticalFailureOrdered(ops, results)
 	}
 }
+
+func TestRunParallelIntoEdgeBranchesAndContextDelegation(t *testing.T) {
+	ok := func(context.Context) (int, error) { return 7, nil }
+	storage := make([]Result[int], 0, 4)
+	var nilCtx context.Context // A nil context is the case under test.
+	if got := RunParallelInto(nilCtx, nil, storage); len(got) != 0 {
+		t.Fatalf("empty operations: len = %d, want 0", len(got))
+	}
+	got := RunParallelInto(nilCtx, []Operation[int]{{Name: "nil"}}, storage)
+	if !errors.Is(got[0].Error, ErrNilOperationRun) || got[0].Name != "nil" {
+		t.Fatalf("single nil run: %+v", got[0])
+	}
+	got = RunParallelInto(context.Background(), []Operation[int]{{Name: "one", Run: ok}}, storage)
+	if got[0].Value != 7 || got[0].Error != nil {
+		t.Fatalf("single run: %+v", got[0])
+	}
+	small := make([]Result[int], 0, 1)
+	got = RunParallelInto(context.Background(), []Operation[int]{{Name: "a", Run: ok}, {Name: "b", Run: ok}}, small)
+	if len(got) != 2 || got[1].Value != 7 {
+		t.Fatalf("undersized storage: %+v", got)
+	}
+
+	type key struct{}
+	deadline := time.Now().Add(time.Hour)
+	parent, cancel := context.WithDeadline(context.WithValue(context.Background(), key{}, "v"), deadline)
+	cc := newChainContext(parent)
+	if d, set := cc.Deadline(); !set || !d.Equal(deadline) {
+		t.Fatalf("Deadline = %v, %v; want the parent deadline", d, set)
+	}
+	if cc.Value(key{}) != "v" {
+		t.Fatal("Value must read through to the parent")
+	}
+	if cc.Err() != nil {
+		t.Fatalf("Err before cancel = %v", cc.Err())
+	}
+	cancel()
+	if !errors.Is(cc.Err(), context.Canceled) {
+		t.Fatalf("Err after parent cancel = %v", cc.Err())
+	}
+
+	ops := []Operation[int]{{Name: "soft"}, {Name: "hard", Critical: true}}
+	if HasCriticalFailure(ops, []Result[int]{{Name: "soft", Error: errors.New("x")}}) {
+		t.Fatal("a non-critical failure is not critical")
+	}
+	if !HasCriticalFailure(ops, []Result[int]{{Name: "hard", Error: errors.New("x")}}) {
+		t.Fatal("a critical failure must be reported")
+	}
+}

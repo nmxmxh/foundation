@@ -6,20 +6,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/credentials"
-	"github.com/aws/aws-sdk-go/aws/session"
-	"github.com/aws/aws-sdk-go/service/s3"
-	"github.com/aws/aws-sdk-go/service/s3/s3manager"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	runtimeconfig "github.com/nmxmxh/ovasabi_foundation/config-contracts/go/runtimeconfig"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/bootstrap"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/observability"
 )
 
 const maxInt64 = int64(1<<63 - 1)
@@ -54,25 +55,35 @@ type storedObject struct {
 // Store reads and writes objects in one S3-compatible bucket. An endpoint that starts with
 // memory:// or mem:// keeps objects in process memory, for tests and local work.
 // With Strict, a memory endpoint is refused: every call returns ErrStrictMemoryEndpoint.
+//
+// A Store is safe for concurrent use. S3 writes pass an adaptive limiter with ceiling
+// MaxConcurrentWrites. The limit falls when the provider throttles and recovers after.
+// CAUTION: The ceiling counts operations, not requests. One PutStream of a large object
+// sends up to maxPartUploads part uploads at the same time.
 type Store struct {
-	Endpoint        string
-	PresignEndpoint string
-	Region          string
-	Bucket          string
-	AccessKey       string
-	SecretKey       string
-	UseTLS          bool
-	Strict          bool
+	Endpoint            string
+	PresignEndpoint     string
+	Region              string
+	Bucket              string
+	AccessKey           string
+	SecretKey           string
+	UseTLS              bool
+	Strict              bool
+	MaxConcurrentWrites int
 
 	memory bool
 	mu     sync.RWMutex
 	blobs  map[string]storedObject
 
-	session *session.Session
-	client  *s3.S3
-
-	presignSession *session.Session
-	presignClient  *s3.S3
+	// clientMu guards lazy creation of the clients, the HTTP client, and the limiter.
+	clientMu      sync.Mutex
+	client        *s3.Client
+	presignClient *s3.Client
+	httpClient    *http.Client
+	limiter       *bootstrap.AdaptiveConcurrencyController
+	// verified is true after one 2xx response proved the credentials.
+	verified atomic.Bool
+	metrics  *observability.Collector
 
 	// configErr fails every call of a store that New refused to configure.
 	configErr error
@@ -81,14 +92,16 @@ type Store struct {
 // New returns a store for cfg. It makes no network call: the S3 client is created on first use.
 func New(cfg runtimeconfig.ObjectStorageConfig) *Store {
 	store := &Store{
-		Endpoint:        strings.TrimSpace(cfg.Endpoint),
-		PresignEndpoint: strings.TrimSpace(cfg.PresignEndpoint),
-		Region:          strings.TrimSpace(cfg.Region),
-		Bucket:          strings.TrimSpace(cfg.Bucket),
-		AccessKey:       strings.TrimSpace(cfg.AccessKey),
-		SecretKey:       strings.TrimSpace(cfg.SecretKey),
-		UseTLS:          cfg.UseTLS,
-		Strict:          cfg.Strict,
+		Endpoint:            strings.TrimSpace(cfg.Endpoint),
+		PresignEndpoint:     strings.TrimSpace(cfg.PresignEndpoint),
+		Region:              strings.TrimSpace(cfg.Region),
+		Bucket:              strings.TrimSpace(cfg.Bucket),
+		AccessKey:           strings.TrimSpace(cfg.AccessKey),
+		SecretKey:           strings.TrimSpace(cfg.SecretKey),
+		UseTLS:              cfg.UseTLS,
+		Strict:              cfg.Strict,
+		MaxConcurrentWrites: cfg.MaxConcurrentWrites,
+		metrics:             observability.Default(),
 	}
 	if isMemoryEndpoint(store.Endpoint) {
 		if store.Strict {
@@ -163,13 +176,19 @@ func (s *Store) PutBytes(ctx context.Context, key string, payload []byte, opts P
 		return Object{}, err
 	}
 	input := &s3.PutObjectInput{
-		Bucket:      new(s.Bucket),
-		Key:         new(key),
-		Body:        bytes.NewReader(payload),
-		ContentType: new(contentType),
-		Metadata:    aws.StringMap(cloneMetadata(opts.Metadata)),
+		Bucket:        new(s.Bucket),
+		Key:           new(key),
+		Body:          bytes.NewReader(payload),
+		ContentLength: new(int64(len(payload))),
+		ContentType:   new(contentType),
+		Metadata:      cloneMetadata(opts.Metadata),
 	}
-	output, err := client.PutObjectWithContext(ctxOrBackground(ctx), input)
+	var output *s3.PutObjectOutput
+	err = s.runWrite(ctx, "put_bytes", func(ctx context.Context) error {
+		var putErr error
+		output, putErr = client.PutObject(ctx, input)
+		return putErr
+	})
 	if err != nil {
 		return Object{}, err
 	}
@@ -178,7 +197,7 @@ func (s *Store) PutBytes(ctx context.Context, key string, payload []byte, opts P
 		Bucket:      s.Bucket,
 		ContentType: contentType,
 		Size:        int64(len(payload)),
-		ETag:        aws.StringValue(output.ETag),
+		ETag:        aws.ToString(output.ETag),
 		URL:         s.ObjectURL(key),
 		Metadata:    cloneMetadata(opts.Metadata),
 	}, nil
@@ -207,12 +226,15 @@ func (s *Store) PresignPut(ctx context.Context, key, contentType string, expiry 
 	if err != nil {
 		return "", err
 	}
-	req, _ := client.PutObjectRequest(&s3.PutObjectInput{
+	req, err := s3.NewPresignClient(client).PresignPutObject(ctxOrBackground(ctx), &s3.PutObjectInput{
 		Bucket:      new(s.Bucket),
 		Key:         new(key),
 		ContentType: new(contentType),
-	})
-	return req.Presign(expiry)
+	}, s3.WithPresignExpires(expiry))
+	if err != nil {
+		return "", err
+	}
+	return req.URL, nil
 }
 
 // PresignGet returns a URL that lets a client download key until expiry ends.
@@ -220,23 +242,7 @@ func (s *Store) PresignGet(ctx context.Context, key string, expiry time.Duration
 	if s == nil {
 		return "", fmt.Errorf("object store is required")
 	}
-	key = normalizeKey(key)
-	if key == "" {
-		return "", fmt.Errorf("object key is required")
-	}
-	if s.memory {
-		return s.ObjectURL(key), nil
-	}
-
-	client, err := s.getPresignClient()
-	if err != nil {
-		return "", err
-	}
-	req, _ := client.GetObjectRequest(&s3.GetObjectInput{
-		Bucket: new(s.Bucket),
-		Key:    new(key),
-	})
-	return req.Presign(expiry)
+	return s.PresignGetWithOptions(ctx, key, expiry, PresignGetOptions{})
 }
 
 // PutFile streams the file at localPath to key.
@@ -282,12 +288,18 @@ func (s *Store) PutFile(ctx context.Context, key, localPath string, opts PutOpti
 	if err != nil {
 		return Object{}, err
 	}
-	output, err := client.PutObjectWithContext(ctxOrBackground(ctx), &s3.PutObjectInput{
-		Bucket:      new(s.Bucket),
-		Key:         new(key),
-		Body:        file,
-		ContentType: new(contentType),
-		Metadata:    aws.StringMap(cloneMetadata(opts.Metadata)),
+	var output *s3.PutObjectOutput
+	err = s.runWrite(ctx, "put_file", func(ctx context.Context) error {
+		var putErr error
+		output, putErr = client.PutObject(ctx, &s3.PutObjectInput{
+			Bucket:        new(s.Bucket),
+			Key:           new(key),
+			Body:          file,
+			ContentLength: new(info.Size()),
+			ContentType:   new(contentType),
+			Metadata:      cloneMetadata(opts.Metadata),
+		})
+		return putErr
 	})
 	if err != nil {
 		return Object{}, err
@@ -297,7 +309,7 @@ func (s *Store) PutFile(ctx context.Context, key, localPath string, opts PutOpti
 		Bucket:      s.Bucket,
 		ContentType: contentType,
 		Size:        info.Size(),
-		ETag:        aws.StringValue(output.ETag),
+		ETag:        aws.ToString(output.ETag),
 		URL:         s.ObjectURL(key),
 		Metadata:    cloneMetadata(opts.Metadata),
 	}, nil
@@ -355,15 +367,17 @@ func (s *Store) PutStream(ctx context.Context, key string, reader io.Reader, siz
 	if err != nil {
 		return Object{}, err
 	}
-	input := &s3manager.UploadInput{
-		Bucket:      new(s.Bucket),
-		Key:         new(key),
-		Body:        reader,
-		ContentType: new(contentType),
-		Metadata:    aws.StringMap(cloneMetadata(opts.Metadata)),
-	}
-	uploader := s3manager.NewUploaderWithClient(client)
-	output, err := uploader.UploadWithContext(ctxOrBackground(ctx), input)
+	var result streamResult
+	err = s.runWrite(ctx, "put_stream", func(ctx context.Context) error {
+		var putErr error
+		result, putErr = uploadStream(ctx, client, streamTarget{
+			bucket:      s.Bucket,
+			key:         key,
+			contentType: contentType,
+			metadata:    cloneMetadata(opts.Metadata),
+		}, reader, size)
+		return putErr
+	})
 	if err != nil {
 		return Object{}, err
 	}
@@ -371,9 +385,9 @@ func (s *Store) PutStream(ctx context.Context, key string, reader io.Reader, siz
 		Key:         key,
 		Bucket:      s.Bucket,
 		ContentType: contentType,
-		Size:        size,
-		ETag:        aws.StringValue(output.ETag),
-		URL:         firstNonEmpty(output.Location, s.ObjectURL(key)),
+		Size:        result.size,
+		ETag:        result.etag,
+		URL:         firstNonEmpty(result.location, s.ObjectURL(key)),
 		Metadata:    cloneMetadata(opts.Metadata),
 	}, nil
 }
@@ -402,15 +416,19 @@ func (s *Store) ReadBytes(ctx context.Context, key string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	output, err := client.GetObjectWithContext(ctxOrBackground(ctx), &s3.GetObjectInput{
+	start := time.Now()
+	output, err := client.GetObject(ctxOrBackground(ctx), &s3.GetObjectInput{
 		Bucket: new(s.Bucket),
 		Key:    new(key),
 	})
 	if err != nil {
+		s.recordOp("read_bytes", err, time.Since(start))
 		return nil, err
 	}
 	defer func() { _ = output.Body.Close() }()
-	return io.ReadAll(output.Body)
+	payload, err := io.ReadAll(output.Body)
+	s.recordOp("read_bytes", err, time.Since(start))
+	return payload, err
 }
 
 // Open returns a reader of the object and its description. The caller must close the reader.
@@ -444,21 +462,23 @@ func (s *Store) Open(ctx context.Context, key string) (io.ReadCloser, Object, er
 	if err != nil {
 		return nil, Object{}, err
 	}
-	output, err := client.GetObjectWithContext(ctxOrBackground(ctx), &s3.GetObjectInput{
+	start := time.Now()
+	output, err := client.GetObject(ctxOrBackground(ctx), &s3.GetObjectInput{
 		Bucket: new(s.Bucket),
 		Key:    new(key),
 	})
+	s.recordOp("open", err, time.Since(start))
 	if err != nil {
 		return nil, Object{}, err
 	}
 	object := Object{
 		Key:         key,
 		Bucket:      s.Bucket,
-		ContentType: aws.StringValue(output.ContentType),
-		Size:        aws.Int64Value(output.ContentLength),
-		ETag:        aws.StringValue(output.ETag),
+		ContentType: aws.ToString(output.ContentType),
+		Size:        aws.ToInt64(output.ContentLength),
+		ETag:        aws.ToString(output.ETag),
 		URL:         s.ObjectURL(key),
-		Metadata:    aws.StringValueMap(output.Metadata),
+		Metadata:    cloneMetadata(output.Metadata),
 	}
 	return output.Body, object, nil
 }
@@ -510,22 +530,24 @@ func (s *Store) GetRange(ctx context.Context, key string, offset, length int64) 
 		return nil, Object{}, err
 	}
 	end := rangeEnd - 1
-	output, err := client.GetObjectWithContext(ctxOrBackground(ctx), &s3.GetObjectInput{
+	start := time.Now()
+	output, err := client.GetObject(ctxOrBackground(ctx), &s3.GetObjectInput{
 		Bucket: new(s.Bucket),
 		Key:    new(key),
 		Range:  new(fmt.Sprintf("bytes=%d-%d", offset, end)),
 	})
+	s.recordOp("get_range", err, time.Since(start))
 	if err != nil {
 		return nil, Object{}, err
 	}
 	object := Object{
 		Key:         key,
 		Bucket:      s.Bucket,
-		ContentType: aws.StringValue(output.ContentType),
-		Size:        aws.Int64Value(output.ContentLength),
-		ETag:        aws.StringValue(output.ETag),
+		ContentType: aws.ToString(output.ContentType),
+		Size:        aws.ToInt64(output.ContentLength),
+		ETag:        aws.ToString(output.ETag),
 		URL:         s.ObjectURL(key),
-		Metadata:    aws.StringValueMap(output.Metadata),
+		Metadata:    cloneMetadata(output.Metadata),
 	}
 	return output.Body, object, nil
 }
@@ -556,11 +578,13 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 	if err != nil {
 		return err
 	}
-	_, err = client.DeleteObjectWithContext(ctxOrBackground(ctx), &s3.DeleteObjectInput{
-		Bucket: new(s.Bucket),
-		Key:    new(key),
+	return s.runWrite(ctx, "delete", func(ctx context.Context) error {
+		_, deleteErr := client.DeleteObject(ctx, &s3.DeleteObjectInput{
+			Bucket: new(s.Bucket),
+			Key:    new(key),
+		})
+		return deleteErr
 	})
-	return err
 }
 
 // StageToTempFile copies the object to a new temporary file and returns its path and a cleanup function.
@@ -626,76 +650,6 @@ func (s *Store) ObjectURL(key string) string {
 		return parsed.String()
 	}
 	return base + "/" + path.Join(s.Bucket, key)
-}
-
-func (s *Store) s3Client() (*s3.S3, error) {
-	if s == nil {
-		return nil, fmt.Errorf("object store is required")
-	}
-	if s.configErr != nil {
-		return nil, s.configErr
-	}
-	if s.client != nil {
-		return s.client, nil
-	}
-	if strings.TrimSpace(s.Endpoint) == "" {
-		return nil, fmt.Errorf("object storage endpoint is required")
-	}
-	if strings.TrimSpace(s.Region) == "" {
-		return nil, fmt.Errorf("object storage region is required")
-	}
-	if strings.TrimSpace(s.AccessKey) == "" || strings.TrimSpace(s.SecretKey) == "" {
-		return nil, fmt.Errorf("object storage credentials are required")
-	}
-
-	sess, err := session.NewSession(&aws.Config{
-		Credentials:      credentials.NewStaticCredentials(s.AccessKey, s.SecretKey, ""),
-		DisableSSL:       new(!s.UseTLS),
-		Endpoint:         new(s.Endpoint),
-		Region:           new(s.Region),
-		S3ForcePathStyle: new(true),
-	})
-	if err != nil {
-		return nil, err
-	}
-	s.session = sess
-	s.client = s3.New(sess)
-	return s.client, nil
-}
-
-func (s *Store) getPresignClient() (*s3.S3, error) {
-	if s == nil {
-		return nil, fmt.Errorf("object store is required")
-	}
-	if s.configErr != nil {
-		return nil, s.configErr
-	}
-	if s.PresignEndpoint == "" || s.PresignEndpoint == s.Endpoint {
-		return s.s3Client()
-	}
-	if s.presignClient != nil {
-		return s.presignClient, nil
-	}
-	if strings.TrimSpace(s.Region) == "" {
-		return nil, fmt.Errorf("object storage region is required")
-	}
-	if strings.TrimSpace(s.AccessKey) == "" || strings.TrimSpace(s.SecretKey) == "" {
-		return nil, fmt.Errorf("object storage credentials are required")
-	}
-
-	sess, err := session.NewSession(&aws.Config{
-		Credentials:      credentials.NewStaticCredentials(s.AccessKey, s.SecretKey, ""),
-		DisableSSL:       new(!s.UseTLS),
-		Endpoint:         new(s.PresignEndpoint),
-		Region:           new(s.Region),
-		S3ForcePathStyle: new(true),
-	})
-	if err != nil {
-		return nil, err
-	}
-	s.presignSession = sess
-	s.presignClient = s3.New(sess)
-	return s.presignClient, nil
 }
 
 func isMemoryEndpoint(endpoint string) bool {

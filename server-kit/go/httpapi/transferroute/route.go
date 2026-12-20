@@ -111,8 +111,21 @@ func (p *progressReader) Read(b []byte) (int, error) {
 		p.lastSent = p.read
 		_, _ = p.tracker.Advance(p.read)
 	}
+	if err != nil && err != io.EOF {
+		// Mark the failure as the client's, so writeStreamError can tell it from a store failure.
+		err = &clientBodyError{err: err}
+	}
 	return n, err
 }
+
+// clientBodyError is a read failure of the request body, such as a dropped connection.
+type clientBodyError struct{ err error }
+
+func (e *clientBodyError) Error() string { return "read upload body: " + e.err.Error() }
+func (e *clientBodyError) Unwrap() error { return e.err }
+
+// storeRetryAfterSeconds is the Retry-After value when the object store is saturated.
+const storeRetryAfterSeconds = "1"
 
 // New builds a streaming upload route that composes the byte plane
 // (objectstore.PutStream) with the lifecycle plane (transfer.Manager). Unlike
@@ -264,15 +277,27 @@ func streamToStore(ctx context.Context, cfg Config, r *http.Request, w http.Resp
 // writeStreamError maps a streaming failure to an HTTP status. A body that
 // overruns MaxBytes surfaces as 413; everything else is a 400 (the client's
 // stream broke) to avoid leaking internal detail.
+// writeStreamError maps a failed upload to a status the client can act on.
+// 413 and 400 are client faults. 503 with Retry-After asks the client to retry later.
+// 502 is any other object store failure: the client did nothing wrong.
 func writeStreamError(w http.ResponseWriter, err error) {
 	var maxErr *http.MaxBytesError
-	if errors.As(err, &maxErr) {
+	var bodyErr *clientBodyError
+	switch {
+	case errors.As(err, &maxErr):
 		domainerr.WriteHTTP(w, domainerr.Validation("payload_too_large", "upload exceeds maximum size"),
 			domainerr.ResponseOptions{Status: http.StatusRequestEntityTooLarge})
-		return
+	case errors.As(err, &bodyErr):
+		domainerr.WriteHTTP(w, domainerr.Validation("transfer_stream_failed", "upload stream failed"),
+			domainerr.ResponseOptions{Status: http.StatusBadRequest})
+	case objectstore.IsSaturated(err):
+		w.Header().Set("Retry-After", storeRetryAfterSeconds)
+		domainerr.WriteHTTP(w, domainerr.Unavailable("object_store_busy", "object storage is busy, retry later"),
+			domainerr.ResponseOptions{Status: http.StatusServiceUnavailable})
+	default:
+		domainerr.WriteHTTP(w, domainerr.Unavailable("object_store_failed", "object storage failed"),
+			domainerr.ResponseOptions{Status: http.StatusBadGateway})
 	}
-	domainerr.WriteHTTP(w, domainerr.Validation("transfer_stream_failed", "upload stream failed"),
-		domainerr.ResponseOptions{Status: http.StatusBadRequest})
 }
 
 func buildObjectKey(prefix, orgID, transferID string) string {

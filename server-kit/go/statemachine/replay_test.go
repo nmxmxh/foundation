@@ -245,7 +245,7 @@ type badState struct{ C chan int }
 // shrink encodes as N but decodes to zero, so it does not survive a round trip.
 type shrink struct{ N int }
 
-func (s shrink) MarshalJSON() ([]byte, error) { return []byte(fmt.Sprintf(`{"n":%d}`, s.N)), nil }
+func (s shrink) MarshalJSON() ([]byte, error) { return fmt.Appendf(nil, `{"n":%d}`, s.N), nil }
 func (s *shrink) UnmarshalJSON([]byte) error  { s.N = 0; return nil }
 
 // --- protobuf events ---

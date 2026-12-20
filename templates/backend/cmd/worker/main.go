@@ -104,6 +104,9 @@ func main() {
 		log.ErrorContext(ctx, "failed to register engine processors", "error", err)
 		os.Exit(1)
 	}
+	// Foundation state machine lane: for each declared Machine, append
+	// statemachine.RegisterReplayAudit(engine, machine, store, opts) to the
+	// periodic jobs. Each pass compares every aggregate row with its replay.
 	// Foundation event log maintenance: settled rows past retention go to daily
 	// archive files, then leave the table. Off until EVENTLOG_ARCHIVE_DIR is set.
 	eventLogJobs, eventLogErr := eventlog.RegisterMaintenance(engine, database.WrapPostgresPool(dbPool), os.Getenv)
@@ -111,9 +114,6 @@ func main() {
 		log.Error("invalid event log maintenance config", "error", eventLogErr)
 		os.Exit(1)
 	}
-	// Foundation state machine lane: for each declared Machine, append
-	// statemachine.RegisterReplayAudit(engine, machine, store, opts) to the
-	// periodic jobs. Each pass compares every aggregate row with its replay.
 	if err := engine.AddToWorkers(workers); err != nil {
 		log.ErrorContext(ctx, "failed to bridge engine processors onto river", "error", err)
 		os.Exit(1)

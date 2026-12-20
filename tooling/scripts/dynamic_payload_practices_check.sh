@@ -119,7 +119,8 @@ ratchet_gate() {
 #   request hot paths; the cmd/ entry targets a scaffolded app's server.
 # - runtime-transport jsonRecord.ts defines the single JsonRecord boundary type.
 # - The codec boundary is where bytes become objects, so JSON calls belong
-#   there: binaryEnvelope.ts, http.ts, projectionSource.ts (wire control frames)
+#   there: binaryEnvelope.ts, http.ts, projectionSource.ts (wire control frames),
+#   browser-host stateMachine.ts (the JSON transition ABI of ovrt-statemachine),
 #   and Go value.go. Product code reaches JSON only through these.
 tool_globs=(--glob '!**/cmd/ovasabi/**' --glob '!**/cmd/docgen/**')
 codec_globs=(
@@ -127,6 +128,7 @@ codec_globs=(
   --glob '!**/runtime-transport/ts/src/http.ts'
   --glob '!**/runtime-transport/ts/src/projectionSource.ts'
   --glob '!**/runtime-transport/go/transport/value.go'
+  --glob '!**/runtime-sdk/ts/browser-host/src/stateMachine.ts'
 )
 
 if (( ${#product_paths[@]} > 0 )); then

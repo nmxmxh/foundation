@@ -144,7 +144,15 @@ A user agent alone never makes a crawler.
 Lists are fetched in the background once a crawler first appears and refreshed daily; a failed fetch keeps the last good copy.
 DNS checks run off the request path, and the first request from a new address is served as an ordinary visitor.
 `CRAWLER_IP_REFRESH=off` stops the list fetches; `Server.ConfigureCrawlers(false, …)` stops verification.
-Guards: `traffic_limiter_test.go`, `traffic_limit_test.go`, and `TestLivePublishedListsLoad` with `CRAWLER_LIVE_LISTS=1`.
+Guards: `traffic_limiter_test.go`, `TestServerSeparatesDocumentAndAPIBudgets`, and `TestLivePublishedListsLoad` with `CRAWLER_LIVE_LISTS=1`.
+
+## Advisory 2026-12-20: Rust WASM Hosts
+
+Wasmtime 36.0.23 is affected by eleven advisories: `RUSTSEC-2026-0633`, `RUSTSEC-2026-0634`, `RUSTSEC-2026-0637`, `RUSTSEC-2026-0638`, `RUSTSEC-2026-0639`, `RUSTSEC-2026-0640`, `RUSTSEC-2026-0642`, `RUSTSEC-2026-0646`, `RUSTSEC-2026-0648`, `RUSTSEC-2026-0691`, and `RUSTSEC-2026-0693`.
+They include guest-triggered host panics, stack overflow, memory corruption, and missing Spectre guards.
+Foundation requires Wasmtime 36.0.25 or a later compatible patch in the optional host lane.
+The [Rust security evidence](evidence/rust_security_2026-12-20.md) states local audit scope and validation limits.
+Rebuild affected native hosts and applications before claiming deployed protection.
 
 ## Advisory 2026-11-24: Rust WASM Hosts
 
@@ -153,6 +161,21 @@ Foundation requires Wasmtime 36.0.21 or a later compatible patch in the optional
 The [Rust runtime practices](rust_runtime_practices.md#dependency-security) define the minimum and audit gate.
 The [Rust security evidence](evidence/rust_security_2026-11-24.md) states local audit scope and validation limits.
 Rebuild affected native hosts and applications before claiming deployed protection.
+
+## Advisory 2026-12-20: Go 1.26.12 and `golang.org/x/net`
+
+Go 1.26.11 is affected by five standard library advisories:
+
+- [GO-2026-7037](https://pkg.go.dev/vuln/GO-2026-7037): excessive allocations in media type parsing (`net/http`, `mime/multipart`).
+- [GO-2026-7039](https://pkg.go.dev/vuln/GO-2026-7039): small field names pin large `Content-Disposition` headers (`mime/multipart`).
+- [GO-2026-7049](https://pkg.go.dev/vuln/GO-2026-7049): an HTTPS proxy HTTP/2 connection is pooled under the target authority (`net/http`).
+- [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051): excessive CPU use in IDNA processing (`net/http`, `golang.org/x/net`).
+- [GO-2026-7052](https://pkg.go.dev/vuln/GO-2026-7052): excessive CPU use when `ReverseProxy` forwards many trailers (`net/http/httputil`, `golang.org/x/net`).
+
+Foundation requires Go 1.26.12 and `golang.org/x/net` `v0.64.0`.
+`tooling/versions.tsv` defines the Go baseline, and the managed `go_security` patch raises it in applications.
+The [evidence record](evidence/go_security_2026-12-20.md) states local coverage and deployment limits.
+The rebuild and scan rules of the 2026-11-24 advisory below also apply.
 
 ## Advisory 2026-11-24: Go Standard Library and Dependencies
 

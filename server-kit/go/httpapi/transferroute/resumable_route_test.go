@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/nmxmxh/ovasabi_foundation/config-contracts/go/runtimeconfig"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/bulk"
+	apperrors "github.com/nmxmxh/ovasabi_foundation/server-kit/go/errors"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/events"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/httpapi"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/objectstore"
@@ -498,4 +500,19 @@ func TestResumable_AdvanceProgressWithoutTrackerLookup(t *testing.T) {
 	t.Parallel()
 	h := &resumableHandler{cfg: ResumableConfig{Manager: lifecycleOnly{newRouteManager(t, nil)}}}
 	h.advanceProgress("tx-none", 8) // Must return without a panic.
+}
+
+func TestResumable_SaturatedStoreAsksClientToRetryPart(t *testing.T) {
+	t.Parallel()
+	mgr := newRouteManager(t, events.NewInMemoryBus(16))
+	// bulk wraps store failures as a dependency error, as storePartError does.
+	saturated := apperrors.Wrap(fmt.Errorf("put: %w", objectstore.ErrWriteSlotUnavailable), apperrors.CodeDependency, "store part")
+	blk := &fakeBulk{chunkSize: 8, total: 16, acceptErr: saturated}
+	routes := resumableRoutes(t, mgr, blk)
+	created := doCreate(t, routes, 16)
+
+	rec := patchChunk(routes, created.TransferID, 0, "AAAAAAAA")
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "1" {
+		t.Fatalf("status=%d Retry-After=%q, want 503 and 1", rec.Code, rec.Header().Get("Retry-After"))
+	}
 }

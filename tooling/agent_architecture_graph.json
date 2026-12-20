@@ -275,6 +275,48 @@
       ]
     },
     {
+      "capability": "replicated_state_machine",
+      "owner": "server-kit/statemachine",
+      "risk": "tier1",
+      "paths": [
+        "server-kit/go/statemachine/"
+      ],
+      "goPackages": [
+        "github.com/nmxmxh/ovasabi_foundation/server-kit/go/statemachine"
+      ],
+      "entrypoints": [
+        "statemachine.NewRunner",
+        "statemachine.NewFollower",
+        "statemachine.CompareReplayAll",
+        "statemachine.RegisterReplayAudit"
+      ],
+      "invariants": [
+        "DeterministicReplay",
+        "TenantScopeStable",
+        "IdempotentRetry",
+        "CorrelationIDPropagated"
+      ],
+      "consumers": [
+        "domain-services",
+        "workers",
+        "eventlog"
+      ],
+      "ownerDocs": [
+        "docs/state_machine_lane.md",
+        "docs/database_practices.md"
+      ],
+      "fastChecks": [
+        "check-statemachine-purity",
+        "check-atomic-lane-purity"
+      ],
+      "requiredEvidence": [
+        "unit",
+        "integration",
+        "parity",
+        "coverage"
+      ]
+    },
+    {
       "capability": "request_metadata",
       "owner": "server-kit/metadata",
       "risk": "tier1",

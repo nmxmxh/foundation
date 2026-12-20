@@ -23,7 +23,7 @@
 #   memory consumer in this graph.
 # =============================================================================
 
-ARG GO_VERSION=1.26.11
+ARG GO_VERSION=1.26.12
 ARG ALPINE_VERSION=3.23
 ARG CACHE_NAMESPACE=ovasabi-foundation-v1
 

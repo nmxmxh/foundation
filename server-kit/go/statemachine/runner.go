@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -283,9 +284,7 @@ func commandMetadata(key Key, md metadata.EnvelopeMetadata) extension.Object {
 	md.GlobalContext = &global
 	md.CorrelationID = strings.TrimSpace(md.CorrelationID)
 	attributes := make(map[string]string, len(md.Attributes)+2)
-	for k, v := range md.Attributes {
-		attributes[k] = v
-	}
+	maps.Copy(attributes, md.Attributes)
 	attributes[AttributeAggregateType] = key.Type
 	attributes[AttributeAggregateID] = key.ID
 	md.Attributes = attributes

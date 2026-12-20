@@ -1551,8 +1551,13 @@ func multiReadCloser(readers []io.ReadCloser) io.ReadCloser {
 func (r *aggregateReadCloser) Read(p []byte) (int, error) {
 	for r.index < len(r.readers) {
 		n, err := r.readers[r.index].Read(p)
-		if err == io.EOF && n == 0 {
+		if err == io.EOF {
+			// A reader may return its last bytes and io.EOF together, as HTTP bodies do.
+			// That EOF ends this part only: pass the bytes on and go to the next reader.
 			r.index++
+			if n > 0 {
+				return n, nil
+			}
 			continue
 		}
 		return n, err

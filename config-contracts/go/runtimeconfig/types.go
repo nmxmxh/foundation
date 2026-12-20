@@ -68,6 +68,9 @@ type ObjectStorageConfig struct {
 	SecretKey       string `json:"secret_key"`
 	UseTLS          bool   `json:"use_tls"`
 	Strict          bool   `json:"strict"`
+	// MaxConcurrentWrites is the ceiling of concurrent S3 writes for one store.
+	// Zero selects the objectstore default. The store lowers the limit when the provider throttles.
+	MaxConcurrentWrites int `json:"max_concurrent_writes,omitempty"`
 }
 
 type JWTConfig struct {

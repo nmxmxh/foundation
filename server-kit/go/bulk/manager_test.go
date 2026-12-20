@@ -14,6 +14,7 @@ import (
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/kernellane"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/metadata"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/objectstore"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/objectstore/objectstoretest"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/redis"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/security"
 	"io"
@@ -23,6 +24,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -1871,5 +1873,88 @@ func TestBulkHelperBoundaries(t *testing.T) {
 	failure := errors.New("trailing read failed")
 	if _, _, err := readBoundedPart(&errAfterReader{data: []byte("abcd"), err: failure}, 4); !errors.Is(err, failure) {
 		t.Fatalf("readBoundedPart trailing error = %v, want %v", err, failure)
+	}
+}
+
+// An HTTP body may return its last bytes and io.EOF in one Read.
+// The range reader must treat that EOF as the end of one part, not of the range.
+func TestMultiReadCloserContinuesAfterDataWithEOF(t *testing.T) {
+	readers := []io.ReadCloser{
+		io.NopCloser(iotest.DataErrReader(strings.NewReader("tail-of-part-0|"))),
+		io.NopCloser(iotest.DataErrReader(strings.NewReader("part-1|"))),
+		io.NopCloser(strings.NewReader("head-of-part-2")),
+	}
+	got, err := io.ReadAll(multiReadCloser(readers))
+	if err != nil {
+		t.Fatalf("ReadAll() error = %v", err)
+	}
+	if want := "tail-of-part-0|part-1|head-of-part-2"; string(got) != want {
+		t.Fatalf("range = %q, want %q", got, want)
+	}
+}
+
+func TestBulkPartsRoundTripThroughS3(t *testing.T) {
+	// The other tests use memory stores. This test sends parts through the real S3 client,
+	// whose HTTP bodies may return data and io.EOF together.
+	fake := objectstoretest.NewServer(t)
+	store := objectstore.New(runtimeconfig.ObjectStorageConfig{
+		Endpoint: fake.URL, Region: "hel1", Bucket: "bucket", AccessKey: "access", SecretKey: "secret",
+	})
+	manager, err := NewManager(Options{ObjectStore: store, StateStore: NewMemoryStateStore()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := security.ContextWithOrganizationID(context.Background(), "org_1")
+	const chunk = 1 << 20
+	payload := bytes.Repeat([]byte("compressible archive rows "), 3*chunk/26+1)[:3*chunk]
+	for _, encoding := range []string{EncodingIdentity, EncodingZstd, EncodingAuto} {
+		id := "bulk-" + encoding
+		if _, err := manager.Initiate(ctx, InitiateRequest{
+			TransferID: id, TotalSize: int64(len(payload)), ChunkSize: chunk, MaxMemory: chunk, Compression: encoding,
+		}); err != nil {
+			t.Fatalf("%s Initiate() error = %v", encoding, err)
+		}
+		for part := range 3 {
+			body := payload[part*chunk : (part+1)*chunk]
+			digest := sha256.Sum256(body)
+			desc := PartDescriptor{PartNumber: part, Offset: int64(part * chunk), Size: chunk, ExpectedRawSHA256: hex.EncodeToString(digest[:])}
+			if _, err := manager.AcceptPart(ctx, id, desc, bytes.NewReader(body)); err != nil {
+				t.Fatalf("%s AcceptPart(%d) error = %v", encoding, part+1, err)
+			}
+		}
+		manifest, err := manager.Complete(ctx, id, CompleteRequest{})
+		if err != nil {
+			t.Fatalf("%s Complete() error = %v", encoding, err)
+		}
+		for _, part := range manifest.Parts {
+			stored, err := store.ReadBytes(ctx, part.ObjectKey)
+			if err != nil {
+				t.Fatalf("%s part %d read error = %v", encoding, part.PartNumber, err)
+			}
+			digest := sha256.Sum256(stored)
+			if int64(len(stored)) != part.EncodedSize || hex.EncodeToString(digest[:]) != part.EncodedSHA256 {
+				t.Fatalf("%s part %d stored %d bytes, receipt says %d", encoding, part.PartNumber, len(stored), part.EncodedSize)
+			}
+			if encoding == EncodingZstd && part.EncodedSize >= part.RawSize {
+				t.Fatalf("zstd part %d was not compressed: %d >= %d", part.PartNumber, part.EncodedSize, part.RawSize)
+			}
+		}
+		if manifest.Parts[0].Encoding != EncodingIdentity {
+			continue // Range reads need identity parts; the stored bytes are checked above.
+		}
+		reader, _, err := manager.OpenRange(ctx, id, chunk-7, chunk+14)
+		if err != nil {
+			t.Fatalf("%s OpenRange() error = %v", encoding, err)
+		}
+		got, err := io.ReadAll(reader)
+		_ = reader.Close()
+		want := payload[chunk-7 : 2*chunk+7]
+		if err != nil || !bytes.Equal(got, want) {
+			first := 0
+			for first < min(len(got), len(want)) && got[first] == want[first] {
+				first++
+			}
+			t.Fatalf("%s range across parts differs: got %d bytes want %d, first difference at %d, err %v", encoding, len(got), len(want), first, err)
+		}
 	}
 }
