@@ -42,10 +42,12 @@ type InMemoryMetadataStore struct {
 	store map[int64]JobMetadata
 }
 
+// NewInMemoryMetadataStore returns a MetadataStore in process memory, for tests.
 func NewInMemoryMetadataStore() *InMemoryMetadataStore {
 	return &InMemoryMetadataStore{store: map[int64]JobMetadata{}}
 }
 
+// Save stores metadata. It needs a positive job ID, a workflow name, an entity type, and an entity ID.
 func (s *InMemoryMetadataStore) Save(_ context.Context, metadata JobMetadata) error {
 	if metadata.JobID <= 0 {
 		return fmt.Errorf("job_id is required")
@@ -68,6 +70,7 @@ func (s *InMemoryMetadataStore) Save(_ context.Context, metadata JobMetadata) er
 	return nil
 }
 
+// Get returns the metadata of jobID, or an error when there is none.
 func (s *InMemoryMetadataStore) Get(_ context.Context, jobID int64) (JobMetadata, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -78,6 +81,7 @@ func (s *InMemoryMetadataStore) Get(_ context.Context, jobID int64) (JobMetadata
 	return metadata, nil
 }
 
+// UpdateTrackingData replaces the tracking data of jobID. It returns an error when jobID is unknown.
 func (s *InMemoryMetadataStore) UpdateTrackingData(_ context.Context, jobID int64, trackingData extension.Object) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -90,6 +94,7 @@ func (s *InMemoryMetadataStore) UpdateTrackingData(_ context.Context, jobID int6
 	return nil
 }
 
+// ToJSON encodes the metadata as JSON.
 func (m JobMetadata) ToJSON() ([]byte, error) {
 	return json.Marshal(m)
 }
@@ -99,10 +104,12 @@ type PostgresMetadataStore struct {
 	pool *pgxpool.Pool
 }
 
+// NewPostgresMetadataStore returns a MetadataStore on the river_job_metadata table.
 func NewPostgresMetadataStore(pool *pgxpool.Pool) *PostgresMetadataStore {
 	return &PostgresMetadataStore{pool: pool}
 }
 
+// Save inserts or replaces the river_job_metadata row of the job.
 func (s *PostgresMetadataStore) Save(ctx context.Context, m JobMetadata) error {
 	query := `
 		INSERT INTO river_job_metadata (
@@ -128,6 +135,7 @@ func (s *PostgresMetadataStore) Save(ctx context.Context, m JobMetadata) error {
 	return err
 }
 
+// SaveTx is Save inside tx, so the metadata commits with the job insert. A nil tx calls Save.
 func (s *PostgresMetadataStore) SaveTx(ctx context.Context, tx pgx.Tx, m JobMetadata) error {
 	if tx == nil {
 		return s.Save(ctx, m)
@@ -156,6 +164,7 @@ func (s *PostgresMetadataStore) SaveTx(ctx context.Context, tx pgx.Tx, m JobMeta
 	return err
 }
 
+// Get returns the river_job_metadata row of jobID.
 func (s *PostgresMetadataStore) Get(ctx context.Context, jobID int64) (JobMetadata, error) {
 	query := `
 		SELECT job_id, workflow_name, entity_type, entity_id, user_id, correlation_id, raw_payload, tracking_data
@@ -172,6 +181,8 @@ func (s *PostgresMetadataStore) Get(ctx context.Context, jobID int64) (JobMetada
 	return m, nil
 }
 
+// UpdateTrackingData replaces the tracking data of jobID and sets updated_at.
+// An unknown jobID changes no row and returns no error.
 func (s *PostgresMetadataStore) UpdateTrackingData(ctx context.Context, jobID int64, trackingData extension.Object) error {
 	query := `UPDATE river_job_metadata SET tracking_data = $1, updated_at = now() WHERE job_id = $2`
 	_, err := s.pool.Exec(ctx, query, trackingData, jobID)

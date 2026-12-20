@@ -1,0 +1,5 @@
+# Planned and avoided names. reuse_catalog.mjs query shows these rows with the catalog.
+# planned: a name someone intends to build. Search finds it, so nobody builds a second one.
+# avoid: a name not to use; replacement names what to use instead.
+# check fails when a planned name is built: remove its row in the same change.
+# name	lang	module	kind	status	replacement	intent

@@ -47,13 +47,18 @@ type TrafficLimiter struct {
 type TrafficClass int
 
 const (
+	// TrafficAPI is every request that is not a public document. It uses the API budget.
 	TrafficAPI TrafficClass = iota
+	// TrafficDocument is a GET or HEAD of a public document, with a larger per-address budget.
 	TrafficDocument
+	// TrafficCrawler is a document request from a verified crawler. One budget per crawler operator.
 	TrafficCrawler
+	// TrafficExempt is never limited. robots.txt is exempt.
 	TrafficExempt
 	trafficClassCount
 )
 
+// String returns the class name for metrics and logs.
 func (c TrafficClass) String() string {
 	switch c {
 	case TrafficDocument:

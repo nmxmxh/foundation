@@ -19,10 +19,12 @@ type LifecycleRecorder struct {
 	jobs   []worker.Job
 }
 
+// NewLifecycleRecorder returns an empty recorder. Use WrapBus to record what a service publishes.
 func NewLifecycleRecorder() *LifecycleRecorder {
 	return &LifecycleRecorder{}
 }
 
+// RecordEnvelope stores a normalized copy of envelope. It is safe for concurrent use.
 func (r *LifecycleRecorder) RecordEnvelope(envelope events.Envelope) {
 	if r == nil {
 		return
@@ -33,6 +35,7 @@ func (r *LifecycleRecorder) RecordEnvelope(envelope events.Envelope) {
 	r.mu.Unlock()
 }
 
+// RecordJob stores a normalized copy of job. It is safe for concurrent use.
 func (r *LifecycleRecorder) RecordJob(job worker.Job) {
 	if r == nil {
 		return
@@ -43,6 +46,7 @@ func (r *LifecycleRecorder) RecordJob(job worker.Job) {
 	r.mu.Unlock()
 }
 
+// Events returns a copy of the recorded envelopes, in record order.
 func (r *LifecycleRecorder) Events() []events.Envelope {
 	if r == nil {
 		return nil
@@ -54,6 +58,7 @@ func (r *LifecycleRecorder) Events() []events.Envelope {
 	return out
 }
 
+// Jobs returns a copy of the recorded jobs, in record order.
 func (r *LifecycleRecorder) Jobs() []worker.Job {
 	if r == nil {
 		return nil
@@ -65,6 +70,9 @@ func (r *LifecycleRecorder) Jobs() []worker.Job {
 	return out
 }
 
+// Observation builds a LifecycleObservation from the recorded envelopes and all recorded jobs.
+// When an event type was recorded more than once, the last envelope wins.
+// It returns an error when the requested or the terminal event was not recorded.
 func (r *LifecycleRecorder) Observation(requestedEventType, terminalEventType string) (LifecycleObservation, error) {
 	if r == nil {
 		return LifecycleObservation{}, fmt.Errorf("lifecycle recorder is nil")
@@ -98,6 +106,7 @@ func (r *LifecycleRecorder) Observation(requestedEventType, terminalEventType st
 	return obs, nil
 }
 
+// Verify builds the observation and runs VerifyCommandLifecycle on it.
 func (r *LifecycleRecorder) Verify(requestedEventType, terminalEventType string, opts LifecycleOptions) error {
 	obs, err := r.Observation(requestedEventType, terminalEventType)
 	if err != nil {
@@ -106,6 +115,8 @@ func (r *LifecycleRecorder) Verify(requestedEventType, terminalEventType string,
 	return VerifyCommandLifecycle(obs, opts)
 }
 
+// WrapBus returns a bus that records each envelope after bus publishes it without error.
+// A nil bus becomes an in-memory bus.
 func (r *LifecycleRecorder) WrapBus(bus events.Bus) events.Bus {
 	if bus == nil {
 		bus = events.NewInMemoryBus(200)

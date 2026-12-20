@@ -6,11 +6,15 @@ import (
 	"slices"
 )
 
+// PostQuantumTLSMode selects the post-quantum key exchange posture: auto, required, or disabled.
 type PostQuantumTLSMode string
 
 const (
-	PostQuantumTLSAuto     PostQuantumTLSMode = "auto"
+	// PostQuantumTLSAuto puts X25519MLKEM768 first and keeps X25519. Empty curve preferences keep the Go defaults.
+	PostQuantumTLSAuto PostQuantumTLSMode = "auto"
+	// PostQuantumTLSRequired allows only X25519MLKEM768. Clients without it cannot connect.
 	PostQuantumTLSRequired PostQuantumTLSMode = "required"
+	// PostQuantumTLSDisabled removes X25519MLKEM768 and keeps the classical curves.
 	PostQuantumTLSDisabled PostQuantumTLSMode = "disabled"
 )
 

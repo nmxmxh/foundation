@@ -99,6 +99,7 @@ type SubscriberPanicError struct {
 	Value     any
 }
 
+// Error names the event type and the value that the subscriber panicked with.
 func (e *SubscriberPanicError) Error() string {
 	return fmt.Sprintf("events: subscriber panicked on %s: %v", e.EventType, e.Value)
 }

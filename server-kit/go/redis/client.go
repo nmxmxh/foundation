@@ -17,8 +17,10 @@ import (
 )
 
 const (
+	// DriverMemory selects the in-process client. It is the default for an empty or unknown driver.
 	DriverMemory = "memory"
-	DriverRedis  = "redis"
+	// DriverRedis selects a real Redis connection, or a sharded client when Options has more than one URL.
+	DriverRedis = "redis"
 )
 
 const (
@@ -30,6 +32,9 @@ const (
 	defaultDeleteLimit = int64(10000)
 )
 
+// Options configures ConnectWithOptions. Zero values get defaults:
+// prefix "ovasabi", pool size 32, dial timeout 2 s, and read and write timeouts 500 ms.
+// URL is a shortcut for one entry in URLs.
 type Options struct {
 	URL          string
 	URLs         []string
@@ -118,6 +123,7 @@ type ZAddEntry struct {
 	Member string
 }
 
+// SortedSetClient is the sorted-set part of Client. Use it for ranked or time-ordered bounded buffers.
 type SortedSetClient interface {
 	// ZAdd inserts or updates one member and reports whether the member was
 	// newly added (1) versus rescored (0).
@@ -176,17 +182,21 @@ type CoordinationBatchClient interface {
 	PublishMany(ctx context.Context, channel string, payloads [][]byte) []error
 }
 
+// Value is one field and value of a hash or stream entry.
 type Value struct {
 	Field string
 	Value any
 }
 
+// Values is an ordered list of fields. Order is kept, unlike a map.
 type Values []Value
 
+// Field returns one Value. Use it to build Values in place: Values{Field("a", 1), Field("b", 2)}.
 func Field(field string, value any) Value {
 	return Value{Field: field, Value: value}
 }
 
+// Get returns the value of the first entry named field, and reports whether one exists.
 func (values Values) Get(field string) (any, bool) {
 	for i := range values {
 		if values[i].Field == field {
@@ -196,6 +206,7 @@ func (values Values) Get(field string) (any, bool) {
 	return nil, false
 }
 
+// Clone returns a deep copy. Entries with an empty field name are dropped.
 func (values Values) Clone() Values {
 	out := make(Values, 0, len(values))
 	for i := range values {
@@ -207,6 +218,7 @@ func (values Values) Clone() Values {
 	return out
 }
 
+// InterfaceMap returns the entries as a map. Entries with an empty field name are dropped; a later duplicate wins.
 func (values Values) InterfaceMap() map[string]any {
 	out := make(map[string]any, len(values))
 	for i := range values {
@@ -218,6 +230,8 @@ func (values Values) InterfaceMap() map[string]any {
 	return out
 }
 
+// InterfaceSlice returns field, value, field, value, in order, for Redis commands that take pairs.
+// Entries with an empty field name are dropped.
 func (values Values) InterfaceSlice() []any {
 	out := make([]any, 0, len(values)*2)
 	for i := range values {
@@ -251,6 +265,10 @@ func Connect(url, prefix, driver string) (Client, error) {
 	return ConnectWithOptions(Options{URL: url, Prefix: prefix, Driver: driver})
 }
 
+// ConnectWithOptions returns a client for opts.Driver.
+// The redis driver with one URL connects to that server. With more URLs it shards keys by FNV-1a hash.
+// Any other driver returns an in-memory client.
+// CAUTION: The in-memory client is per process. Do not use it when more than one instance must share state.
 func ConnectWithOptions(opts Options) (Client, error) {
 	opts = normalizeOptions(opts)
 	switch normalizeDriver(opts.Driver) {
@@ -334,6 +352,8 @@ type memoryStreamGroup struct {
 	pending map[string]StreamMessage
 }
 
+// NewMemoryClient returns an in-process Client with the given key prefix, or "ovasabi" when it is empty.
+// It implements the same commands, for tests and single-process tools.
 func NewMemoryClient(prefix string) Client {
 	if prefix == "" {
 		prefix = "ovasabi"

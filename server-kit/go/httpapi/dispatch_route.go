@@ -43,6 +43,7 @@ func (d *DispatchRequest) EnsureMetadata() extension.Object {
 // DispatchExecutor executes one validated envelope request.
 type DispatchExecutor func(http.ResponseWriter, *http.Request, DispatchRequest)
 
+// DispatchRoutePlan is a route with its path parameters, headers, and RBAC fields resolved once at startup.
 type DispatchRoutePlan struct {
 	route              registry.HTTPRoute
 	pathParams         []string
@@ -110,6 +111,8 @@ func BuildDispatchRequest(r *http.Request, route registry.HTTPRoute) (DispatchRe
 	return plan.Build(r)
 }
 
+// CompileDispatchRoute resolves the parts of a route that do not change per request.
+// Call it once per route at startup, not per request.
 func CompileDispatchRoute(route registry.HTTPRoute) DispatchRoutePlan {
 	plan := DispatchRoutePlan{
 		route:              route,
@@ -135,6 +138,7 @@ func CompileDispatchRoute(route registry.HTTPRoute) DispatchRoutePlan {
 	return plan
 }
 
+// Build turns r into a DispatchRequest with the precomputed plan: path params, headers, and static payload.
 func (plan DispatchRoutePlan) Build(r *http.Request) (DispatchRequest, error) {
 	return buildDispatchRequest(r, plan)
 }

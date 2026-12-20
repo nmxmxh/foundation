@@ -43,9 +43,12 @@ const RoleTimeoutCeilingsEnv = "DB_ROLE_TIMEOUT_CEILINGS"
 type TimeoutPostureMode string
 
 const (
-	TimeoutPostureWarn  TimeoutPostureMode = "warn"
+	// TimeoutPostureWarn logs role timeout gaps at startup. It is the default.
+	TimeoutPostureWarn TimeoutPostureMode = "warn"
+	// TimeoutPostureApply logs gaps and also stores the role timeout ceilings.
 	TimeoutPostureApply TimeoutPostureMode = "apply"
-	TimeoutPostureOff   TimeoutPostureMode = "off"
+	// TimeoutPostureOff skips the startup timeout check.
+	TimeoutPostureOff TimeoutPostureMode = "off"
 )
 
 // postureCheckTimeout bounds the startup check. It never delays a connection longer.

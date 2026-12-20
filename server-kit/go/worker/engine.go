@@ -70,6 +70,9 @@ type Engine struct {
 	metadataStore MetadataStore
 }
 
+// NewEngine returns an engine with the given workers per queue. Counts of zero or less are dropped.
+// A queue that a processor names and the map does not gets one worker. A nil logger becomes the default logger.
+// The engine runs jobs from in-memory queues until SetRiverClient adds a durable queue.
 func NewEngine(queueWorkers map[string]int, l logger.Logger) *Engine {
 	workers := map[string]int{}
 	for queue, count := range queueWorkers {
@@ -112,6 +115,8 @@ func (e *Engine) SetMetadataStore(store MetadataStore) {
 	e.metadataStore = store
 }
 
+// Register adds processor for its job kind and creates its queue when needed.
+// A second processor for the same kind replaces the first. Register all processors before Start.
 func (e *Engine) Register(processor Processor) error {
 	if processor == nil {
 		return errors.New("processor is required")
@@ -134,6 +139,8 @@ func (e *Engine) Register(processor Processor) error {
 	return nil
 }
 
+// Start runs the queue workers, the adaptive scaler, and the dedupe cleaner until ctx ends.
+// It returns at once. It returns an error when no processor is registered. Call Wait after you cancel ctx.
 func (e *Engine) Start(ctx context.Context) error {
 	e.mu.RLock()
 	if len(e.processors) == 0 {
@@ -259,10 +266,12 @@ func (e *Engine) adaptiveScaler(ctx context.Context) {
 	}
 }
 
+// Wait blocks until every goroutine that Start began has returned.
 func (e *Engine) Wait() {
 	e.wg.Wait()
 }
 
+// HealthSnapshot returns a copy of the last known state of each job, keyed by Job.HealthKey.
 func (e *Engine) HealthSnapshot() map[string]JobHealthSnapshot {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
@@ -272,10 +281,16 @@ func (e *Engine) HealthSnapshot() map[string]JobHealthSnapshot {
 	return snapshot
 }
 
+// Enqueue is EnqueueTx without a transaction.
 func (e *Engine) Enqueue(ctx context.Context, job Job) error {
 	return e.EnqueueTx(ctx, nil, job)
 }
 
+// EnqueueTx validates job and queues it.
+// With a River client, it inserts the job durably, inside tx when tx is not nil, so the job commits with your data.
+// A job with an idempotency key is unique by arguments for 24 hours; a duplicate insert is skipped, not an error.
+// Without River, it uses the in-memory queue and ignores tx. A full queue returns an error at once; it does not block.
+// An unknown job kind returns an error.
 func (e *Engine) EnqueueTx(ctx context.Context, tx pgx.Tx, job Job) error {
 	job.Normalize()
 	if err := job.Validate(); err != nil {
@@ -802,6 +817,9 @@ type Bridge struct {
 	Engine    *Engine
 }
 
+// Work runs one River job through the processor.
+// A job whose dedupe key already succeeded inside the window is skipped.
+// The key is marked only after success, so a failed attempt stays retryable.
 func (b *Bridge) Work(ctx context.Context, job *river.Job[Job]) error {
 	args := job.Args
 	args.Normalize()

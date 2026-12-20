@@ -49,6 +49,7 @@ func CorrelationMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// CorrelationIDFromRequest returns the correlation header, else the request ID header, else an empty string.
 func CorrelationIDFromRequest(r *http.Request) string {
 	if r == nil {
 		return ""
@@ -62,6 +63,8 @@ func CorrelationIDFromRequest(r *http.Request) string {
 	return ""
 }
 
+// WithCorrelationMetadata returns ctx with correlationID in the metadata and the trace.
+// A blank correlationID returns ctx unchanged.
 func WithCorrelationMetadata(ctx context.Context, correlationID string) context.Context {
 	correlationID = strings.TrimSpace(correlationID)
 	if correlationID == "" {
@@ -73,10 +76,12 @@ func WithCorrelationMetadata(ctx context.Context, correlationID string) context.
 	return tracing.WithCorrelationID(ctx, correlationID)
 }
 
+// NewCorrelationID returns a new correlation ID. It calls metadata.NewCorrelationID.
 func NewCorrelationID() string {
 	return metadata.NewCorrelationID()
 }
 
+// ContextWithRequestMetadata returns the request context with request metadata and a trace correlation ID.
 func ContextWithRequestMetadata(r *http.Request) context.Context {
 	if r == nil {
 		return context.Background()
@@ -86,6 +91,8 @@ func ContextWithRequestMetadata(r *http.Request) context.Context {
 	return tracing.WithCorrelationID(ctx, md.CorrelationID)
 }
 
+// MetadataFromRequest builds metadata from the request context and headers.
+// It always sets a correlation ID: the header value, or a new one.
 func MetadataFromRequest(r *http.Request) metadata.EnvelopeMetadata {
 	if r != nil {
 		md, ok := metadata.FromContextOK(r.Context())
@@ -108,6 +115,7 @@ func MetadataFromRequest(r *http.Request) metadata.EnvelopeMetadata {
 	return md
 }
 
+// EnrichMetadataFromRequest fills md from request headers and ensures it has a correlation ID.
 func EnrichMetadataFromRequest(md *metadata.EnvelopeMetadata, r *http.Request) {
 	if md == nil {
 		return

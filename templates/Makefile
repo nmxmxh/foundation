@@ -1,4 +1,4 @@
-.PHONY: all setup deps install-tools dev run-local dev-local build build-server build-profiling build-frontend build-runtime test-go-race test-rust-loom communication-contracts lifecycle-contracts lifecycle-manifest frontend-prototype-runtime frontend-commands runtime-bindings foundation-transport-proto build-rust-wasm wasm-manifest native-dev native-build native-mobile-init native-bench native-doctor delivery-metrics docgen test test-local-full test-local-services test-wasm test-e2e test-unit test-coverage test-integration test-load test-bench test-bench-frontend test-all test-frontend test-env-up test-env-down test-env-logs migrate-test migrate-test-down migrate-test-reset lint lint-go lint-rust lint-frontend lint-foundation verify clean help proto proto-ts docker-build docker-up docker-redeploy docker-down docker-logs migrate-up migrate-down migrate-create push-keys foundation-update foundation-status check-rust check-go-fix check-go-static-analysis check-rust-static-analysis check-rust-runtime-practices check-doc-references check-markdown-frontmatter check-agent-contract check-practice-controls check-runtime-performance-contracts check-formal-methods check-operational-excellence check-coding-practices check-testing-practices check-go-concurrency-practices check-logging-practices check-metadata-practices check-dynamic-payload-practices check-database-practices check-sql-prepare check-atomic-lane-purity check-redis-practices check-river-practices check-migration-structure check-lifecycle-manifest check-app-security-profile check-domain-contract-consistency check-contract-drift check-projection-audience check-server-kit-module-contract check-server-kit-usage check-system-profiling check-project-scaffold check-frontend-surface-practices check-fast
+.PHONY: all setup deps install-tools dev run-local dev-local build build-server build-profiling build-frontend build-runtime test-go-race test-rust-loom communication-contracts lifecycle-contracts lifecycle-manifest frontend-prototype-runtime frontend-commands runtime-bindings foundation-transport-proto build-rust-wasm wasm-manifest native-dev native-build native-mobile-init native-bench native-doctor delivery-metrics docgen test test-local-full test-local-services test-wasm test-e2e test-unit test-coverage test-integration test-load test-bench test-bench-frontend test-all test-frontend test-env-up test-env-down test-env-logs migrate-test migrate-test-down migrate-test-reset lint lint-go lint-rust lint-frontend lint-foundation verify clean help proto proto-ts docker-build docker-up docker-redeploy docker-down docker-logs migrate-up migrate-down migrate-create push-keys foundation-update foundation-status check-rust check-go-fix check-go-static-analysis check-rust-static-analysis check-rust-runtime-practices check-doc-references check-markdown-frontmatter check-agent-contract check-practice-controls check-runtime-performance-contracts check-formal-methods check-operational-excellence check-coding-practices check-testing-practices check-go-concurrency-practices check-logging-practices check-metadata-practices check-dynamic-payload-practices check-database-practices check-sql-prepare check-atomic-lane-purity check-redis-practices check-river-practices check-migration-structure check-lifecycle-manifest check-app-security-profile check-domain-contract-consistency check-contract-drift check-projection-audience check-server-kit-module-contract check-server-kit-usage check-system-profiling check-project-scaffold check-frontend-surface-practices check-fast reuse-catalog check-reuse-catalog reuse-tighten reuse-query
 
 PROJECT_NAME := $(shell basename "$(CURDIR)" | sed 's/_v[0-9]*$$//')
 GO_MODULE := $(shell grep -m1 "^module " go.mod 2>/dev/null | cut -d' ' -f2)
@@ -793,7 +793,7 @@ lint-frontend: frontend-prototype-runtime
 		echo "No frontend package; skipping frontend lint"; \
 	fi
 
-FOUNDATION_LINT_CHECKS := check-doc-references check-markdown-frontmatter check-agent-contract check-practice-controls check-runtime-performance-contracts check-formal-methods check-operational-excellence check-go-fix check-go-static-analysis check-rust-static-analysis check-rust-runtime-practices check-coding-practices check-testing-practices check-go-concurrency-practices check-logging-practices check-metadata-practices check-dynamic-payload-practices check-database-practices check-atomic-lane-purity check-redis-practices check-river-practices check-migration-structure check-lifecycle-manifest check-app-security-profile check-domain-contract-consistency check-contract-drift check-projection-audience check-server-kit-module-contract check-server-kit-usage check-system-profiling check-project-scaffold check-frontend-surface-practices check-fast
+FOUNDATION_LINT_CHECKS := check-doc-references check-markdown-frontmatter check-agent-contract check-practice-controls check-runtime-performance-contracts check-formal-methods check-operational-excellence check-go-fix check-go-static-analysis check-rust-static-analysis check-rust-runtime-practices check-coding-practices check-testing-practices check-go-concurrency-practices check-logging-practices check-metadata-practices check-dynamic-payload-practices check-database-practices check-atomic-lane-purity check-redis-practices check-river-practices check-migration-structure check-lifecycle-manifest check-app-security-profile check-domain-contract-consistency check-contract-drift check-projection-audience check-server-kit-module-contract check-server-kit-usage check-system-profiling check-project-scaffold check-frontend-surface-practices check-fast check-reuse-catalog
 FOUNDATION_LINT_CHECK_TIMEOUT_SEC ?= 600
 
 lint-foundation:
@@ -950,6 +950,25 @@ check-fast:
 		exit 1; \
 	fi
 
+# Reuse catalog: search app and Foundation exports before you write new code.
+REUSE_CATALOG := scripts/checks/reuse_catalog.mjs
+
+reuse-catalog:
+	@node --no-warnings $(REUSE_CATALOG) app-build
+
+check-reuse-catalog:
+	@if [ -f $(REUSE_CATALOG) ] && [ -f foundation/tooling/naming_lexicon.tsv ]; then \
+		node --no-warnings $(REUSE_CATALOG) app-check; \
+	else \
+		echo "reuse catalog tooling not vendored yet; run make foundation-update"; \
+	fi
+
+reuse-tighten:
+	@node --no-warnings $(REUSE_CATALOG) app-tighten
+
+reuse-query:
+	@node --no-warnings $(REUSE_CATALOG) query $(Q)
+
 verify: lint test test-go-race build
 	@echo "Verification complete"
 
@@ -1088,6 +1107,8 @@ help:
 	@echo "  check-migration-structure"
 	@echo "  check-lifecycle-manifest"
 	@echo "  check-app-security-profile"
+	@echo "  check-reuse-catalog"
+	@echo "  reuse-query Q=\"format money\"  - Search app and Foundation exports"
 	@echo "  check-domain-contract-consistency"
 	@echo "  check-contract-drift"
 	@echo "  check-projection-audience"

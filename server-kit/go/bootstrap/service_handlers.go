@@ -12,20 +12,26 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// DomainEventExecutor runs one domain command: it gets the event type and payload, and returns the result object.
 type DomainEventExecutor func(context.Context, string, extension.Object) (extension.Object, error)
 
+// ObjectHandler adapts a function that returns an object to a HandlerFunc.
 func ObjectHandler(fn func(context.Context, extension.Object) (extension.Object, error)) HandlerFunc {
 	return func(ctx context.Context, payload extension.Object) (any, error) {
 		return fn(ctx, payload)
 	}
 }
 
+// CommandHandler adapts a function that returns only an error to a HandlerFunc. The result is an empty object.
 func CommandHandler(fn func(context.Context, extension.Object) error) HandlerFunc {
 	return func(ctx context.Context, payload extension.Object) (any, error) {
 		return extension.Object{}, fn(ctx, payload)
 	}
 }
 
+// BuildServiceHandlers returns one handler per requested event type, each of which calls exec.
+// Each handler reports success or failure through handler, with the entity ID from the payload or the result.
+// A nil payload fails before exec runs. An empty domain becomes "service".
 func BuildServiceHandlers(domain string, requestedEvents []string, handler *graceful.Handler, exec DomainEventExecutor) ServiceHandlers {
 	domain = strings.TrimSpace(domain)
 	if domain == "" {
@@ -59,6 +65,8 @@ func BuildServiceHandlers(domain string, requestedEvents []string, handler *grac
 	return handlers
 }
 
+// BuildTypedServiceHandlers is BuildServiceHandlers for protobuf requests and responses.
+// It converts the request to an object, calls exec, and converts the result with the binding.
 func BuildTypedServiceHandlers(domain string, bindings map[string]protoapi.Binding, handler *graceful.Handler, exec DomainEventExecutor) TypedServiceHandlers {
 	domain = strings.TrimSpace(domain)
 	if domain == "" {
@@ -109,6 +117,8 @@ func BuildTypedServiceHandlers(domain string, bindings map[string]protoapi.Bindi
 	return handlers
 }
 
+// ProtoHandler registers a typed protobuf handler. req and resp are prototypes: each request and response is a clone.
+// A request of another type returns an error.
 func ProtoHandler[T proto.Message](req T, resp proto.Message, handler func(context.Context, T) (proto.Message, error)) TypedHandlerRegistration {
 	return TypedHandlerRegistration{
 		Binding: protoapi.Binding{

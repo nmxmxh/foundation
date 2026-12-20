@@ -375,6 +375,7 @@ func (e cachedRecordEnvelope) record(domain, collection, organizationID, recordI
 
 // DBTX delegation keeps the wrapper usable wherever RuntimeStore is expected.
 
+// Exec passes the statement to the inner store. It does not touch the cache.
 func (s *CachedStateStore) Exec(ctx context.Context, query string, args ...any) error {
 	if s == nil || s.dbtx == nil {
 		return errors.New("inner store does not support Exec")
@@ -382,6 +383,7 @@ func (s *CachedStateStore) Exec(ctx context.Context, query string, args ...any) 
 	return s.dbtx.Exec(ctx, query, args...)
 }
 
+// QueryRow passes the query to the inner store. It does not read the cache.
 func (s *CachedStateStore) QueryRow(ctx context.Context, query string, args ...any) RowScanner {
 	if s == nil || s.dbtx == nil {
 		return errorRowScanner{err: errors.New("inner store does not support QueryRow")}
@@ -389,6 +391,7 @@ func (s *CachedStateStore) QueryRow(ctx context.Context, query string, args ...a
 	return s.dbtx.QueryRow(ctx, query, args...)
 }
 
+// Query passes the query to the inner store. It does not read the cache.
 func (s *CachedStateStore) Query(ctx context.Context, query string, args ...any) (Rows, error) {
 	if s == nil || s.dbtx == nil {
 		return nil, errors.New("inner store does not support Query")
@@ -396,6 +399,8 @@ func (s *CachedStateStore) Query(ctx context.Context, query string, args ...any)
 	return s.dbtx.Query(ctx, query, args...)
 }
 
+// BeginTx starts a transaction on the inner store. The cache does not see writes made in it.
+// Call InvalidateScope after commit.
 func (s *CachedStateStore) BeginTx(ctx context.Context) (Tx, error) {
 	if s == nil || s.beginner == nil {
 		return nil, errors.New("inner store does not support transactions")
@@ -403,6 +408,7 @@ func (s *CachedStateStore) BeginTx(ctx context.Context) (Tx, error) {
 	return s.beginner.BeginTx(ctx)
 }
 
+// Stats returns the stats of the inner store, or zero stats when it has none.
 func (s *CachedStateStore) Stats() StoreStats {
 	if s == nil || s.statsFn == nil {
 		return StoreStats{}
@@ -410,6 +416,7 @@ func (s *CachedStateStore) Stats() StoreStats {
 	return s.statsFn()
 }
 
+// Close closes the inner store.
 func (s *CachedStateStore) Close() {
 	if s == nil {
 		return

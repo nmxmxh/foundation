@@ -194,6 +194,7 @@ Read in order:
 | `scaffold_ownership_boundary.md` | What Foundation may change in an existing project and what it must never touch |
 | `foundation_project_standardization.md` | Project drift measurement, `appkit` extraction plan |
 | `foundation_tooling.md` | Protocol compiler targets, route generators, verification matrix, fleet updates |
+| [Reuse catalog](reuse_catalog.md) | Search before you write: public symbols, components, tokens, naming lexicon, fleet duplicate report |
 | `delivery_metrics_practices.md` | DORA, SPACE/DevEx, OpenTelemetry linkage, SBOM, provenance |
 | `enforcement.md` (in `tooling/docs/`) | Lint strictness, communication lane enforcement, ownership checks, operational gates |
 

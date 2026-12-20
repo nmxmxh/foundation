@@ -696,34 +696,44 @@ const (
 	refreshExpiryKey contextKey = "refresh_expires_at"
 )
 
+// ContextWithUserID returns ctx with the user ID of the authenticated principal.
 func ContextWithUserID(ctx context.Context, userID string) context.Context {
 	return context.WithValue(ctx, userIDKey, userID)
 }
 
+// ContextWithOrganizationID returns ctx with the verified organization ID.
+// Call it only with a tenant from authenticated claims, never from client input.
 func ContextWithOrganizationID(ctx context.Context, organizationID string) context.Context {
 	return context.WithValue(ctx, organizationKey, organizationID)
 }
 
+// ContextWithRole returns ctx with the role of the authenticated principal.
 func ContextWithRole(ctx context.Context, role string) context.Context {
 	return context.WithValue(ctx, roleKey, role)
 }
 
+// ContextWithCapabilities returns ctx with the capabilities of the authenticated principal.
 func ContextWithCapabilities(ctx context.Context, capabilities []string) context.Context {
 	return context.WithValue(ctx, capabilityKey, capabilities)
 }
 
+// ContextWithSessionID returns ctx with the session ID of the authenticated principal.
 func ContextWithSessionID(ctx context.Context, sessionID string) context.Context {
 	return context.WithValue(ctx, sessionIDKey, sessionID)
 }
 
+// ContextWithAccessExpiresAt returns ctx with the access-token expiry as an RFC 3339 string.
 func ContextWithAccessExpiresAt(ctx context.Context, expiresAt string) context.Context {
 	return context.WithValue(ctx, accessExpiryKey, expiresAt)
 }
 
+// ContextWithRefreshExpiresAt returns ctx with the refresh-token expiry as an RFC 3339 string.
 func ContextWithRefreshExpiresAt(ctx context.Context, expiresAt string) context.Context {
 	return context.WithValue(ctx, refreshExpiryKey, expiresAt)
 }
 
+// GetUserIDFromContext returns the authenticated user ID, or an empty string.
+// It reads the context value first, then the verified JWT claims.
 func GetUserIDFromContext(ctx context.Context) string {
 	if value, ok := ctx.Value(userIDKey).(string); ok {
 		return value
@@ -734,6 +744,9 @@ func GetUserIDFromContext(ctx context.Context) string {
 	return ""
 }
 
+// GetOrganizationIDFromContext returns the verified tenant, or an empty string.
+// It reads the context value first, then the verified JWT claims.
+// Use it for tenant scope. Never trust an organization ID from the request body.
 func GetOrganizationIDFromContext(ctx context.Context) string {
 	if value, ok := ctx.Value(organizationKey).(string); ok {
 		return value
@@ -744,6 +757,7 @@ func GetOrganizationIDFromContext(ctx context.Context) string {
 	return ""
 }
 
+// GetRoleFromContext returns the role of the authenticated principal, or an empty string.
 func GetRoleFromContext(ctx context.Context) string {
 	if value, ok := ctx.Value(roleKey).(string); ok {
 		return value
@@ -754,6 +768,7 @@ func GetRoleFromContext(ctx context.Context) string {
 	return ""
 }
 
+// GetCapabilitiesFromContext returns the capabilities of the authenticated principal, or nil.
 func GetCapabilitiesFromContext(ctx context.Context) []string {
 	if value, ok := ctx.Value(capabilityKey).([]string); ok {
 		return value
@@ -764,6 +779,7 @@ func GetCapabilitiesFromContext(ctx context.Context) []string {
 	return nil
 }
 
+// GetSessionIDFromContext returns the session ID of the authenticated principal, or an empty string.
 func GetSessionIDFromContext(ctx context.Context) string {
 	if value, ok := ctx.Value(sessionIDKey).(string); ok {
 		return value
@@ -774,6 +790,7 @@ func GetSessionIDFromContext(ctx context.Context) string {
 	return ""
 }
 
+// GetAccessExpiresAtFromContext returns the access-token expiry as an RFC 3339 string, or an empty string.
 func GetAccessExpiresAtFromContext(ctx context.Context) string {
 	if value, ok := ctx.Value(accessExpiryKey).(string); ok {
 		return value
@@ -784,6 +801,8 @@ func GetAccessExpiresAtFromContext(ctx context.Context) string {
 	return ""
 }
 
+// GetRefreshExpiresAtFromContext returns the refresh-token expiry as an RFC 3339 string, or an empty string.
+// Without a context value, it estimates the expiry as 14 days after the token issue time.
 func GetRefreshExpiresAtFromContext(ctx context.Context) string {
 	if value, ok := ctx.Value(refreshExpiryKey).(string); ok {
 		return value

@@ -232,6 +232,7 @@ type APIResponse struct {
 	Error *APIError `json:"error"`
 }
 
+// APIError is the client-safe error body: a code, a message, optional details, and the request ID.
 type APIError struct {
 	Code      string           `json:"code"`
 	Message   string           `json:"message"`

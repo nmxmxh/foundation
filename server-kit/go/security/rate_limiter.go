@@ -56,6 +56,8 @@ type RateLimiter struct {
 	shards [rateLimiterShards]rateShard
 }
 
+// NewRateLimiter returns an in-process sliding-window limiter.
+// A limit of zero or less becomes 200, and a window of zero or less becomes one minute.
 func NewRateLimiter(limit int, window time.Duration) *RateLimiter {
 	if limit <= 0 {
 		limit = 200
@@ -79,6 +81,8 @@ func NewRateLimiter(limit int, window time.Duration) *RateLimiter {
 	return rl
 }
 
+// Limit wraps next with the limiter. The key is the request fingerprint.
+// A refused request gets 429 with Retry-After of one bucket width, rounded up to a second.
 func (rl *RateLimiter) Limit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fingerprint := requestFingerprint(r)

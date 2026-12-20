@@ -10,17 +10,25 @@ import (
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/worker"
 )
 
+// LifecycleObservation is what one command produced: its requested event, its terminal event, and its jobs.
 type LifecycleObservation struct {
 	Requested events.Envelope
 	Terminal  events.Envelope
 	Jobs      []worker.Job
 }
 
+// LifecycleOptions adds stricter rules to VerifyCommandLifecycle.
+// RequireIdempotency needs one idempotency key on the request, every job, and the terminal event.
+// RequireTenant needs one organization ID on the request, every job, and the terminal event.
 type LifecycleOptions struct {
 	RequireIdempotency bool
 	RequireTenant      bool
 }
 
+// VerifyCommandLifecycle checks the command lifecycle contract on one observation.
+// The requested event must be valid and end in "requested".
+// Every job and the terminal event must carry the correlation ID of the requested event.
+// The terminal event must have the same domain, action, and version, and end in success or failed.
 func VerifyCommandLifecycle(obs LifecycleObservation, opts LifecycleOptions) error {
 	requested := obs.Requested
 	requested.Normalize()

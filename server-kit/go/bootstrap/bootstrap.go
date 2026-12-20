@@ -411,10 +411,13 @@ type InMemoryRegistry struct {
 	handlers map[string]HandlerFunc
 }
 
+// NewInMemoryRegistry returns an empty handler registry.
 func NewInMemoryRegistry() *InMemoryRegistry {
 	return &InMemoryRegistry{handlers: map[string]HandlerFunc{}}
 }
 
+// Register sets the handler for eventType. The event type must be valid and end with ":requested".
+// A second handler for the same type replaces the first.
 func (r *InMemoryRegistry) Register(eventType string, handler HandlerFunc) error {
 	if handler == nil {
 		return errors.New("handler is required")
@@ -429,6 +432,7 @@ func (r *InMemoryRegistry) Register(eventType string, handler HandlerFunc) error
 	return nil
 }
 
+// Resolve returns the handler for eventType, and reports whether one is registered.
 func (r *InMemoryRegistry) Resolve(eventType string) (HandlerFunc, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

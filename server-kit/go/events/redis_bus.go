@@ -52,6 +52,9 @@ func newBusNodeID() string {
 	return "bus-" + hex.EncodeToString(buf[:])
 }
 
+// NewRedisBus returns a bus that shares events across instances through one Redis pub/sub channel.
+// Defaults: channel "ovasabi:events", 200 recent envelopes, and the default logger.
+// It starts a receive loop. Call Close to stop it.
 func NewRedisBus(client rediskit.Client, channel string, maxRecent int, l logger.Logger) *RedisBus {
 	if strings.TrimSpace(channel) == "" {
 		channel = "ovasabi:events"
@@ -79,6 +82,8 @@ func NewRedisBus(client rediskit.Client, channel string, maxRecent int, l logger
 	return bus
 }
 
+// Publish validates the envelope, delivers it to local subscribers, and sends it to other instances.
+// An instance does not deliver its own envelope twice: it skips the Redis copy.
 func (b *RedisBus) Publish(ctx context.Context, envelope Envelope) error {
 	envelope = envelopeWithContextMetadata(ctx, envelope)
 	envelope.Normalize()
@@ -104,6 +109,7 @@ func (b *RedisBus) Publish(ctx context.Context, envelope Envelope) error {
 	return nil
 }
 
+// Subscribe registers subscriber for event types that match pattern. A nil subscriber is ignored.
 func (b *RedisBus) Subscribe(pattern string, subscriber Subscriber) {
 	if subscriber == nil {
 		return
@@ -113,6 +119,7 @@ func (b *RedisBus) Subscribe(pattern string, subscriber Subscriber) {
 	b.subs.add(pattern, subscriber)
 }
 
+// Recent returns up to limit of the newest envelopes, oldest first. A limit of zero or less returns all kept envelopes.
 func (b *RedisBus) Recent(limit int) []Envelope {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -127,6 +134,7 @@ func (b *RedisBus) Recent(limit int) []Envelope {
 	return out
 }
 
+// Close stops the receive loop, waits for it to end, and closes the Redis client.
 func (b *RedisBus) Close() error {
 	if b == nil {
 		return nil

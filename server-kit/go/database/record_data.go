@@ -13,45 +13,61 @@ import (
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/extension"
 )
 
+// RecordValueKind is the type of a RecordValue.
 type RecordValueKind byte
 
 const (
+	// RecordValueNull is a JSON null, and the zero kind.
 	RecordValueNull RecordValueKind = iota
+	// RecordValueString is a UTF-8 string.
 	RecordValueString
+	// RecordValueBool is a boolean, stored as "true" or "false".
 	RecordValueBool
+	// RecordValueInt is a signed integer in base 10.
 	RecordValueInt
+	// RecordValueUint is an unsigned integer in base 10.
 	RecordValueUint
+	// RecordValueFloat is a float in its shortest exact text form.
 	RecordValueFloat
+	// RecordValueRaw is raw JSON, for arrays, objects, and other types.
 	RecordValueRaw
 )
 
+// RecordValue is one typed field value. Scalars keep their text form in Text, so equality is exact.
+// Raw holds JSON for arrays, objects, and other values.
 type RecordValue struct {
 	Kind RecordValueKind
 	Text string
 	Raw  []byte
 }
 
+// RecordField is one named value of a record.
 type RecordField struct {
 	Name  string
 	Value RecordValue
 }
 
+// RecordData is the field list of a record. Normalize sorts it by name and keeps one field per name.
 type RecordData []RecordField
 
+// RecordFilter matches records whose Field equals Value.
 type RecordFilter struct {
 	Field string
 	Value RecordValue
 }
 
+// RecordQuery selects records: every filter must match. A Limit of zero or less means no limit.
 type RecordQuery struct {
 	Filters []RecordFilter
 	Limit   int
 }
 
+// StringValue returns a string value.
 func StringValue(value string) RecordValue {
 	return RecordValue{Kind: RecordValueString, Text: value}
 }
 
+// BoolValue returns a boolean value.
 func BoolValue(value bool) RecordValue {
 	if value {
 		return RecordValue{Kind: RecordValueBool, Text: "true"}
@@ -59,18 +75,22 @@ func BoolValue(value bool) RecordValue {
 	return RecordValue{Kind: RecordValueBool, Text: "false"}
 }
 
+// IntValue returns a signed integer value.
 func IntValue(value int64) RecordValue {
 	return RecordValue{Kind: RecordValueInt, Text: strconv.FormatInt(value, 10)}
 }
 
+// UintValue returns an unsigned integer value.
 func UintValue(value uint64) RecordValue {
 	return RecordValue{Kind: RecordValueUint, Text: strconv.FormatUint(value, 10)}
 }
 
+// FloatValue returns a float value in the shortest exact text form.
 func FloatValue(value float64) RecordValue {
 	return RecordValue{Kind: RecordValueFloat, Text: strconv.FormatFloat(value, 'g', -1, 64)}
 }
 
+// RawValue returns raw JSON. Empty input gives a null value.
 func RawValue(value []byte) RecordValue {
 	trimmed := bytes.TrimSpace(value)
 	if len(trimmed) == 0 {
@@ -79,6 +99,8 @@ func RawValue(value []byte) RecordValue {
 	return RecordValue{Kind: RecordValueRaw, Raw: append([]byte(nil), trimmed...)}
 }
 
+// RecordValueFromAny converts a Go value. Strings, booleans, integers, and floats keep their kind.
+// Other values are encoded as raw JSON. It reports false only when JSON encoding fails.
 func RecordValueFromAny(value any) (RecordValue, bool) {
 	switch typed := value.(type) {
 	case nil:
@@ -126,6 +148,7 @@ func RecordValueFromAny(value any) (RecordValue, bool) {
 	}
 }
 
+// Clone returns a copy that shares no bytes with v.
 func (v RecordValue) Clone() RecordValue {
 	out := v
 	if len(v.Raw) > 0 {
@@ -134,6 +157,8 @@ func (v RecordValue) Clone() RecordValue {
 	return out
 }
 
+// ScalarIndex returns a kind tag and a canonical text for a scalar value, for index keys.
+// It reports false for null and raw values.
 func (v RecordValue) ScalarIndex() (byte, string, bool) {
 	switch v.Kind {
 	case RecordValueString:
@@ -154,6 +179,8 @@ func (v RecordValue) ScalarIndex() (byte, string, bool) {
 	}
 }
 
+// Equal reports whether two values have the same kind and the same value.
+// Kinds never mix, so IntValue(1) does not equal FloatValue(1) or StringValue("1").
 func (v RecordValue) Equal(other RecordValue) bool {
 	ak, av, aok := v.ScalarIndex()
 	bk, bv, bok := other.ScalarIndex()
@@ -169,6 +196,7 @@ func (v RecordValue) Equal(other RecordValue) bool {
 	return strings.TrimSpace(v.Text) == strings.TrimSpace(other.Text)
 }
 
+// MarshalJSON writes the value as its JSON type: string, number, boolean, null, or the raw JSON.
 func (v RecordValue) MarshalJSON() ([]byte, error) {
 	switch v.Kind {
 	case RecordValueNull:
@@ -199,6 +227,7 @@ func (v RecordValue) MarshalJSON() ([]byte, error) {
 	}
 }
 
+// UnmarshalJSON reads a JSON value and sets the matching kind. Arrays and objects become raw values.
 func (v *RecordValue) UnmarshalJSON(data []byte) error {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -233,6 +262,7 @@ func (v *RecordValue) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// RecordDataFromPairs builds normalized data. Fields with an empty name are dropped; the last duplicate wins.
 func RecordDataFromPairs(pairs ...RecordField) RecordData {
 	if len(pairs) == 0 {
 		return nil
@@ -249,6 +279,7 @@ func RecordDataFromPairs(pairs ...RecordField) RecordData {
 	return out.Normalize()
 }
 
+// Normalize returns a copy sorted by name, with blank names dropped and the last duplicate kept.
 func (d RecordData) Normalize() RecordData {
 	if len(d) == 0 {
 		return nil
@@ -282,6 +313,7 @@ func (d RecordData) Normalize() RecordData {
 	return out
 }
 
+// IsSortedUnique reports whether d is already normalized, so callers can skip Normalize.
 func (d RecordData) IsSortedUnique() bool {
 	previous := ""
 	for _, field := range d {
@@ -298,6 +330,7 @@ func (d RecordData) isSortedUnique() bool {
 	return d.IsSortedUnique()
 }
 
+// Clone returns a deep copy.
 func (d RecordData) Clone() RecordData {
 	if len(d) == 0 {
 		return nil
@@ -309,6 +342,7 @@ func (d RecordData) Clone() RecordData {
 	return out
 }
 
+// Get returns the value of the field named name, and reports whether it exists.
 func (d RecordData) Get(name string) (RecordValue, bool) {
 	name = strings.TrimSpace(name)
 	for _, field := range d {
@@ -319,12 +353,15 @@ func (d RecordData) Get(name string) (RecordValue, bool) {
 	return RecordValue{}, false
 }
 
+// With returns a normalized copy with name set to value. d is not changed.
 func (d RecordData) With(name string, value RecordValue) RecordData {
 	out := d.Clone()
 	out = append(out, RecordField{Name: name, Value: value.Clone()})
 	return out.Normalize()
 }
 
+// Merge returns a normalized copy of d with each field of patch set on it. Patch values win.
+// A field in d that patch does not name is kept.
 func (d RecordData) Merge(patch RecordData) RecordData {
 	base := d.Normalize()
 	overrides := patch.Normalize()
@@ -363,6 +400,7 @@ func (d RecordData) Merge(patch RecordData) RecordData {
 	return out
 }
 
+// Matches reports whether every filter matches a field of d. No filters match all data.
 func (d RecordData) Matches(filters []RecordFilter) bool {
 	for _, filter := range filters {
 		actual, ok := d.Get(filter.Field)
@@ -373,6 +411,7 @@ func (d RecordData) Matches(filters []RecordFilter) bool {
 	return true
 }
 
+// MarshalJSON writes the data as one JSON object in name order. Empty data is {}.
 func (d RecordData) MarshalJSON() ([]byte, error) {
 	if len(d) == 0 {
 		return []byte("{}"), nil
@@ -395,6 +434,7 @@ func (d RecordData) MarshalJSON() ([]byte, error) {
 	return b.Bytes(), nil
 }
 
+// UnmarshalJSON reads one JSON object. Null gives nil data. Any other JSON type is an error.
 func (d *RecordData) UnmarshalJSON(data []byte) error {
 	trimmed := extension.TrimJSONSpace(data)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -462,6 +502,7 @@ func recordValueFromExtension(value extension.Value) (RecordValue, error) {
 	}
 }
 
+// Normalize sorts filters by field, drops blank fields, and keeps the last filter per field.
 func (q RecordQuery) Normalize() RecordQuery {
 	q.Filters = normalizeRecordFilters(q.Filters)
 	return q

@@ -40,11 +40,13 @@ func logSanitized(err error, status int, kind Kind, opts ResponseOptions) {
 	)
 }
 
+// Response is the JSON error body that clients receive.
 type Response struct {
 	State string   `json:"state"`
 	Error APIError `json:"error"`
 }
 
+// APIError is the client-safe error. It never holds the cause.
 type APIError struct {
 	Kind          string           `json:"kind"`
 	Code          string           `json:"code"`
@@ -55,6 +57,8 @@ type APIError struct {
 	Details       extension.Object `json:"details,omitempty"`
 }
 
+// ResponseOptions sets the status, event type, correlation ID, and details of an error body.
+// A zero Status means HTTPStatus of the error.
 type ResponseOptions struct {
 	Status        int
 	EventType     string
@@ -62,6 +66,7 @@ type ResponseOptions struct {
 	Details       extension.Object
 }
 
+// Body builds the client-safe error body and logs the sanitized error.
 func Body(err error, opts ResponseOptions) Response {
 	status := opts.Status
 	if status <= 0 {
@@ -86,6 +91,7 @@ func Body(err error, opts ResponseOptions) Response {
 	}
 }
 
+// WriteHTTP writes the error body as JSON and returns the status it wrote.
 func WriteHTTP(w http.ResponseWriter, err error, opts ResponseOptions) int {
 	if w == nil {
 		return 0

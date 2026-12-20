@@ -30,8 +30,11 @@ type RoleTemplate struct {
 }
 
 const (
-	PermissionView  = "view"
+	// PermissionView allows reads. A write or admin grant in the same domain also gives view.
+	PermissionView = "view"
+	// PermissionWrite allows changes. An admin grant in the same domain also gives write.
 	PermissionWrite = "write"
+	// PermissionAdmin allows management. Only an admin grant or "*" gives it.
 	PermissionAdmin = "admin"
 )
 
@@ -43,6 +46,7 @@ type Authorizer struct {
 	mu        sync.RWMutex // private: an embedded mutex would export Lock and Unlock
 }
 
+// NewAuthorizer indexes the role templates. With no templates, it uses DefaultRoleTemplates.
 func NewAuthorizer(templates []RoleTemplate) *Authorizer {
 	if len(templates) == 0 {
 		templates = DefaultRoleTemplates()
@@ -108,6 +112,7 @@ func NewAuthorizer(templates []RoleTemplate) *Authorizer {
 	}
 }
 
+// DefaultRoleTemplates returns one admin role with the wildcard capability.
 func DefaultRoleTemplates() []RoleTemplate {
 	return []RoleTemplate{
 		{
@@ -199,6 +204,8 @@ func (a *Authorizer) RegisterCapability(capability string) (CapabilityMask, bool
 	return bit, true
 }
 
+// Can reports whether role, or a direct capability, grants capability exactly.
+// With no direct capabilities it checks a precomputed role bit mask first.
 func (a *Authorizer) Can(role, capability string, directCapabilities []string) bool {
 	if a != nil && len(directCapabilities) == 0 && role != "" {
 		a.mu.RLock()
@@ -212,6 +219,9 @@ func (a *Authorizer) Can(role, capability string, directCapabilities []string) b
 	return a.CanAccess(role, capability, "", directCapabilities)
 }
 
+// CanAccess reports whether a direct capability or the role grants capability at permission.
+// An exact capability match always grants. Otherwise a "<domain>.<permission>" grant or "*" is needed.
+// An empty role or capability is always refused.
 func (a *Authorizer) CanAccess(role, capability, permission string, directCapabilities []string) bool {
 	role = strings.TrimSpace(role)
 	capability = strings.TrimSpace(capability)
@@ -241,10 +251,13 @@ func (a *Authorizer) CanAccess(role, capability, permission string, directCapabi
 	return false
 }
 
+// Require returns a Forbidden error unless the caller in ctx has capability exactly.
 func (a *Authorizer) Require(ctx context.Context, capability string) error {
 	return a.RequireAccess(ctx, capability, "")
 }
 
+// RequireAccess returns a Forbidden error unless the caller in ctx has capability at permission.
+// The role and capabilities come from the authenticated context, never from the request body.
 func (a *Authorizer) RequireAccess(ctx context.Context, capability, permission string) error {
 	role := GetRoleFromContext(ctx)
 	capabilities := GetCapabilitiesFromContext(ctx)
@@ -254,6 +267,7 @@ func (a *Authorizer) RequireAccess(ctx context.Context, capability, permission s
 	return nil
 }
 
+// RequireAny returns nil when the caller in ctx has one of capabilities, else a Forbidden error.
 func (a *Authorizer) RequireAny(ctx context.Context, capabilities ...string) error {
 	role := GetRoleFromContext(ctx)
 	granted := GetCapabilitiesFromContext(ctx)
@@ -313,6 +327,8 @@ func grantsAccess(granted, capability, permission string) bool {
 	}
 }
 
+// CapabilityFromEvent maps an event type such as "order:create:requested" to the capability "order.create".
+// It returns an empty string when the domain or the action is missing.
 func CapabilityFromEvent(eventType string) string {
 	parts := strings.Split(strings.TrimSpace(eventType), ":")
 	if len(parts) < 2 {
@@ -326,6 +342,8 @@ func CapabilityFromEvent(eventType string) string {
 	return domain + "." + action
 }
 
+// PermissionFromEvent returns PermissionView for read actions (get_, list_, preview_, read_, ping).
+// It returns PermissionWrite for all other actions.
 func PermissionFromEvent(eventType string) string {
 	parts := strings.Split(strings.TrimSpace(eventType), ":")
 	if len(parts) < 2 {
@@ -348,6 +366,7 @@ func PermissionFromEvent(eventType string) string {
 	return PermissionWrite
 }
 
+// NormalizePermission returns a known permission in lower case. An unknown permission becomes PermissionWrite.
 func NormalizePermission(permission string) string {
 	permission = strings.ToLower(strings.TrimSpace(permission))
 	switch permission {

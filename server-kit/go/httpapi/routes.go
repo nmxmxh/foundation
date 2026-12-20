@@ -22,6 +22,7 @@ type staticScaffoldResponse struct {
 // RouteOption mutates HTTP route metadata for docs/runtime wiring.
 type RouteOption func(*registry.HTTPRoute)
 
+// WithRequiredQueryParams rejects a request that is missing any of these query parameters.
 func WithRequiredQueryParams(params ...string) RouteOption {
 	normalized := dedupeNonEmpty(params)
 	return func(route *registry.HTTPRoute) {
@@ -29,6 +30,7 @@ func WithRequiredQueryParams(params ...string) RouteOption {
 	}
 }
 
+// WithAnyOfQueryParams rejects a request that has none of these query parameters.
 func WithAnyOfQueryParams(params ...string) RouteOption {
 	normalized := dedupeNonEmpty(params)
 	return func(route *registry.HTTPRoute) {
@@ -39,6 +41,7 @@ func WithAnyOfQueryParams(params ...string) RouteOption {
 	}
 }
 
+// WithRequiredCapability sets the capability the caller must hold. It replaces the capability from the event type.
 func WithRequiredCapability(capability string) RouteOption {
 	capability = strings.TrimSpace(capability)
 	return func(route *registry.HTTPRoute) {
@@ -46,6 +49,7 @@ func WithRequiredCapability(capability string) RouteOption {
 	}
 }
 
+// WithPermission sets the permission level the caller must hold. An unknown value becomes write.
 func WithPermission(permission string) RouteOption {
 	permission = security.NormalizePermission(permission)
 	return func(route *registry.HTTPRoute) {
@@ -53,6 +57,7 @@ func WithPermission(permission string) RouteOption {
 	}
 }
 
+// WithRBAC sets the required capability and permission together.
 func WithRBAC(capability, permission string) RouteOption {
 	return func(route *registry.HTTPRoute) {
 		WithRequiredCapability(capability)(route)
@@ -60,18 +65,21 @@ func WithRBAC(capability, permission string) RouteOption {
 	}
 }
 
+// WithRawBody passes the raw request body to the handler, for example to verify a webhook signature.
 func WithRawBody() RouteOption {
 	return func(route *registry.HTTPRoute) {
 		route.IncludeRawBody = true
 	}
 }
 
+// WithStreaming marks the route as a streaming response.
 func WithStreaming() RouteOption {
 	return func(route *registry.HTTPRoute) {
 		route.IsStreaming = true
 	}
 }
 
+// WithRequestHeaders copies these request headers into the dispatched payload.
 func WithRequestHeaders(headers ...string) RouteOption {
 	normalized := dedupeNonEmpty(headers)
 	return func(route *registry.HTTPRoute) {
@@ -79,6 +87,7 @@ func WithRequestHeaders(headers ...string) RouteOption {
 	}
 }
 
+// WithStaticObject adds fixed fields to every dispatched payload. Blank keys are ignored.
 func WithStaticObject(payload extension.Object) RouteOption {
 	return func(route *registry.HTTPRoute) {
 		if payload == nil {
@@ -97,6 +106,7 @@ func WithStaticObject(payload extension.Object) RouteOption {
 	}
 }
 
+// WithMetadataObject adds fixed fields to the route metadata. Blank keys are ignored.
 func WithMetadataObject(values extension.Object) RouteOption {
 	return func(route *registry.HTTPRoute) {
 		if values == nil {
@@ -115,6 +125,7 @@ func WithMetadataObject(values extension.Object) RouteOption {
 	}
 }
 
+// WithTags adds documentation tags to the route.
 func WithTags(tags ...string) RouteOption {
 	normalized := dedupeNonEmpty(tags)
 	return func(route *registry.HTTPRoute) {
@@ -122,12 +133,16 @@ func WithTags(tags ...string) RouteOption {
 	}
 }
 
+// WithPublic marks the route as public: it needs no authenticated subject.
+// WARNING: A public route skips authentication. Use it only for data that anyone may read or send.
 func WithPublic() RouteOption {
 	return func(route *registry.HTTPRoute) {
 		route.IsPublic = true
 	}
 }
 
+// MakeEventRoute builds a route that dispatches an event.
+// Without options, the capability and permission come from the event type.
 func MakeEventRoute(method, path, eventType, description, requestSchema, responseSchema string, opts ...RouteOption) registry.HTTPRoute {
 	route := registry.HTTPRoute{
 		Method:         strings.ToUpper(strings.TrimSpace(method)),

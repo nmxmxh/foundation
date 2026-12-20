@@ -21,10 +21,14 @@ import (
 )
 
 const (
-	PayloadEncodingJSON     = "json"
+	// PayloadEncodingJSON marks a JSON object payload. It is the default.
+	PayloadEncodingJSON = "json"
+	// PayloadEncodingProtobuf marks a protobuf payload in PayloadBytes.
 	PayloadEncodingProtobuf = "protobuf"
-	PayloadEncodingCapnp    = "capnp"
-	PayloadEncodingBinary   = "binary"
+	// PayloadEncodingCapnp marks a Cap'n Proto payload in PayloadBytes.
+	PayloadEncodingCapnp = "capnp"
+	// PayloadEncodingBinary marks an opaque binary payload in PayloadBytes.
+	PayloadEncodingBinary = "binary"
 
 	maxInternCacheEntries = 2048
 	maxInternStringLength = 256
@@ -54,6 +58,9 @@ func internString(s string) string {
 	return s
 }
 
+// Envelope is one event on the bus: type, payload, metadata, and correlation ID.
+// A decoded envelope can hold its payload and metadata in encoded form until first use.
+// Call MaterializePayload and MaterializeMetadata before you read Payload or Metadata directly.
 type Envelope struct {
 	ID              string           `json:"id,omitempty"`
 	EventType       string           `json:"event_type"`
@@ -69,6 +76,8 @@ type Envelope struct {
 	lazyMetadata *foundationpb.Metadata `json:"-"`
 }
 
+// MaterializeMetadata decodes metadata that was kept in wire form during decode.
+// It does nothing when Metadata is already set. Call it before you read Metadata directly.
 func (e *Envelope) MaterializeMetadata() error {
 	if e == nil || e.Metadata != nil {
 		return nil
@@ -86,6 +95,8 @@ func (e *Envelope) MaterializeMetadata() error {
 	return nil
 }
 
+// Validate checks the event type, the correlation ID, and the metadata tokens.
+// The envelope must have a correlation ID, and a metadata correlation ID must match it.
 func (e *Envelope) Validate() error {
 	if err := ValidateEventType(e.EventType); err != nil {
 		return err
@@ -295,6 +306,7 @@ type envelopeJSON struct {
 	PayloadEncoding string           `json:"payload_encoding"`
 }
 
+// ToBinary encodes the envelope as a foundation.v1.EventEnvelope protobuf message.
 func (e Envelope) ToBinary() ([]byte, error) {
 	msg, err := encodeEnvelopeProto(e)
 	if err != nil {
@@ -633,6 +645,7 @@ func (s *jsonFieldScanner) consume(ch byte) bool {
 	return true
 }
 
+// FromBinary decodes a protobuf envelope. The payload and metadata stay encoded until they are materialized.
 func FromBinary(data []byte) (Envelope, error) {
 	message := &foundationpb.EventEnvelope{}
 	if err := proto.Unmarshal(data, message); err != nil {
@@ -658,6 +671,8 @@ func FromBinary(data []byte) (Envelope, error) {
 	return env, nil
 }
 
+// MaterializePayload decodes a JSON payload from PayloadBytes into Payload.
+// It does nothing for other encodings, or when Payload is already set.
 func (e *Envelope) MaterializePayload() error {
 	if e == nil || e.Payload != nil {
 		return nil
@@ -677,6 +692,7 @@ func (e *Envelope) MaterializePayload() error {
 	return nil
 }
 
+// Decode reads a protobuf envelope, and falls back to JSON when protobuf decoding fails.
 func Decode(data []byte) (Envelope, error) {
 	if env, err := FromBinary(data); err == nil {
 		return env, nil
@@ -730,6 +746,7 @@ type Batch struct {
 	Envelopes []Envelope `json:"envelopes"`
 }
 
+// ToBinary encodes the batch as one foundation.v1.EventBatch protobuf message.
 func (b Batch) ToBinary() ([]byte, error) {
 	batch := &foundationpb.EventBatch{
 		Envelopes: make([]*foundationpb.EventEnvelope, len(b.Envelopes)),
@@ -768,6 +785,7 @@ func (b Batch) ToBinaryWithArena(arena *scratch.Arena) ([]byte, error) {
 	return proto.MarshalOptions{}.MarshalAppend(buf, batch)
 }
 
+// FromBatchBinary decodes a protobuf batch. Each payload stays encoded until it is materialized.
 func FromBatchBinary(data []byte) (Batch, error) {
 	message := &foundationpb.EventBatch{}
 	if err := proto.Unmarshal(data, message); err != nil {

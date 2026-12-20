@@ -53,6 +53,7 @@ type registeredMethod struct {
 	requestPool  *sync.Pool
 }
 
+// DispatchInput is one request for DispatchInput: the payload as an object or as encoded bytes, and its metadata.
 type DispatchInput struct {
 	Payload extension.Object
 	// PayloadBytes is borrowed. On HTTP it can point into the request scratch arena,
@@ -64,6 +65,7 @@ type DispatchInput struct {
 	Metadata         extension.Object
 }
 
+// DispatchResult is the handler output: an object, encoded bytes, or a stream for a streaming route.
 type DispatchResult struct {
 	Payload         extension.Object
 	PayloadBytes    []byte
@@ -71,6 +73,7 @@ type DispatchResult struct {
 	Stream          any
 }
 
+// MetricsSnapshot reports registry load: handlers, dispatch workers, unknown event count, and payload queue use.
 type MetricsSnapshot struct {
 	RegisteredHandlers   uint64 `json:"registered_handlers"`
 	DispatchWorkers      int    `json:"dispatch_workers"`
@@ -95,6 +98,8 @@ type ServiceRegistry struct {
 	payloadCh       chan []byte // set by Listen for metrics visibility
 }
 
+// Options configures NewWithOptions. DispatchWorkers of zero or less becomes 1.
+// Intelligence, when set, extracts signals into metadata before each dispatch.
 type Options struct {
 	DispatchWorkers int
 	Intelligence    *intelligence.Injector
@@ -125,6 +130,7 @@ func NewWithOptions(redisClient redis.Client, gh *graceful.Handler, l logger.Log
 	}
 }
 
+// Register adds an untyped handler with the default limits: 64 concurrent calls and a 250 ms acquire timeout.
 func (r *ServiceRegistry) Register(eventType string, handler bootstrap.HandlerFunc) error {
 	return r.RegisterWithOptions(eventType, handler, ConcurrencyOptions{
 		MaxConcurrent:  64,
@@ -133,6 +139,9 @@ func (r *ServiceRegistry) Register(eventType string, handler bootstrap.HandlerFu
 	})
 }
 
+// RegisterWithOptions adds an untyped handler with its own concurrency limits.
+// The event type must be valid and end with ":requested".
+// A second registration for the same event type returns ErrDuplicateEventType.
 func (r *ServiceRegistry) RegisterWithOptions(eventType string, handler bootstrap.HandlerFunc, opts ConcurrencyOptions) error {
 	if strings.TrimSpace(eventType) == "" {
 		return errors.New("event_type is required")
@@ -188,6 +197,8 @@ func (r *ServiceRegistry) claim(eventType, kind string) error {
 		ErrDuplicateEventType, eventType, existingKind, kind)
 }
 
+// RegisterTypedWithOptions adds a protobuf handler. binding decodes requests and encodes responses.
+// The rules of RegisterWithOptions apply, and the binding must be valid.
 func (r *ServiceRegistry) RegisterTypedWithOptions(eventType string, binding protoapi.Binding, handler bootstrap.TypedHandlerFunc, opts ConcurrencyOptions) error {
 	if strings.TrimSpace(eventType) == "" {
 		return errors.New("event_type is required")
@@ -437,6 +448,7 @@ func (r *ServiceRegistry) dispatchEnvelope(ctx context.Context, payload []byte) 
 	}
 }
 
+// MetricsSnapshot returns the current registry load.
 func (r *ServiceRegistry) MetricsSnapshot() MetricsSnapshot {
 	r.mu.RLock()
 	registered := len(r.methods)
@@ -455,6 +467,8 @@ func (r *ServiceRegistry) MetricsSnapshot() MetricsSnapshot {
 	}
 }
 
+// DispatchInput runs the handler for eventType. It reports false when no handler is registered.
+// The metadata goes into ctx first, so the handler reads it with metadata.FromContext.
 func (r *ServiceRegistry) DispatchInput(ctx context.Context, eventType string, input DispatchInput) (DispatchResult, bool, error) {
 	if err := eventcontract.ValidateEventType(eventType); err != nil {
 		return DispatchResult{}, false, err
@@ -546,6 +560,7 @@ func (r *ServiceRegistry) DispatchInput(ctx context.Context, eventType string, i
 	return result, true, nil
 }
 
+// RegisteredEventTypes returns the registered event types, in no fixed order.
 func (r *ServiceRegistry) RegisteredEventTypes() []string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

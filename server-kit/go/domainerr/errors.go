@@ -10,14 +10,22 @@ import (
 type Kind string
 
 const (
-	KindValidation   Kind = "validation"
-	KindConflict     Kind = "conflict"
-	KindNotFound     Kind = "not_found"
+	// KindValidation is bad input. HTTP 400.
+	KindValidation Kind = "validation"
+	// KindConflict is a state conflict, such as a duplicate or a stale version. HTTP 409.
+	KindConflict Kind = "conflict"
+	// KindNotFound is a missing object. HTTP 404.
+	KindNotFound Kind = "not_found"
+	// KindUnauthorized is a missing or bad identity. HTTP 401.
 	KindUnauthorized Kind = "unauthorized"
-	KindForbidden    Kind = "forbidden"
-	KindRateLimited  Kind = "rate_limited"
-	KindUnavailable  Kind = "unavailable"
-	KindInternal     Kind = "internal"
+	// KindForbidden is a known identity without the needed capability. HTTP 403.
+	KindForbidden Kind = "forbidden"
+	// KindRateLimited is a refused request over a rate limit. HTTP 429.
+	KindRateLimited Kind = "rate_limited"
+	// KindUnavailable is a dependency that is down or overloaded. HTTP 503.
+	KindUnavailable Kind = "unavailable"
+	// KindInternal is an unexpected failure. HTTP 500. It is the default kind.
+	KindInternal Kind = "internal"
 )
 
 // Error is a typed domain error used across services and transport layers.
@@ -28,6 +36,7 @@ type Error struct {
 	Cause   error
 }
 
+// Error returns the message, or "operation failed" when it is blank. The cause is not included.
 func (e *Error) Error() string {
 	if e == nil {
 		return ""
@@ -39,6 +48,7 @@ func (e *Error) Error() string {
 	return msg
 }
 
+// Unwrap returns the cause, so errors.Is and errors.As can reach it.
 func (e *Error) Unwrap() error {
 	if e == nil {
 		return nil
@@ -46,6 +56,7 @@ func (e *Error) Unwrap() error {
 	return e.Cause
 }
 
+// Is matches a target *Error by kind and code. A blank kind or code in target matches any value.
 func (e *Error) Is(target error) bool {
 	typed, ok := target.(*Error)
 	if !ok || typed == nil {
@@ -60,6 +71,7 @@ func (e *Error) Is(target error) bool {
 	return true
 }
 
+// New returns a typed error. A blank kind, code, or message gets a safe default.
 func New(kind Kind, code, message string, cause error) *Error {
 	if kind == "" {
 		kind = KindInternal
@@ -78,38 +90,47 @@ func New(kind Kind, code, message string, cause error) *Error {
 	}
 }
 
+// Validation returns a KindValidation error. HTTPStatus maps it to 400.
 func Validation(code, message string) *Error {
 	return New(KindValidation, code, message, nil)
 }
 
+// Conflict returns a KindConflict error. HTTPStatus maps it to 409.
 func Conflict(code, message string) *Error {
 	return New(KindConflict, code, message, nil)
 }
 
+// NotFound returns a KindNotFound error. HTTPStatus maps it to 404.
 func NotFound(code, message string) *Error {
 	return New(KindNotFound, code, message, nil)
 }
 
+// Unauthorized returns a KindUnauthorized error. HTTPStatus maps it to 401.
 func Unauthorized(code, message string) *Error {
 	return New(KindUnauthorized, code, message, nil)
 }
 
+// Forbidden returns a KindForbidden error. HTTPStatus maps it to 403.
 func Forbidden(code, message string) *Error {
 	return New(KindForbidden, code, message, nil)
 }
 
+// RateLimited returns a KindRateLimited error. HTTPStatus maps it to 429.
 func RateLimited(code, message string) *Error {
 	return New(KindRateLimited, code, message, nil)
 }
 
+// Unavailable returns a KindUnavailable error. HTTPStatus maps it to 503.
 func Unavailable(code, message string) *Error {
 	return New(KindUnavailable, code, message, nil)
 }
 
+// Internal returns a KindInternal error. HTTPStatus maps it to 500.
 func Internal(code, message string) *Error {
 	return New(KindInternal, code, message, nil)
 }
 
+// KindOf returns the kind of the first typed error in the chain, or KindInternal.
 func KindOf(err error) Kind {
 	var typed *Error
 	if errors.As(err, &typed) && typed != nil && typed.Kind != "" {
@@ -118,6 +139,7 @@ func KindOf(err error) Kind {
 	return KindInternal
 }
 
+// CodeOf returns the code of the first typed error in the chain, or "unknown_error".
 func CodeOf(err error) string {
 	var typed *Error
 	if errors.As(err, &typed) && typed != nil {
@@ -128,6 +150,7 @@ func CodeOf(err error) string {
 	return "unknown_error"
 }
 
+// MessageOf returns the error text, else fallback, else "operation failed".
 func MessageOf(err error, fallback string) string {
 	if err != nil {
 		msg := strings.TrimSpace(err.Error())
@@ -141,6 +164,7 @@ func MessageOf(err error, fallback string) string {
 	return "operation failed"
 }
 
+// HTTPStatus maps the error kind to an HTTP status. An untyped error gives 500.
 func HTTPStatus(err error) int {
 	switch KindOf(err) {
 	case KindValidation:

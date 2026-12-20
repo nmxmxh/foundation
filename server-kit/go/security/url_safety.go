@@ -14,9 +14,12 @@ import (
 )
 
 var (
-	ErrUnsafeURL          = errors.New("unsafe url")
+	// ErrUnsafeURL reports a URL that fails redirect or outbound checks: control characters, userinfo, or a host not allowed.
+	ErrUnsafeURL = errors.New("unsafe url")
+	// ErrDuplicateParameter reports a query parameter given more than once, a sign of parameter pollution.
 	ErrDuplicateParameter = errors.New("duplicate query parameter")
-	ErrUnsafePath         = errors.New("unsafe path")
+	// ErrUnsafePath reports a path that is absolute, has control characters, or leaves the root directory.
+	ErrUnsafePath = errors.New("unsafe path")
 )
 
 // IPResolver resolves a hostname to IP addresses for outbound URL validation.

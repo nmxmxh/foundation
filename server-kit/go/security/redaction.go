@@ -27,6 +27,8 @@ var telemetrySensitiveKeys = map[string]struct{}{
 	"webhook_secret": {},
 }
 
+// HashIdentifier returns the first 8 bytes of the SHA-256 of the trimmed value, as 16 hex characters.
+// Use it to log or correlate an identifier without its raw value. An empty value gives an empty string.
 func HashIdentifier(raw string) string {
 	return prefixedHashIdentifier("", raw)
 }
@@ -60,10 +62,13 @@ func hashIdentifierBytes(raw string) ([8]byte, bool) {
 	return prefix, true
 }
 
+// RedactSecret returns "redacted:" plus HashIdentifier of the value. Equal secrets give equal output.
 func RedactSecret(raw string) string {
 	return prefixedHashIdentifier("redacted:", raw)
 }
 
+// LooksLikeJWT reports whether the value has three non-empty, dot-separated parts.
+// It does not verify the token.
 func LooksLikeJWT(raw string) bool {
 	parts := strings.Split(strings.TrimSpace(raw), ".")
 	if len(parts) != 3 {
@@ -77,6 +82,7 @@ func LooksLikeJWT(raw string) bool {
 	return true
 }
 
+// SanitizeSessionIdentifier keeps a "session_" ID and redacts a value that looks like a JWT.
 func SanitizeSessionIdentifier(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -91,6 +97,8 @@ func SanitizeSessionIdentifier(raw string) string {
 	return trimmed
 }
 
+// SanitizeTelemetryValue redacts sensitive strings in maps, slices, and strings before they go to telemetry.
+// keyHint is the field name. It decides which strings are sensitive.
 func SanitizeTelemetryValue(value any, keyHint string) any {
 	switch typed := value.(type) {
 	case map[string]any:

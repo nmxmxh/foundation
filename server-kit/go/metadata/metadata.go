@@ -19,9 +19,13 @@ import (
 )
 
 const (
-	MaxTags           = 64
-	MaxTagLength      = 96
-	MaxCategories     = 32
+	// MaxTags is the most tags NormalizeTags keeps.
+	MaxTags = 64
+	// MaxTagLength is the longest tag in bytes, namespace included.
+	MaxTagLength = 96
+	// MaxCategories is the most categories NormalizeCategories keeps.
+	MaxCategories = 32
+	// MaxCategoryLength is the longest category in bytes.
 	MaxCategoryLength = 64
 )
 
@@ -41,6 +45,7 @@ var unsafeMetadataTagFragments = []string{
 	"token",
 }
 
+// GlobalContext holds who and where a request came from: user, session, source, device, and related fields.
 type GlobalContext struct {
 	// UserID is the authenticated JWT subject (the token's external subject id,
 	// e.g. "user_<hash>"), not a database primary key. It must never be cast to
@@ -58,11 +63,14 @@ type GlobalContext struct {
 	UserAgent      string `json:"user_agent,omitempty"`
 }
 
+// ValidityPeriod is the time range in which a fact is valid, as RFC 3339 strings.
 type ValidityPeriod struct {
 	EffectiveFrom string `json:"effective_from,omitempty"`
 	EffectiveTo   string `json:"effective_to,omitempty"`
 }
 
+// EnvelopeMetadata is the metadata that travels with every envelope, event, and request.
+// Read its fields through the accessors in this package, never by map key.
 type EnvelopeMetadata struct {
 	GlobalContext     *GlobalContext    `json:"global_context,omitempty"`
 	Tags              []string          `json:"tags,omitempty"`
@@ -124,6 +132,7 @@ func New() EnvelopeMetadata {
 	}
 }
 
+// NewCorrelationID returns "corr_<UTC time>_<16 hex chars>". Without random bytes it omits the hex part.
 func NewCorrelationID() string {
 	now := time.Now().UTC().Format("20060102T150405.000000000")
 	var random [8]byte
@@ -135,6 +144,8 @@ func NewCorrelationID() string {
 	return "corr_" + now
 }
 
+// EnsureCorrelation sets and returns a correlation ID: the first non-blank candidate, else the current one, else a new one.
+// An empty RequestID gets the same value. On a nil receiver it only returns the value.
 func (m *EnvelopeMetadata) EnsureCorrelation(candidates ...string) string {
 	if m == nil {
 		for _, candidate := range candidates {
@@ -167,10 +178,12 @@ func (m *EnvelopeMetadata) EnsureCorrelation(candidates ...string) string {
 	return m.CorrelationID
 }
 
+// IntoContext returns ctx with md attached. FromContext reads it back.
 func IntoContext(ctx context.Context, md EnvelopeMetadata) context.Context {
 	return context.WithValue(ctx, metadataKey, md)
 }
 
+// FromContext returns the metadata in ctx, or new empty metadata when ctx has none.
 func FromContext(ctx context.Context) EnvelopeMetadata {
 	value, ok := FromContextOK(ctx)
 	if !ok {
@@ -179,6 +192,7 @@ func FromContext(ctx context.Context) EnvelopeMetadata {
 	return value
 }
 
+// FromContextOK returns the metadata in ctx and reports whether ctx had any.
 func FromContextOK(ctx context.Context) (EnvelopeMetadata, bool) {
 	if ctx == nil {
 		return EnvelopeMetadata{}, false
@@ -196,14 +210,17 @@ func FromContextOK(ctx context.Context) (EnvelopeMetadata, bool) {
 	return value, true
 }
 
+// NewContext parses a raw map into metadata and returns ctx with it attached.
 func NewContext(ctx context.Context, raw map[string]any) context.Context {
 	return IntoContext(ctx, FromMap(raw))
 }
 
+// NewContextObject parses an extension object into metadata and returns ctx with it attached.
 func NewContextObject(ctx context.Context, raw extension.Object) context.Context {
 	return IntoContext(ctx, FromObject(raw))
 }
 
+// FromContextMap returns the metadata in ctx as a map, with each overlay merged on top in order.
 func FromContextMap(ctx context.Context, overlays ...map[string]any) map[string]any {
 	base := FromContext(ctx).ToObject()
 	typedOverlays := make([]extension.Object, 0, len(overlays))
@@ -213,11 +230,13 @@ func FromContextMap(ctx context.Context, overlays ...map[string]any) map[string]
 	return MergeObjects(base, typedOverlays...).InterfaceMap()
 }
 
+// FromContextObject returns the metadata in ctx as an object, with each overlay merged on top in order.
 func FromContextObject(ctx context.Context, overlays ...extension.Object) extension.Object {
 	base := FromContext(ctx).ToObject()
 	return MergeObjects(base, overlays...)
 }
 
+// MergeMaps merges overlays onto base in order. Blank strings do not replace values. Tag and category lists are unioned.
 func MergeMaps(base map[string]any, overlays ...map[string]any) map[string]any {
 	typedOverlays := make([]extension.Object, 0, len(overlays))
 	for _, overlay := range overlays {
@@ -226,6 +245,8 @@ func MergeMaps(base map[string]any, overlays ...map[string]any) map[string]any {
 	return MergeObjects(objectFromRawMap(base), typedOverlays...).InterfaceMap()
 }
 
+// MergeObjects merges overlays onto a copy of base in order. Blank strings do not replace values.
+// Tag and category lists are unioned. base is not changed.
 func MergeObjects(base extension.Object, overlays ...extension.Object) extension.Object {
 	merged := base.Clone()
 	for _, overlay := range overlays {
@@ -247,6 +268,7 @@ func MergeObjects(base extension.Object, overlays ...extension.Object) extension
 	return FromObject(merged).ToObject()
 }
 
+// BuildTag returns the tag "namespace:value" after normalization. It reports false when the result is not a safe tag.
 func BuildTag(namespace, value string) (string, bool) {
 	namespace = normalizeTagPart(namespace, 24)
 	value = normalizeTagPart(value, MaxTagLength-len(namespace)-1)
@@ -256,6 +278,7 @@ func BuildTag(namespace, value string) (string, bool) {
 	return NormalizeTag(namespace + ":" + value)
 }
 
+// NormalizeTag returns the tag in canonical form. It reports false for an empty tag or one with unsafe content.
 func NormalizeTag(tag string) (string, bool) {
 	normalized := normalizeTagPart(tag, MaxTagLength)
 	if !isTagToken(normalized) || containsUnsafeTagFragment(normalized) {
@@ -264,18 +287,22 @@ func NormalizeTag(tag string) (string, bool) {
 	return normalized, true
 }
 
+// NormalizeTags returns at most MaxTags unique, normalized tags. It drops tags that look like secrets.
 func NormalizeTags(tags []string) []string {
 	return normalizeStringSet(tags, MaxTags, MaxTagLength, true)
 }
 
+// NormalizeCategories returns at most MaxCategories unique, normalized categories.
 func NormalizeCategories(categories []string) []string {
 	return normalizeStringSet(categories, MaxCategories, MaxCategoryLength, false)
 }
 
+// FromMap parses a raw map into metadata. It accepts snake_case and camelCase keys.
 func FromMap(raw map[string]any) EnvelopeMetadata {
 	return FromObject(objectFromRawMap(raw))
 }
 
+// FromObject parses an extension object into metadata. It accepts snake_case and camelCase keys.
 func FromObject(raw extension.Object) EnvelopeMetadata {
 	md := New()
 	if raw == nil {
@@ -660,10 +687,12 @@ func objectFromRawMap(raw map[string]any) extension.Object {
 	return object
 }
 
+// ToMap returns the metadata as a plain map, for JSON and log encoders.
 func (m EnvelopeMetadata) ToMap() map[string]any {
 	return m.ToObject().InterfaceMap()
 }
 
+// ToObject returns the metadata as an extension.Object. Empty fields are left out.
 func (m EnvelopeMetadata) ToObject() extension.Object {
 	// An ingress envelope lands 4-6 keys here, so this fits one bucket either
 	// way; the hint documents the expected width and keeps a caller that adds a
@@ -687,6 +716,8 @@ func PrepareForEmit(ctx context.Context, raw map[string]any) map[string]any {
 	return PrepareObjectForEmit(ctx, objectFromRawMap(raw)).InterfaceMap()
 }
 
+// PrepareObjectForEmit merges raw onto the metadata in ctx for an outgoing event.
+// It fills correlation_id from the global context when the merge has none.
 func PrepareObjectForEmit(ctx context.Context, raw extension.Object) extension.Object {
 	md := FromContext(ctx)
 	emitted := MergeObjects(md.ToObject(), raw)
@@ -784,6 +815,8 @@ func setObjectString(target extension.Object, key, value string) {
 	}
 }
 
+// NormalizeCorrelation sets the trimmed correlationID, or keeps the current one when it is blank. It returns the result.
+// Unlike EnsureCorrelation, it never creates a new ID.
 func (m *EnvelopeMetadata) NormalizeCorrelation(correlationID string) string {
 	if m == nil {
 		return strings.TrimSpace(correlationID)
@@ -797,6 +830,8 @@ func (m *EnvelopeMetadata) NormalizeCorrelation(correlationID string) string {
 	return corr
 }
 
+// ApplyDefaults fills empty fields: Attributes and Extras become empty maps, Channel becomes channel.
+// An empty RequestID gets the correlation ID.
 func (m *EnvelopeMetadata) ApplyDefaults(channel string) {
 	if m == nil {
 		return
@@ -815,6 +850,7 @@ func (m *EnvelopeMetadata) ApplyDefaults(channel string) {
 	}
 }
 
+// Validate checks AI confidence is 0 to 1, ID fields are safe tokens, and the validity period is in order.
 func (m EnvelopeMetadata) Validate() error {
 	if m.AIConfidence < 0 || m.AIConfidence > 1 {
 		return errors.New("metadata.ai_confidence must be between 0 and 1")
@@ -857,10 +893,12 @@ func (m EnvelopeMetadata) Validate() error {
 	return nil
 }
 
+// ToJSON returns the JSON form of ToObject.
 func (m EnvelopeMetadata) ToJSON() ([]byte, error) {
 	return m.ToObject().MarshalJSON()
 }
 
+// ToTransportProto returns the protobuf metadata for the wire. Slices and maps are copied.
 func (m EnvelopeMetadata) ToTransportProto() (*foundationpb.Metadata, error) {
 	var attrs map[string]string
 	if len(m.Attributes) > 0 {
@@ -914,6 +952,7 @@ func (m EnvelopeMetadata) ToTransportProto() (*foundationpb.Metadata, error) {
 	return pb, nil
 }
 
+// FromJSON parses JSON into metadata. On error it returns new empty metadata and the error.
 func FromJSON(data []byte) (EnvelopeMetadata, error) {
 	raw, err := decodeObjectJSON(data)
 	if err != nil {
@@ -934,6 +973,7 @@ func decodeObjectJSON(data []byte) (extension.Object, error) {
 	return extension.ObjectFromJSON(data)
 }
 
+// FromTransportProto converts the wire protobuf metadata. A nil message gives new empty metadata.
 func FromTransportProto(pb *foundationpb.Metadata) (EnvelopeMetadata, error) {
 	md := New()
 	if pb == nil {

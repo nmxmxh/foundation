@@ -1,0 +1,30 @@
+# Naming lexicon for Foundation and Foundation projects.
+# Use the canonical word in new names. Aliases are words that mean the same thing.
+# reuse_catalog.mjs query expands a query word to its family. names reports exports that lead with an alias.
+# A word can be in one family only. Edit this file in a reviewed change.
+# kind	canonical	aliases	meaning
+verb	format	fmt,display,pretty,prettify,humanize,stringify,show,render	Turn a typed value into a display string. Pattern: format<Noun>(value): string.
+verb	parse	decode,deserialize,unmarshal	Turn a string or bytes into a typed value, or fail. Pattern: parse<Noun>(input): <Type>.
+verb	encode	serialize,marshal	Turn a typed value into bytes or a wire string. The inverse of parse.
+verb	create	make,build,construct,new,init,instantiate	Return a new value, handle, or store. Go uses New<Type> by convention.
+verb	get	obtain,retrieve,lookup,read	Return a value without network I/O. Use fetch when a network call happens.
+verb	fetch	download,pull,request	Read through the network or a remote service.
+verb	validate	verify,sanitize,ensure	Check a value against rules and return problems or an error.
+verb	normalize	canonicalize,clean,tidy	Return the canonical form of a value.
+verb	merge	combine,join,blend	Combine two or more values into one.
+verb	clamp	bound,limit,constrain	Keep a number inside a range.
+verb	subscribe	listen,observe,watch	Register for changes and return an unsubscribe function.
+verb	emit	publish,dispatch,broadcast,fire	Send an event to its listeners or bus.
+noun	time	date,datetime,when,timestamp,scheduled,clock,moment,instant,ago,relative,duration	Instants and durations. Store instants as ISO-8601 or epoch milliseconds; format at the edge.
+noun	money	currency,amount,price,cost,naira,fee,minor,cash,balance	Money as integer minor units with a currency code. Never use floats. See server-kit money.
+noun	byte	size,filesize	Byte counts and their display.
+noun	count	number,total,tally,quantity,qty	Whole-number counts and their display.
+noun	tenant	organization,org,orgid,workspace	The organization scope. Derive it from the authenticated context only.
+noun	correlation	trace,traceid,requestid	The correlation ID that ties a command to its events and logs.
+noun	color	colour,hex,rgb,rgba,hsl,palette,shade,tint	Colors. Use ui-minimal tokens through minimalVars, not literals.
+noun	space	spacing,gap,margin,padding,gutter,inset	Spacing on the 8px scale. Use ui-minimal space tokens.
+noun	radius	rounded,corner,rounding	Corner radius tokens.
+noun	shadow	elevation,depth,drop	Shadow and elevation tokens.
+noun	button	btn,cta	Pressable control. Use MinimalButton or its app wrapper.
+noun	input	field,textbox,textfield	Text entry control. Use MinimalInput or its app wrapper.
+noun	snapshot	projection,view	A read model that the backend projects to the client.

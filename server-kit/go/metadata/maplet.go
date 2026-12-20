@@ -11,22 +11,33 @@ import (
 // Classification codes forming a security lattice:
 // ClassificationPublic <= ClassificationInternal <= ClassificationConfidential <= ClassificationRestricted.
 const (
-	ClassificationUnspecified  uint8 = 0
-	ClassificationPublic       uint8 = 1
-	ClassificationInternal     uint8 = 2
+	// ClassificationUnspecified means no classification was set.
+	ClassificationUnspecified uint8 = 0
+	// ClassificationPublic data can be shown to anyone.
+	ClassificationPublic uint8 = 1
+	// ClassificationInternal data stays inside the organization.
+	ClassificationInternal uint8 = 2
+	// ClassificationConfidential data is for named roles only.
 	ClassificationConfidential uint8 = 3
-	ClassificationRestricted   uint8 = 4
+	// ClassificationRestricted data is the most sensitive level.
+	ClassificationRestricted uint8 = 4
 )
 
 // Retention codes forming a retention lifetime lattice:
 // RetentionEphemeral <= Retention30Days <= Retention1Year <= Retention7Years <= RetentionPermanent.
 const (
+	// RetentionUnspecified means no retention was set.
 	RetentionUnspecified uint8 = 0
-	RetentionEphemeral   uint8 = 1
-	Retention30Days      uint8 = 2
-	Retention1Year       uint8 = 3
-	Retention7Years      uint8 = 4
-	RetentionPermanent   uint8 = 5
+	// RetentionEphemeral data is kept only while it is in use.
+	RetentionEphemeral uint8 = 1
+	// Retention30Days data is kept for 30 days.
+	Retention30Days uint8 = 2
+	// Retention1Year data is kept for one year.
+	Retention1Year uint8 = 3
+	// Retention7Years data is kept for seven years.
+	Retention7Years uint8 = 4
+	// RetentionPermanent data is never removed by retention.
+	RetentionPermanent uint8 = 5
 )
 
 // EncodeClassification maps string classification to its 4-bit lattice code.

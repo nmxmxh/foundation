@@ -48,12 +48,16 @@ func (j Job) Kind() string {
 	return j.JobKind
 }
 
+// JobExecutionPolicy holds per-job run limits. A TimeoutMS of zero or less means DefaultJobTimeoutMS.
 type JobExecutionPolicy struct {
 	TimeoutMS int `json:"timeout_ms,omitempty"`
 }
 
+// DefaultJobTimeoutMS is the job timeout when neither the job nor its metadata sets one: 30 seconds.
 const DefaultJobTimeoutMS = 30000
 
+// Normalize fills defaults: queue "default", 3 attempts, a creation time, and a timeout.
+// The timeout comes from the policy, then from timeout_ms in metadata, then from DefaultJobTimeoutMS.
 func (j *Job) Normalize() {
 	if j == nil {
 		return
@@ -78,6 +82,7 @@ func (j *Job) Normalize() {
 	}
 }
 
+// Validate checks that the job has a kind, a queue, a positive attempt budget, and an attempt within the budget.
 func (j Job) Validate() error {
 	if strings.TrimSpace(j.JobKind) == "" {
 		return errors.New("job.kind is required")
@@ -94,6 +99,7 @@ func (j Job) Validate() error {
 	return nil
 }
 
+// NextBackoff returns the wait before the next attempt: 250 ms doubled per attempt, at most 30 seconds.
 func (j Job) NextBackoff() time.Duration {
 	base := 250 * time.Millisecond
 	max := 30 * time.Second
@@ -113,6 +119,7 @@ func (j Job) NextBackoff() time.Duration {
 	return backoff + jitter
 }
 
+// Timeout returns the run limit of one attempt. A policy of zero or less gives DefaultJobTimeoutMS.
 func (j Job) Timeout() time.Duration {
 	timeoutMS := j.ExecutionPolicy.TimeoutMS
 	if timeoutMS <= 0 {
@@ -121,6 +128,8 @@ func (j Job) Timeout() time.Duration {
 	return time.Duration(timeoutMS) * time.Millisecond
 }
 
+// HealthKey returns the key that HealthSnapshot uses for the job.
+// It is the job ID, else the correlation ID, else the idempotency key, else queue, kind, and creation time.
 func (j Job) HealthKey() string {
 	if trimmed := strings.TrimSpace(j.ID); trimmed != "" {
 		return trimmed

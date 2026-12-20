@@ -1,8 +1,8 @@
 .PHONY: all generate-contracts build install-ts-deps audit-ts-deps frontend-build delivery-metrics test test-go test-go-race test-ts test-rust test-rust-sdk test-native-rust test-rust-loom check-rust test-service-backed test-service-backed-load test-load-research test-bench test-bench-go test-bench-native-rust test-bench-frontend test-bench-history profile-render-surface bench-simd bench-sustained lint verify docker-up docker-down migrate-up help \
 	check-scaffold-manifest check-init-project check-update-project check-scaffold-smoke check-scaffold-idempotency check-scaffold-seed-drift check-migration-seed-policy check-lifecycle-contract-generator check-frontend-prototype-generator check-frontend-commands-generator check-agent-change \
-	check-core-validation-contract check-contract-drift check-runtime-contract-field-drift check-perfect-hash check-tsconfig-base check-agent-contract check-practice-controls check-runtime-performance-contracts check-frontend-runtime-workbench check-formal-methods check-spec-conformance check-operational-excellence check-go-fix check-go-static-analysis check-rust-static-analysis check-ts-static-analysis check-coding-practices check-testing-practices check-go-concurrency-practices \
+	check-core-validation-contract check-contract-drift check-runtime-contract-field-drift check-perfect-hash check-tsconfig-base check-agent-contract check-practice-controls check-runtime-performance-contracts check-frontend-runtime-workbench check-formal-methods check-spec-conformance check-operational-excellence check-go-fix check-go-static-analysis check-rust-static-analysis check-ts-static-analysis check-gate-tests-wired check-coding-practices check-testing-practices check-go-concurrency-practices \
 	check-rust-runtime-practices check-logging-practices check-metadata-practices check-dynamic-payload-practices check-database-practices check-atomic-lane-purity check-redis-practices check-river-practices check-migration-structure check-directory-ownership check-enforcement-integrity check-foundation-assets check-server-kit-module-contract check-server-kit-usage \
-	check-doc-references check-doc-api-references check-markdown-frontmatter check-ovasabi-cli check-package-licenses check-benchmark-evidence check-server-kit-module-parity bench-zerocopy-linux bench-holepunch-linux bench-ws-netlab bench-ws-netlab-tuning \
+	check-doc-references check-doc-api-references check-markdown-frontmatter check-reuse-catalog reuse-catalog reuse-fleet-report check-ovasabi-cli check-package-licenses check-benchmark-evidence check-server-kit-module-parity bench-zerocopy-linux bench-holepunch-linux bench-ws-netlab bench-ws-netlab-tuning \
 	check-lifecycle-manifest check-app-security-profile check-coverage-ratchet check-benchmark-ratchet check-transport-ladder check-system-profiling lifecycle-manifest check-fleet check-fast
 
 .DEFAULT_GOAL := help
@@ -33,6 +33,7 @@ FOUNDATION_LINT_CHECKS := \
 	check-doc-references \
 	check-doc-api-references \
 	check-markdown-frontmatter \
+	check-reuse-catalog \
 	check-agent-contract \
 	check-practice-controls \
 	check-runtime-performance-contracts \
@@ -45,6 +46,7 @@ FOUNDATION_LINT_CHECKS := \
 	check-go-static-analysis \
 	check-rust-static-analysis \
 	check-ts-static-analysis \
+	check-gate-tests-wired \
 	check-coding-practices \
 	check-rust-runtime-practices \
 	check-testing-practices \
@@ -331,6 +333,7 @@ check-scaffold-idempotency:
 	@tests/service_worker_push_patch_test.sh
 	@tests/worker_eventlog_maintenance_patch_test.sh
 	@tests/product_agent_guide_patch_test.sh
+	@tests/reuse_catalog_patch_test.sh
 
 check-scaffold-seed-drift:
 	@tests/scaffold_seed_drift_test.sh
@@ -391,6 +394,21 @@ check-doc-api-references:
 check-markdown-frontmatter:
 	@node tooling/scripts/markdown_frontmatter_check.mjs .
 
+# The reuse catalog lists each public Foundation symbol, component, and token.
+# Search it before you write new code: node tooling/scripts/reuse_catalog.mjs query <intent>.
+# An export or doc-comment change makes the catalog stale. Run make reuse-catalog in the same change.
+reuse-catalog:
+	@node --no-warnings tooling/scripts/reuse_catalog.mjs build
+
+check-reuse-catalog:
+	@bash tests/reuse_catalog_test.sh
+	@node --no-warnings tooling/scripts/reuse_catalog.mjs check
+
+# Report only: intent clusters, shadowed Foundation names, and style literals across the apps.
+# The app list is scaffolded-projects.tsv beside this checkout. Promotion is a human decision.
+reuse-fleet-report:
+	@node --no-warnings tooling/scripts/reuse_catalog.mjs fleet
+
 check-agent-contract:
 	@tooling/scripts/agent_contract_check.sh .
 
@@ -435,7 +453,14 @@ check-rust-static-analysis:
 check-ts-static-analysis:
 	@tooling/scripts/ts_static_analysis_check.sh .
 
+# A gate test that nothing runs cannot catch a broken gate. Every test under
+# tests/ needs a runner: the Makefile or another wired test.
+check-gate-tests-wired:
+	@bash tests/gate_tests_wired_check_test.sh
+	@bash tooling/scripts/gate_tests_wired_check.sh .
+
 check-coding-practices:
+	@bash tests/coding_practices_check_test.sh
 	@tooling/scripts/coding_practices_check.sh .
 	@tooling/scripts/check_managed_patches.sh tooling/scripts
 
@@ -473,6 +498,7 @@ check-platform-boundary-debt:
 	@tooling/scripts/platform_boundary_debt_check.sh .
 
 check-database-practices:
+	@bash tests/sql_contract_alignment_test.sh
 	@tooling/scripts/database_practices_check.sh .
 
 check-atomic-lane-purity:

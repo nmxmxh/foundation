@@ -153,6 +153,24 @@ All documentation and code comments must follow the ASD-STE100 Simplified Techni
 - No contractions (`don't` → `do not`), no phrasal verbs (`set up` → `configure`), no Latin abbreviations (`e.g.` → `for example`).
 - Safety alerts must use `WARNING` (data loss, security), `CAUTION` (bugs, performance), or `NOTE` (information only).
 
+### 12. Search Before You Write (Reuse Catalog)
+
+Before you add a function, component, hook, style, or token, query the reuse catalog:
+
+```bash
+node tooling/scripts/reuse_catalog.mjs query <intent words>
+```
+
+- Reuse an existing export through its package boundary. Extend it in Foundation instead of forking it in an app.
+- Name new code with the canonical verb from `tooling/naming_lexicon.tsv`.
+- Use design tokens through `minimalVars`, not color or spacing literals.
+- A changed export or doc comment makes the catalog stale. Run `make reuse-catalog` in the same change.
+- A new export with the shape and name or intent of an existing one fails the check. Reuse it, or give a reason in `tooling/reuse_ack.tsv`.
+- A new export needs a doc comment. Search matches the comment, and a ratchet holds the undocumented count.
+- In an app, run `make reuse-query Q="<intent words>"`. It searches app code and Foundation code together.
+
+See `docs/reuse_catalog.md`.
+
 ## Commands
 
 ```bash
@@ -330,6 +348,7 @@ For deeper context, read these files (`docs/foundation/` in generated apps, `doc
 | Adding a Rust performance unit | `docs/foundation/rust_unit_guide.md` or `docs/rust_unit_guide.md` |
 | Frontend command registry | `docs/foundation/frontend_command_registry.md` or `docs/frontend_command_registry.md` |
 | STE documentation standard | `docs/foundation/ste_documentation_practices.md` or `docs/ste_documentation_practices.md` |
+| Reuse catalog and naming lexicon | `docs/reuse_catalog.md` |
 
 ## Security Checklist
 

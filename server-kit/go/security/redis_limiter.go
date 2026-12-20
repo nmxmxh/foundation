@@ -18,6 +18,8 @@ type RedisRateLimiter struct {
 	window time.Duration
 }
 
+// NewRedisRateLimiter returns a limiter that shares its counts across instances through Redis.
+// A limit of zero or less becomes 200, and a window of zero or less becomes one minute.
 func NewRedisRateLimiter(client redis.Client, limit int, window time.Duration) *RedisRateLimiter {
 	if limit <= 0 {
 		limit = 200
@@ -32,6 +34,8 @@ func NewRedisRateLimiter(client redis.Client, limit int, window time.Duration) *
 	}
 }
 
+// Limit wraps next with a per-client-IP fixed window shared through Redis.
+// With no Redis client, every request passes.
 func (rl *RedisRateLimiter) Limit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if rl.client == nil {
@@ -49,6 +53,8 @@ func (rl *RedisRateLimiter) Limit(next http.Handler) http.Handler {
 	})
 }
 
+// Allow counts one request for key in the current window and reports whether it is in the limit.
+// CAUTION: It fails open. When Redis is down, every request is allowed.
 func (rl *RedisRateLimiter) Allow(ctx context.Context, key string) bool {
 	redisKey := fmt.Sprintf("ratelimit:%s", key)
 	count, err := rl.client.Incr(ctx, redisKey)

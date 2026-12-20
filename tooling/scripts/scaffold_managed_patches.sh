@@ -1265,6 +1265,49 @@ check-projection-audience:
   fi
 }
 
+# The reuse catalog lets agents search app and Foundation exports before they
+# write new code. The Makefile is force-managed, so this patch adds the targets
+# in place and keeps project-owned lines.
+# @since 0.0.1
+patch_makefile_reuse_catalog() {
+  local file="$target/Makefile"
+  [[ -f "$file" ]] || return 0
+
+  if ! grep -Fq 'check-reuse-catalog:' "$file"; then
+    PATCH_SEARCH='check-project-scaffold:
+	@zsh ./scripts/checks/project_scaffold_check.sh .'
+    PATCH_REPLACE='check-project-scaffold:
+	@zsh ./scripts/checks/project_scaffold_check.sh .
+
+# Reuse catalog: search app and Foundation exports before you write new code.
+REUSE_CATALOG := scripts/checks/reuse_catalog.mjs
+
+reuse-catalog:
+	@node --no-warnings $(REUSE_CATALOG) app-build
+
+check-reuse-catalog:
+	@if [ -f $(REUSE_CATALOG) ] && [ -f foundation/tooling/naming_lexicon.tsv ]; then \
+		node --no-warnings $(REUSE_CATALOG) app-check; \
+	else \
+		echo "reuse catalog tooling not vendored yet; run make foundation-update"; \
+	fi
+
+reuse-tighten:
+	@node --no-warnings $(REUSE_CATALOG) app-tighten
+
+reuse-query:
+	@node --no-warnings $(REUSE_CATALOG) query $(Q)'
+    replace_in_file "$file" "$PATCH_SEARCH" "$PATCH_REPLACE" "Makefile adds reuse catalog targets"
+  fi
+
+  # Register the check in the lint sweep, or the target exists and nothing runs it.
+  if ! grep -Eq '^FOUNDATION_LINT_CHECKS :=.*check-reuse-catalog' "$file"; then
+    PATCH_SEARCH='check-project-scaffold check-frontend-surface-practices'
+    PATCH_REPLACE='check-project-scaffold check-frontend-surface-practices check-reuse-catalog'
+    replace_in_file "$file" "$PATCH_SEARCH" "$PATCH_REPLACE" "Makefile runs check-reuse-catalog in lint-foundation"
+  fi
+}
+
 # @since 0.0.1
 patch_makefile_local_include() {
   local file="$target/Makefile"
@@ -4416,7 +4459,7 @@ if [[ "${2:-}" == "--only" ]]; then
   [[ ${#selected_patches[@]} -gt 0 && ${#selected_patches[@]} -le 32 ]] || exit 2
   for name in "${selected_patches[@]}"; do
     case "$name" in
-      frontend_linaria|browser_wasm_build|retire_go_wasm|rust_unit_output|runtime_native_dockerfile|tsconfig_base_dockerfile|nginx_edge_transport|wasm_speed_profile|go_security|rust_security|compose_tcp_idle_restart|static_precompression|service_worker_push|worker_eventlog_maintenance|product_agent_guide|nginx_client_identity|nginx_seo_canonical|docker_build_cache|agent_guide_api_names) ;;
+      frontend_linaria|browser_wasm_build|retire_go_wasm|rust_unit_output|runtime_native_dockerfile|tsconfig_base_dockerfile|nginx_edge_transport|wasm_speed_profile|go_security|rust_security|compose_tcp_idle_restart|static_precompression|service_worker_push|worker_eventlog_maintenance|product_agent_guide|nginx_client_identity|nginx_seo_canonical|docker_build_cache|agent_guide_api_names|makefile_reuse_catalog) ;;
       *) printf 'unsupported selected patch: %s\n' "$name" >&2; exit 2 ;;
     esac
   done
@@ -4467,6 +4510,7 @@ patch_go_mod_runtime_sdk
 patch_go_dependency_manifests
 patch_makefile_docker_redeploy
 patch_makefile_projection_audience
+patch_makefile_reuse_catalog
 patch_makefile_local_include
 patch_server_binary_path
 patch_websocket_runtime_backpressure

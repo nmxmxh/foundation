@@ -1,0 +1,10 @@
+# Acknowledged duplicate exports. reuse_catalog.mjs check fails on a duplicate group with no row here.
+# A group is two or more functions or components with one shape and one name or intent.
+# Reuse one of them when you can. Add a row only when each copy must stay, and say why.
+# List groups: node tooling/scripts/reuse_catalog.mjs duplicates
+# group	reason
+intent:go:create:snapshot:(string,string,string,string,string)->(worker.Job,error)	Different jobs: NewRecordProjectionJob upserts and NewRecordProjectionDeleteJob deletes. The shared shape is by design.
+name:go:New:(string,map[string]any)->(connector.Driver,error)	Plugin constructors: each connector driver package exposes New with the shape that connector.Driver registration needs.
+name:go:NewCorrelationID:()->(string)	Pre-ledger (2026-12-20). httpapi wraps metadata. runtime-transport has its own copy because it cannot import server-kit. Consolidation candidate: confirm one ID format.
+name:go:NormalizeSchemaVersion:(string)->(string)	Different defaults: runtimeconfig uses the runtime config schema version, transport uses the envelope schema version. events wraps transport.
+name:go:ValidateSchemaVersion:(string)->(error)	Different schemas: runtimeconfig validates the runtime config version, transport validates the envelope version. events wraps transport.

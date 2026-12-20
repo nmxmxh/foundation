@@ -45,10 +45,16 @@ func (d *Deferred) Bind(handle JobHandler) {
 // Bound reports whether a handler is attached.
 func (d *Deferred) Bound() bool { return d.handler.Load() != nil }
 
-func (d *Deferred) Kind() string     { return d.kind }
-func (d *Deferred) Queue() string    { return d.queue }
+// Kind returns the job kind that this processor handles.
+func (d *Deferred) Kind() string { return d.kind }
+
+// Queue returns the queue that the job kind runs on.
+func (d *Deferred) Queue() string { return d.queue }
+
+// MaxAttempts returns the retry budget. It is at least 1.
 func (d *Deferred) MaxAttempts() int { return d.attempts }
 
+// Handle runs the bound handler. It returns ErrUnbound when no handler is bound yet.
 func (d *Deferred) Handle(ctx context.Context, job Job) error {
 	handle := d.handler.Load()
 	if handle == nil {

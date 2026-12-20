@@ -24,10 +24,15 @@ const (
 	defaultMaxAttrs       = 64
 	redactedValue         = "[REDACTED]"
 
-	FormatAuto    = "auto"
+	// FormatAuto selects JSON in production and console output elsewhere. It is the default.
+	FormatAuto = "auto"
+	// FormatConsole writes human-readable lines, for local work.
 	FormatConsole = "console"
-	FormatJSON    = "json"
-	FormatCWF     = "cwf"
+	// FormatJSON writes one JSON object per line, for log pipelines.
+	FormatJSON = "json"
+	// FormatCWF writes Compact Wire Format: tab-separated lines that start with "cwf.v1".
+	// The lines are cheap to append, split, and index.
+	FormatCWF = "cwf"
 )
 
 var defaultLogger atomic.Value
@@ -373,6 +378,7 @@ func normalizeFormat(format string, env string) string {
 	}
 }
 
+// GetCaller returns "file:line" of the caller depth frames up, or "unknown".
 func GetCaller(depth int) string {
 	_, file, line, ok := runtime.Caller(depth)
 	if !ok {

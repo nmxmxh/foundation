@@ -48,6 +48,8 @@ func IsValidTerminalState(state string) bool {
 	return terminalTable[slot] == state
 }
 
+// ParsedEventType is an event type split into its parts.
+// For "order:create:v2:success", Domain is order, Action is create, Version is v2, and State is success.
 type ParsedEventType struct {
 	Raw     string
 	Domain  string
@@ -61,6 +63,8 @@ func NormalizeSchemaVersion(version string) string {
 	return runtimetransport.NormalizeSchemaVersion(version)
 }
 
+// ValidateSchemaVersion returns an error when version is not a supported envelope schema version.
+// It calls the runtime-transport rule, so that both sides agree.
 func ValidateSchemaVersion(version string) error {
 	return runtimetransport.ValidateSchemaVersion(version)
 }
@@ -104,6 +108,9 @@ func ValidateEventType(eventType string) error {
 	return validateActionSegments(et, actionSegments)
 }
 
+// ParseEventType splits "<domain>:<action>[:<version>]:<state>" and validates each part.
+// The domain and action segments must be lower snake case, and the state must be a terminal state.
+// An action can have more than one segment, for example "payment:refund:partial:requested".
 func ParseEventType(eventType string) (ParsedEventType, error) {
 	et := strings.TrimSpace(eventType)
 	if et == "" {
@@ -149,6 +156,8 @@ func ParseEventType(eventType string) (ParsedEventType, error) {
 	}, nil
 }
 
+// TerminalState returns the last segment of a valid event type, for example "success".
+// It returns an empty string when the event type is not valid.
 func TerminalState(eventType string) string {
 	et := strings.TrimSpace(eventType)
 	lastColon := strings.LastIndexByte(et, ':')
@@ -165,6 +174,9 @@ func TerminalState(eventType string) string {
 	return terminal
 }
 
+// EnsureTerminalState returns eventType with its terminal state set to terminal.
+// It replaces an existing state, so "order:create:requested" becomes "order:create:success".
+// An invalid terminal returns eventType unchanged.
 func EnsureTerminalState(eventType, terminal string) string {
 	terminal = strings.TrimSpace(terminal)
 	if !IsValidTerminalState(terminal) {

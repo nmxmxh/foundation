@@ -30,6 +30,8 @@ type InMemoryBus struct {
 	maxRecent   int
 }
 
+// NewInMemoryBus returns a process-local bus that keeps the last maxRecent envelopes.
+// A maxRecent of zero or less becomes 200. Use it in tests and single-node tools.
 func NewInMemoryBus(maxRecent int) *InMemoryBus {
 	if maxRecent <= 0 {
 		maxRecent = 200
@@ -100,6 +102,7 @@ func recordEventTraceDetail(stage string, envelope Envelope, detail string) {
 	)
 }
 
+// Subscribe registers subscriber for event types that match pattern. A nil subscriber is ignored.
 func (b *InMemoryBus) Subscribe(pattern string, subscriber Subscriber) {
 	if subscriber == nil {
 		return
@@ -109,6 +112,7 @@ func (b *InMemoryBus) Subscribe(pattern string, subscriber Subscriber) {
 	b.subs.add(pattern, subscriber)
 }
 
+// Recent returns up to limit of the newest envelopes, oldest first. A limit of zero or less returns all kept envelopes.
 func (b *InMemoryBus) Recent(limit int) []Envelope {
 	b.recentMu.Lock()
 	defer b.recentMu.Unlock()
@@ -192,6 +196,9 @@ func envelopeDispatchReady(envelope Envelope) bool {
 	return metadata.CorrelationIDFromObject(envelope.Metadata) == envelope.CorrelationID
 }
 
+// Matches reports whether eventType matches pattern.
+// An empty pattern or "*" matches all. A "*" inside a pattern matches up to the next pattern character,
+// so "order:*:success" matches "order:create:success". A trailing "*" matches the rest.
 func Matches(pattern, eventType string) bool {
 	if pattern == "*" || pattern == "" {
 		return true

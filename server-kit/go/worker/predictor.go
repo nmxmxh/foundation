@@ -17,12 +17,16 @@ type TrendPredictor struct {
 	history map[string][]int
 }
 
+// NewTrendPredictor returns a predictor that keeps the last 10 depth samples per queue.
 func NewTrendPredictor() *TrendPredictor {
 	return &TrendPredictor{
 		history: make(map[string][]int),
 	}
 }
 
+// Predict records currentDepth and returns how many workers to add before the queue backs up.
+// It returns 0 until it has 3 samples, or when depth grew by 50 or less since the last sample.
+// Otherwise it returns growth / 100, at least 1, while there are fewer than 64 workers.
 func (p *TrendPredictor) Predict(_ context.Context, queue string, currentDepth int, currentWorkers int) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()

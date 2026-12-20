@@ -179,18 +179,22 @@ type StressRecorder struct {
 	latencies []time.Duration
 }
 
+// NewStressRecorder returns a recorder with room for expectedCount latencies.
 func NewStressRecorder(expectedCount int) *StressRecorder {
 	return &StressRecorder{
 		latencies: make([]time.Duration, 0, expectedCount),
 	}
 }
 
+// Record adds one latency sample. It is safe for concurrent use.
 func (s *StressRecorder) Record(d time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.latencies = append(s.latencies, d)
 }
 
+// Evaluate returns the count, mean, sample standard deviation, RSD, p95, p99, and maximum of the samples.
+// With no samples it returns zero metrics.
 func (s *StressRecorder) Evaluate() StressMetrics {
 	s.mu.Lock()
 	defer s.mu.Unlock()

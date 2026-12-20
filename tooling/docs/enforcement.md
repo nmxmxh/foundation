@@ -54,6 +54,11 @@ Foundation uses a strict-core lint model:
    `docs/security/profile.md`, keep required sections, and review it within 90
    days. In Foundation core it validates only the generic scaffold template and
    rejects concrete product posture docs.
+11. `gate_tests_wired_check.sh` verifies that each regression test under
+   `tests/` has a runner. A runner is the Makefile or another wired test. A
+   gate test that nothing runs cannot catch a broken gate. The enforcement
+   manifest hashes these tests, but a hash does not run them. Put a new gate
+   test in the Makefile target of the gate that it proves.
 
 Native tool mapping:
 

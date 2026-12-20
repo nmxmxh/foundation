@@ -83,6 +83,11 @@ const (
 	postgresSQLStateQueryCanceled    = "57014"
 )
 
+// StateListOptions bounds a record list.
+// Limit caps the rows returned. Zero means the query limit.
+// RecheckRowBudget caps the rows scanned when a filter must run in Go: default 1024, at most 10000.
+// RequirePushdown returns ErrUnsupportedFilterShape instead of a Go-side scan.
+// ProjectionColumns is reserved. The store does not read it yet.
 type StateListOptions struct {
 	Limit             int
 	RecheckRowBudget  int
@@ -90,6 +95,8 @@ type StateListOptions struct {
 	ProjectionColumns []string
 }
 
+// StateCountOptions bounds a record count. The fields mean the same as in StateListOptions.
+// A count with a Go-side filter counts at most RecheckRowBudget rows.
 type StateCountOptions struct {
 	RecheckRowBudget int
 	RequirePushdown  bool
@@ -396,6 +403,7 @@ func clampInt32(value int) int32 {
 	return int32(value)
 }
 
+// Close commits queued grouped upserts, then closes the pool.
 func (db *PostgresDB) Close() {
 	if db == nil || db.pool == nil {
 		return
@@ -404,6 +412,7 @@ func (db *PostgresDB) Close() {
 	db.pool.Close()
 }
 
+// BeginTx starts a transaction. Getting a connection is bounded by the acquire timeout.
 func (db *PostgresDB) BeginTx(ctx context.Context) (Tx, error) {
 	if db == nil || db.pool == nil {
 		return nil, errors.New("postgres pool is nil")
@@ -424,6 +433,7 @@ func (db *PostgresDB) BeginTx(ctx context.Context) (Tx, error) {
 	return &postgresTx{tx: tx}, nil
 }
 
+// Exec runs a statement within the query budget. A timeout is returned as ErrQueryTimeout or ErrLockTimeout.
 func (db *PostgresDB) Exec(ctx context.Context, query string, args ...any) error {
 	if db == nil || db.pool == nil {
 		return errors.New("postgres pool is nil")
@@ -442,6 +452,7 @@ func (db *PostgresDB) Exec(ctx context.Context, query string, args ...any) error
 	return err
 }
 
+// ExecResult is Exec, and also returns the affected row count.
 func (db *PostgresDB) ExecResult(ctx context.Context, query string, args ...any) (CommandResult, error) {
 	if db == nil || db.pool == nil {
 		return nil, errors.New("postgres pool is nil")
@@ -463,6 +474,7 @@ func (db *PostgresDB) ExecResult(ctx context.Context, query string, args ...any)
 	return postgresCommandResult{tag: tag}, nil
 }
 
+// QueryRow runs a query for one row within the query budget. The connection is released when Scan returns.
 func (db *PostgresDB) QueryRow(ctx context.Context, query string, args ...any) RowScanner {
 	if db == nil || db.pool == nil {
 		return memoryRow{err: errors.New("postgres pool is nil")}
@@ -474,6 +486,7 @@ func (db *PostgresDB) QueryRow(ctx context.Context, query string, args ...any) R
 	return budgetedRow{row: conn.QueryRow(queryCtx, query, args...), ctx: queryCtx, lease: lease, conn: conn, start: start}
 }
 
+// Query runs a query within the query budget. Close the rows to release the connection.
 func (db *PostgresDB) Query(ctx context.Context, query string, args ...any) (Rows, error) {
 	if db == nil || db.pool == nil {
 		return nil, errors.New("postgres pool is nil")
@@ -493,6 +506,7 @@ func (db *PostgresDB) Query(ctx context.Context, query string, args ...any) (Row
 	return budgetedRows{rows: rows, ctx: queryCtx, lease: lease, conn: conn, start: start}, nil
 }
 
+// Stats returns pool connection counts, and records pool pressure metrics.
 func (db *PostgresDB) Stats() StoreStats {
 	if db == nil || db.pool == nil {
 		return StoreStats{}
@@ -662,6 +676,9 @@ func (tx *postgresTx) Rollback(ctx context.Context) error {
 	return normalizePostgresOperationError(contextErr(ctx), tx.tx.Rollback(ctx))
 }
 
+// UpsertRecord inserts or replaces one governance state record.
+// Above 16 calls in flight, it joins a group commit: one statement writes the batch, with the same result as sequential calls.
+// Set DB_UPSERT_GROUP_COMMIT=off to always write directly.
 func (db *PostgresDB) UpsertRecord(ctx context.Context, rec DomainRecord) (DomainRecord, error) {
 	if db == nil || db.pool == nil {
 		return DomainRecord{}, errors.New("postgres pool is nil")
@@ -712,6 +729,7 @@ func (db *PostgresDB) upsertRecordDirect(ctx context.Context, rec DomainRecord) 
 	return rec, nil
 }
 
+// UpsertRecordJSON is UpsertRecord with the data given as a JSON object. The JSON is stored without a decode step.
 func (db *PostgresDB) UpsertRecordJSON(ctx context.Context, rec RawDomainRecord) (RawDomainRecord, error) {
 	if db == nil || db.pool == nil {
 		return RawDomainRecord{}, errors.New("postgres pool is nil")
@@ -746,6 +764,7 @@ func (db *PostgresDB) UpsertRecordJSON(ctx context.Context, rec RawDomainRecord)
 	return rec, nil
 }
 
+// GetRecord returns one record by its full key, and reports whether it exists.
 func (db *PostgresDB) GetRecord(ctx context.Context, domain, collection, organizationID, recordID string) (DomainRecord, bool, error) {
 	if db == nil || db.pool == nil {
 		return DomainRecord{}, false, errors.New("postgres pool is nil")
@@ -769,6 +788,7 @@ func (db *PostgresDB) GetRecord(ctx context.Context, domain, collection, organiz
 	}, true, nil
 }
 
+// GetRecordJSON returns one record with its data as stored JSON, and reports whether it exists.
 func (db *PostgresDB) GetRecordJSON(ctx context.Context, domain, collection, organizationID, recordID string) (RawDomainRecord, bool, error) {
 	if db == nil || db.pool == nil {
 		return RawDomainRecord{}, false, errors.New("postgres pool is nil")
@@ -819,10 +839,12 @@ func (db *PostgresDB) GetRecordJSON(ctx context.Context, domain, collection, org
 	}, true, nil
 }
 
+// ListRecords is ListRecordsWithOptions with the query limit.
 func (db *PostgresDB) ListRecords(ctx context.Context, domain, collection, organizationID string, query RecordQuery) ([]DomainRecord, error) {
 	return db.ListRecordsWithOptions(ctx, domain, collection, organizationID, query, StateListOptions{Limit: query.Limit})
 }
 
+// ListRecordsWithOptions returns the records that ForEachRecordWithOptions visits, as a slice.
 func (db *PostgresDB) ListRecordsWithOptions(ctx context.Context, domain, collection, organizationID string, query RecordQuery, options StateListOptions) ([]DomainRecord, error) {
 	query = query.Normalize()
 	if options.Limit == 0 {
@@ -843,10 +865,14 @@ func (db *PostgresDB) ListRecordsWithOptions(ctx context.Context, domain, collec
 	return records, nil
 }
 
+// ForEachRecord is ForEachRecordWithOptions with the query limit.
 func (db *PostgresDB) ForEachRecord(ctx context.Context, domain, collection, organizationID string, query RecordQuery, fn RecordVisitor) error {
 	return db.ForEachRecordWithOptions(ctx, domain, collection, organizationID, query, StateListOptions{Limit: query.Limit}, fn)
 }
 
+// ForEachRecordWithOptions streams matching records to fn.
+// Filters that SQL can express run in Postgres. Others are checked in Go over at most RecheckRowBudget rows.
+// When that budget runs out first, it returns ErrQueryLimitReached.
 func (db *PostgresDB) ForEachRecordWithOptions(ctx context.Context, domain, collection, organizationID string, query RecordQuery, options StateListOptions, fn RecordVisitor) error {
 	if fn == nil {
 		return errors.New("record visitor is required")
@@ -951,10 +977,13 @@ func (db *PostgresDB) ForEachRecordWithOptions(ctx context.Context, domain, coll
 	return nil
 }
 
+// CountRecords is CountRecordsWithOptions with default options.
 func (db *PostgresDB) CountRecords(ctx context.Context, domain, collection, organizationID string, query RecordQuery) (int64, error) {
 	return db.CountRecordsWithOptions(ctx, domain, collection, organizationID, query, StateCountOptions{})
 }
 
+// CountRecordsWithOptions runs COUNT(*) when every filter runs in SQL.
+// Otherwise it lists at most RecheckRowBudget rows and counts them, so the result can be low.
 func (db *PostgresDB) CountRecordsWithOptions(ctx context.Context, domain, collection, organizationID string, query RecordQuery, options StateCountOptions) (int64, error) {
 	domain = strings.TrimSpace(domain)
 	collection = strings.TrimSpace(collection)
@@ -998,6 +1027,8 @@ func (db *PostgresDB) CountRecordsWithOptions(ctx context.Context, domain, colle
 	return count, err
 }
 
+// EstimateCount returns the planner estimate of the row count, not an exact count.
+// With no scope it reads pg_class.reltuples. With a scope it reads the EXPLAIN row estimate.
 func (db *PostgresDB) EstimateCount(ctx context.Context, domain, collection, organizationID string) (int64, error) {
 	if db == nil || db.pool == nil {
 		return 0, errors.New("postgres pool is nil")
@@ -1086,6 +1117,7 @@ func parseExplainPlanRows(planJSON []byte) (int64, error) {
 	return plans[0].Plan.PlanRows, nil
 }
 
+// DeleteRecord removes one record by its full key. A missing record is not an error.
 func (db *PostgresDB) DeleteRecord(ctx context.Context, domain, collection, organizationID, recordID string) error {
 	if db == nil || db.pool == nil {
 		return errors.New("postgres pool is nil")
