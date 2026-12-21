@@ -157,7 +157,7 @@ pre-answered questions without scanning multiple files.
 | Package | What | Why | Key Exports |
 | :--- | :--- | :--- | :--- |
 | `@ovasabi/runtime-transport` | Client wire | Command bus, envelopes, WS/HTTP, route registry | `createCommandBus`, `createAppRuntime`, `createRouteRegistry` |
-| `@ovasabi/runtime-browser` | Browser runtime SDK | WebGPU compute, render surface lane, canvas stage, pulse clock | `createRenderSurfaceHost`, `serveRenderSurface`, `createCanvasStage`, `onFrame`, `createPulseManager` |
+| `@ovasabi/runtime-browser` | Browser runtime SDK | WebGPU compute, pacer-gated priority scheduling, SAB bitmask queue, render surface lane, canvas stage, pulse clock | `createRenderSurfaceHost`, `serveRenderSurface`, `createCanvasStage`, `onFrame`, `createGpuComputeScheduler`, `SabBitmaskQueue`, `createPulseManager` |
 | `@ovasabi/frontend-kit` | Operational utilities | IndexedDB, metadata, stores, transfer progress, timestamp ordering | `useTransfer`, `createTenantProjectionStore`, `compareTimestamps`, `parseTimestamp` |
 | `@ovasabi/ui-minimal` | UI primitives | Theme, components, motion | `MinimalButton`, `MinimalAppShell`, `useMinimalMotion` |
 | `@ovasabi/runtime-native` | Native shell bridge | Tauri IPC, secure storage, capability detection | `dispatchNativeFrame` |

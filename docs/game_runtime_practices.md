@@ -95,6 +95,14 @@ translate those ideas this way:
 5. Leave headroom. Profilers, browsers, extensions, OS services, and device
    variability consume part of the frame. A benchmark that barely meets budget
    on a developer machine is not a shipping margin.
+6. Separate frame-critical work from background work with strict priority bands
+   and bounded starvation aging. Use `frameClock` (`FramePriority` and
+   `frameBudgetMs`) on the main thread, `GpuComputeScheduler` (gated by
+   `GpuFramePacer`) for WebGPU compute, `SabBitmaskQueue` for browser
+   `SharedArrayBuffer` workers, and `ovrt_native::BitmaskScheduler` (with
+   `decide_with_locality_tiers`) for native Rust simulation and compute. Protect
+   `realtime` passes from budget deferral and never promote lower bands into
+   `realtime`.
 
 ## Pass graph discipline
 

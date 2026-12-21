@@ -61,7 +61,7 @@ Never import paths inside `foundation/*/ts/src`.
 | `@ovasabi/frontend-kit` | Timestamps, IndexedDB, stores, transfer progress, lazy routes | `chunkGate`, `indexedDBStorage`, `lazyPage`, `metadata`, `mountRoot`, `projectionWorkerPipeline`, `runtimeExternalStore`, `storeHandles`, `timestamp`, `transferProgress`, `wasmManifest` |
 | `@ovasabi/ui-minimal` | Structural React UI primitives, theme, motion | `MinimalButton`, `MinimalInput`, `MinimalAppShell`, `motion`, `presence`, `timeline`, `interactions`, `theme`, `variantRules` |
 | `@ovasabi/ui-minimal/tokens` | Runtime-free semantic design tokens | Design token exports for static CSS and Linaria styles |
-| `@ovasabi/runtime-browser` | Specialist browser WASM, SAB, and WebGPU lane (Tier 1) | `createUiQuality`, `GpuFramePacer`, `renderSurface`, `frameClock`, `lanePlanner`, `arena`, `webgpuHost`, `pulse/pulseManager` |
+| `@ovasabi/runtime-browser` | Specialist browser WASM, SAB, and WebGPU lane (Tier 1) | `createUiQuality`, `GpuFramePacer`, `GpuComputeScheduler`, `SabBitmaskQueue`, `renderSurface`, `frameClock`, `lanePlanner`, `arena`, `webgpuHost`, `pulse/pulseManager` |
 | `@ovasabi/runtime-native` | Specialist Tauri native bridge and GPU handles (Tier 1) | `NATIVE_DISPATCH_COMMAND`, `NATIVE_CAPABILITIES_COMMAND`, `NativeRuntimeCapabilities`, `nativeGpu` |
 
 ---

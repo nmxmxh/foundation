@@ -992,6 +992,8 @@ cd runtime-sdk/ts/browser-host && npm run typecheck && npm test && npm run bench
 | `SabBitmaskQueue` (`normal`) | `1.05 M ops/s` (`±5.27%`) | `6.00 M ops/s` (`±0.12%`) | `167 ns` / `300 ns` | `~5.7x` faster |
 | `RuntimeWorkerPool` 32-worker select (legacy `Array.from().filter()` vs `idleMask`) | `4.39 M ops/s` (`±0.24%`) | `35.50 M ops/s` (`±0.42%`) | `28 ns` / `<100 ns` | `~8.1x` faster, zero array allocations |
 | `GpuComputeScheduler` enqueue (4 bands) + `drainFrame(4)` | New baseline | `1.23 M batches/s` (`±0.38%`) | `~813 ns/batch` / `1.3 µs` | `~203 ns/pass` with pacer duty gating |
+| `GpuComputeScheduler` sync `admit("realtime")` / unkeyed `"low"` | New baseline | `35.59 M` / `33.57 M ops/s` (`±0.10–0.21%`) | `28–30 ns` / `<100 ns` | Zero-alloc single-encoder frame gate |
+| `GpuComputeScheduler` sync `admit("low", "far-shadow-slice", 8)` | New baseline | `24.29 M ops/s` (`±0.12%`) | `41 ns` / `100 ns` | Independent per-pass starvation aging |
 
 Limits of this evidence:
 

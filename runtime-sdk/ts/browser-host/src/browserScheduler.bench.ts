@@ -89,6 +89,25 @@ test("RuntimeWorkerPool selection: legacy Array.from.filter vs bitmask idleMask"
   }
 });
 
+test("GpuComputeScheduler sync admit() under hot GPU duty", async ({ bench }) => {
+  const hotScheduler = createGpuComputeScheduler({
+    pacer: { canSubmit: () => true, averageGpuMs: 10.0 },
+    frameBudgetMs: 16.67,
+  });
+
+  await bench.compare(
+    bench("GpuComputeScheduler sync admit('realtime') (zero-alloc)", () => {
+      hotScheduler.admit("realtime");
+    }),
+    bench("GpuComputeScheduler sync admit('low') unkeyed (zero-alloc)", () => {
+      hotScheduler.admit("low", undefined, 8);
+    }),
+    bench("GpuComputeScheduler sync admit('low', 'far-shadow-slice')", () => {
+      hotScheduler.admit("low", "far-shadow-slice", 8);
+    }),
+  );
+});
+
 test("GpuComputeScheduler 4-priority enqueue + drainFrame", async ({ bench }) => {
   const scheduler = createGpuComputeScheduler({ frameBudgetMs: 16.67, maxQueued: 64 });
   const noop = () => 1;

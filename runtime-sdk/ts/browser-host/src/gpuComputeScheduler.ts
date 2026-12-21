@@ -35,6 +35,8 @@ export interface GpuComputeSchedulerOptions {
   frameBudgetMs?: number;
   /** Maximum queued passes across all priority bands (`CP-02`). Defaults to `64`. */
   maxQueued?: number;
+  /** Maximum distinct pass keys tracked by synchronous `admit()` (`CP-02`). Defaults to `64`. */
+  maxAdmitKeys?: number;
   /** GPU duty ceiling (`0..1`) for `high` passes. Defaults to `0.90`. */
   highDutyCeiling?: number;
   /** GPU duty ceiling (`0..1`) for `normal` passes. Defaults to `0.75`. */
@@ -61,6 +63,7 @@ export interface GpuComputeSchedulerMetrics {
   deferredFrames: number;
   boosted: number;
   rejectedFull: number;
+  trackedAdmitKeys: number;
 }
 
 type QueuedPass<T> = {
@@ -81,9 +84,12 @@ export class GpuComputeScheduler {
   private readonly pacer: GpuComputePacerView | null;
   private readonly frameBudgetMs: number;
   private readonly maxQueued: number;
+  private readonly maxAdmitKeys: number;
   private readonly dutyCeilings: readonly [number, number, number, number];
   private readonly bands: [QueuedPass<unknown>[], QueuedPass<unknown>[], QueuedPass<unknown>[], QueuedPass<unknown>[]] =
     [[], [], [], []];
+  private readonly bandDeferCounts = new Int32Array(4);
+  private readonly keyedDeferCounts = new Map<string, number>();
   private pendingMask = 0;
   private queuedCount = 0;
   private dispatchedCount = 0;
@@ -95,10 +101,66 @@ export class GpuComputeScheduler {
     this.pacer = options.pacer ?? null;
     this.frameBudgetMs = Math.max(0.5, options.frameBudgetMs ?? 16.67);
     this.maxQueued = Math.max(1, Math.floor(options.maxQueued ?? 64));
+    this.maxAdmitKeys = Math.max(1, Math.floor(options.maxAdmitKeys ?? 64));
     const high = clampDuty(options.highDutyCeiling ?? 0.9);
     const normal = clampDuty(options.normalDutyCeiling ?? 0.75);
     const low = clampDuty(options.lowDutyCeiling ?? 0.55);
     this.dutyCeilings = [Infinity, high, normal, low];
+  }
+
+  /**
+   * Synchronous admission check for single-encoder render loops (for example,
+   * recording far-shadow slices or still-map redraws into one frame's
+   * `GPUCommandEncoder`).
+   *
+   * - `"realtime"` passes are always admitted while `pacer.canSubmit()` is true.
+   * - Lower priority passes defer when `averageGpuMs / frameBudgetMs` exceeds
+   *   their band's duty ceiling, and are force-admitted once deferred for
+   *   `maxDeferredFrames` frames so background passes never starve.
+   * - Pass a stable low-cardinality `key` (for example, `"far-shadow-slice"`)
+   *   so sibling passes in the same band track independent starvation ages.
+   *   Omitting `key` uses a zero-allocation 4-slot `Int32Array`.
+   * - Only advance a pass's own cadence timer when `admit()` returns `true`.
+   */
+  admit(priority: GpuComputePriority, key?: string, maxDeferredFrames?: number): boolean {
+    if (this.pacer && !this.pacer.canSubmit()) {
+      return false;
+    }
+    const band = PRIORITY_BAND[priority];
+    if (band === 0) {
+      this.dispatchedCount += 1;
+      return true;
+    }
+
+    const duty = this.currentDuty();
+    if (duty < this.dutyCeilings[band]!) {
+      this.setDeferCount(band, key, 0);
+      this.dispatchedCount += 1;
+      return true;
+    }
+
+    const limit = Math.max(0, Math.floor(maxDeferredFrames ?? DEFAULT_MAX_DEFER[band]!));
+    const deferred = this.getDeferCount(band, key);
+    if (deferred >= limit) {
+      this.setDeferCount(band, key, 0);
+      this.boostedCount += 1;
+      this.dispatchedCount += 1;
+      return true;
+    }
+
+    this.setDeferCount(band, key, deferred + 1);
+    this.deferredFrameCount += 1;
+    return false;
+  }
+
+  /**
+   * Clears all synchronous `admit()` starvation counters. Call alongside
+   * `pacer.retire()` or `pacer.resetAverage()` on tab suspend/resume or
+   * quality-tier transitions so aged passes do not burst on the first wake frame.
+   */
+  resetAdmitState(): void {
+    this.bandDeferCounts.fill(0);
+    this.keyedDeferCounts.clear();
   }
 
   /**
@@ -217,7 +279,7 @@ export class GpuComputeScheduler {
     return executed;
   }
 
-  /** Rejects and clears all queued passes (for device loss or shutdown). */
+  /** Rejects and clears all queued passes and resets synchronous admit counters. */
   clear(reason = "gpu compute scheduler cleared"): void {
     const error = new Error(reason);
     for (let band = 0; band < 4; band++) {
@@ -228,6 +290,7 @@ export class GpuComputeScheduler {
     }
     this.pendingMask = 0;
     this.queuedCount = 0;
+    this.resetAdmitState();
   }
 
   /** Returns live queue depth, active bitmask, and admission counters. */
@@ -239,7 +302,34 @@ export class GpuComputeScheduler {
       deferredFrames: this.deferredFrameCount,
       boosted: this.boostedCount,
       rejectedFull: this.rejectedFullCount,
+      trackedAdmitKeys: this.keyedDeferCounts.size,
     };
+  }
+
+  private getDeferCount(band: 0 | 1 | 2 | 3, key?: string): number {
+    if (key !== undefined) {
+      const existing = this.keyedDeferCounts.get(key);
+      if (existing !== undefined) return existing;
+      if (this.keyedDeferCounts.size < this.maxAdmitKeys) return 0;
+    }
+    return this.bandDeferCounts[band]!;
+  }
+
+  private setDeferCount(band: 0 | 1 | 2 | 3, key: string | undefined, value: number): void {
+    if (key !== undefined) {
+      if (this.keyedDeferCounts.has(key)) {
+        this.keyedDeferCounts.set(key, value);
+        return;
+      }
+      if (value === 0) {
+        return;
+      }
+      if (this.keyedDeferCounts.size < this.maxAdmitKeys) {
+        this.keyedDeferCounts.set(key, value);
+        return;
+      }
+    }
+    this.bandDeferCounts[band] = value;
   }
 
   private currentDuty(): number {

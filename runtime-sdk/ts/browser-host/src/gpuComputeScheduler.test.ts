@@ -92,4 +92,54 @@ describe("GpuComputeScheduler", () => {
     await Promise.all([r1, r2]);
     expect(scheduler.getMetrics().queued).toBe(0);
   });
+
+  it("supports synchronous admit() with duty gating, independent per-pass keys, and starvation aging", () => {
+    // 14 ms / 16.67 ms = 0.84 duty -> realtime & high admitted, normal & low deferred.
+    const pacer = makeFakePacer(14.0, true);
+    const scheduler = createGpuComputeScheduler({ pacer, frameBudgetMs: 16.67 });
+
+    // Realtime always admits while pacer.canSubmit() is true.
+    expect(scheduler.admit("realtime", "actors")).toBe(true);
+    expect(scheduler.admit("high", "moving-shadows")).toBe(true);
+
+    // Two sibling "low" passes track independent defer counters.
+    expect(scheduler.admit("low", "far-shadow-slice", 2)).toBe(false); // deferred = 1
+    expect(scheduler.admit("low", "splat-plan", 4)).toBe(false); // deferred = 1
+    expect(scheduler.admit("low", "far-shadow-slice", 2)).toBe(false); // deferred = 2
+    // Third frame hits maxDeferredFrames=2 -> far-shadow-slice force-admits without resetting splat-plan.
+    expect(scheduler.admit("low", "far-shadow-slice", 2)).toBe(true);
+    expect(scheduler.admit("low", "splat-plan", 4)).toBe(false); // deferred = 2
+
+    // Cooling GPU duty below low ceiling (0.55 * 16.67 = 9.17 ms) immediately admits splat-plan.
+    pacer.averageGpuMs = 6.0;
+    expect(scheduler.admit("low", "splat-plan", 4)).toBe(true);
+    expect(scheduler.getMetrics().boosted).toBe(1);
+    expect(scheduler.getMetrics().trackedAdmitKeys).toBe(2);
+  });
+
+  it("refuses admit() without aging when pacer cannot submit and resets cleanly on suspend/retire", () => {
+    const pacer = makeFakePacer(15.0, false);
+    const scheduler = createGpuComputeScheduler({ pacer, frameBudgetMs: 16.67, maxAdmitKeys: 2 });
+
+    // When pacer cannot submit, even realtime returns false and no pass ages.
+    expect(scheduler.admit("realtime")).toBe(false);
+    expect(scheduler.admit("low", "far-shadow-slice", 1)).toBe(false);
+    expect(scheduler.getMetrics().deferredFrames).toBe(0);
+
+    // Resume submitting under high duty: defer once, then resetAdmitState() (tab suspend/retire).
+    pacer.allow = true;
+    expect(scheduler.admit("low", "far-shadow-slice", 1)).toBe(false); // deferred = 1
+    scheduler.resetAdmitState();
+    expect(scheduler.getMetrics().trackedAdmitKeys).toBe(0);
+    // After reset, the first wake frame must defer again instead of bursting immediately.
+    expect(scheduler.admit("low", "far-shadow-slice", 1)).toBe(false);
+    expect(scheduler.admit("low", "far-shadow-slice", 1)).toBe(true);
+
+    // Bounded maxAdmitKeys caps map growth and overflows safely to bandDeferCounts.
+    scheduler.resetAdmitState();
+    expect(scheduler.admit("normal", "k1", 2)).toBe(false);
+    expect(scheduler.admit("normal", "k2", 2)).toBe(false);
+    expect(scheduler.admit("normal", "k3-overflow", 2)).toBe(false);
+    expect(scheduler.getMetrics().trackedAdmitKeys).toBe(2);
+  });
 });
