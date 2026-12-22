@@ -143,6 +143,22 @@ To update the entire fleet:
    warning-only behavior. Successful updates record the bounded compatibility
    migration ID in `.foundation-migrations.tsv`.
 
+#### Update guards
+
+An update refuses to start in these conditions:
+
+| Condition | Override |
+| :--- | :--- |
+| The project has uncommitted changes. | `--allow-dirty` or `FOUNDATION_ALLOW_DIRTY=true` |
+| The working-tree migrations no longer create a committed table. | `--allow-table-loss` or `FOUNDATION_ALLOW_TABLE_LOSS=true` |
+
+If the update itself removes a table, it restores the previous migrations and fails. No flag disables this guard.
+A dry run skips the first guard, because it changes no files.
+
+The `[SKIPPED]` list at the end names each managed patch that did not reach the project.
+`tooling/managed_patch_expectations.tsv` states what each patch leaves in a file.
+The fleet summary shows the count for each project, and `<project>.skipped.tsv` has the details.
+
 ### Agent Change Orchestration
 
 `ovasabi agent graph`, `ovasabi agent risk`, `ovasabi add feature`,

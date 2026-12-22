@@ -129,7 +129,7 @@ if [[ -f "$target/.foundation" && -d "$target/internal" ]]; then
   done
   check_exists "startup dependency wiring" "$startup_file"
   check_file_contains "startup initializes resilience runtime" "$startup_file" "resilience.New"
-  check_file_contains "startup registers dependencies with resilience" "$startup_file" 'RegisterDependency('
+  check_file_contains "startup registers dependencies with resilience" "$startup_file" $'RegisterDependency(\nkitstartup.RegisterResilience('
   check_file_contains "server uses registry" "$target/foundation/server-kit/go/httpserver/server.go" "server-kit/go/registry"
   check_file_contains "server uses graceful responses" "$target/foundation/server-kit/go/httpserver/server.go" "server-kit/go/graceful"
   check_file_contains "server uses metadata normalization" "$target/foundation/server-kit/go/httpserver/server.go" "server-kit/go/metadata"
@@ -142,7 +142,7 @@ if [[ -f "$target/.foundation" && -d "$target/internal" ]]; then
   check_file_contains "worker queues are bounded by config" "$target/internal/worker/registry.go" "DefaultQueueConfig"
   # Engine-canonical worker story: processors bridge onto river via the engine
   # (AddToWorkers) and the worker binary binds the foundation engine.
-  check_file_contains "worker main bridges engine processors onto river" "$target/cmd/worker/main.go" "AddToWorkers"
+  check_file_contains "worker main bridges engine processors onto river" "$target/cmd/worker/main.go" $'AddToWorkers\nkitstartup.RunWorker('
   check_file_contains "worker registry exposes processor seam" "$target/internal/worker/registry.go" "RegisterProcessors"
   check_no_project_match "internal code avoids JSON gRPC compatibility dispatch" "grpcsvc\\.Dispatch\\s*\\(|\\.Dispatch\\s*\\([^\\n]*grpcsvc\\.Envelope|grpcsvc\\.Envelope\\b" "$target/internal" "$target/cmd"
   check_no_project_match "services use Foundation domain errors" "type .*Error struct|type .*Error interface|func New.*Error\\(" "$target/internal/service"

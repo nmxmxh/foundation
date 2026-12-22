@@ -28,7 +28,7 @@ fi
 mkdir -p "$REPORT_DIR"
 
 fleet_tsv="$REPORT_DIR/fleet.tsv"
-printf 'slug\tpath\tstatus\texit_code\n' >"$fleet_tsv"
+printf 'slug\tpath\tstatus\texit_code\tskipped_patches\n' >"$fleet_tsv"
 failures=0
 total=0
 
@@ -51,14 +51,15 @@ while IFS=$'\t' read -r slug path || [[ -n "$slug" ]]; do
         failures=$((failures + 1))
         echo "Project update failed: $slug (exit $code); continuing fleet update" >&2
     fi
-    printf '%s\t%s\t%s\t%s\n' "$slug" "$project_path" "$status" "$code" >>"$fleet_tsv"
+    skipped="$(grep -c . "$REPORT_DIR/$(basename "$project_path").skipped.tsv" 2>/dev/null || true)"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$slug" "$project_path" "$status" "$code" "${skipped:--}" >>"$fleet_tsv"
 done <"$TSV_FILE"
 
 successes=$((total - failures))
 {
     printf '{"total":%d,"succeeded":%d,"failed":%d,"projects":[' "$total" "$successes" "$failures"
     first=true
-    while IFS=$'\t' read -r slug path status code; do
+    while IFS=$'\t' read -r slug path status code _; do
         [[ "$slug" == "slug" ]] && continue
         [[ "$first" == "true" ]] || printf ','
         first=false
@@ -74,11 +75,11 @@ successes=$((total - failures))
     echo "- Succeeded: $successes"
     echo "- Failed: $failures"
     echo
-    echo '| Project | Status | Exit |'
-    echo '| --- | --- | ---: |'
-    while IFS=$'\t' read -r slug _ status code; do
+    echo '| Project | Status | Exit | Skipped patches |'
+    echo '| --- | --- | ---: | ---: |'
+    while IFS=$'\t' read -r slug _ status code skipped; do
         [[ "$slug" == "slug" ]] && continue
-        echo "| $slug | $status | $code |"
+        echo "| $slug | $status | $code | $skipped |"
     done <"$fleet_tsv"
 } >"$REPORT_DIR/fleet.md"
 

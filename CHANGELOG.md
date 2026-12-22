@@ -6,6 +6,7 @@ All notable changes to Foundation will be documented in this file.
 
 ### Security
 
+- **security**: `ParseDeploymentEnv`, `PublishedJWTSecrets`, and `DeploymentPolicy` now own the environment, signing key, and CORS origin checks. The template calls them. `patch_config_deployment_policy` replaces the copies in existing projects, and retires two patches that skipped some projects silently.
 - **go**: Go 1.26.12 is now required across Core modules, CI workflows, Dockerfiles, and `tooling/versions.tsv` (`GO-2026-7037`, `GO-2026-7039`, `GO-2026-7049`, `GO-2026-7051`, `GO-2026-7052`). `server-kit/go` and `runtime-sdk/go` upgrade `golang.org/x/net` to `v0.64.0` (`GO-2026-7051`, `GO-2026-7052`). The managed `go_security` patch raises applications on their next foundation update. See `docs/evidence/go_security_2026-12-20.md`.
 - **security**, **httpserver**: **breaking change.** `GetClientIP` read the leftmost `X-Forwarded-For` entry and trusted every peer, so a client could pick its own rate-limit key. It now walks the header from the right past trusted proxies (private, loopback, link-local, CGNAT and `TRUSTED_PROXY_CIDRS`) and ignores forwarding headers from any other peer. The server limiter is now `TrafficLimiter`: public documents (`ConfigurePublicDocuments`) get their own per-address budget, verified search and AI crawlers share one budget per operator (`ConfigureCrawlers`), `/robots.txt` is never limited, and every 429 carries `Retry-After`. A crawler is verified by its operator's published IP list or by reverse-then-forward DNS, never by user agent alone. The API budget and its key are unchanged. `Server.TrafficStats` reports decisions per class. See the 2026-12-11 advisory in `docs/security_practices.md`. Guards: `traffic_limiter_test.go`, `TestServerSeparatesDocumentAndAPIBudgets`.
 - **scaffold**: a generated `backend` project can build. Its `go.mod` replaces `runtime-sdk/go`, but the scaffold copied that module only with WASM. Each Go profile now vendors `foundation/runtime-sdk/go`. Rust and TypeScript still need `WITH_WASM`. An update without `WITH_WASM` metadata infers WASM from `foundation/runtime-sdk/rust`. Guard: `check-scaffold-smoke` runs `go vet ./...` on `full` and `backend` projects.
@@ -20,6 +21,10 @@ All notable changes to Foundation will be documented in this file.
 
 ### Changed
 
+- **scaffold**: **breaking change.** An update refuses a project with uncommitted changes, unless `--allow-dirty` is set. It also refuses migrations that lost a committed table, and it lists each managed patch that did not reach the project.
+- **startup**: `RunWorker`, `StartEngine`, `OpenRuntimeStore`, `WarmProjectionScopes`, `TailProjectionEnvelopes`, `CacheStateStore`, `RegisterHealthChecks`, and `RegisterResilience` now own the worker and startup wiring that each project copied. The template calls them. River always has its own pool, so busy job handlers cannot stop the queue. `patch_shared_wiring` moves each known copy, reports each customized one, and replaces nine patches.
+- **server-kit**: 16 packages that no application uses are frozen in `tooling/frozen_modules.tsv`. They accept fixes, but no new export. `make check-frozen-modules` is the guard.
+- **tooling**: the patch hygiene gate refuses a new managed patch that rewrites application Go code.
 - **metadata**: tag normalization skips two regular expressions for a canonical tag. 24 tags: 14.6 µs and 145 allocations before, 2.5 µs and 1 allocation after. `FuzzNormalizeTagPart` compares it with the old pipeline.
 - **scratch**: `StackIndex` replaces `StackStringSet` (unreleased). It is 136 bytes instead of 2,200, uses a seeded hash, and also serves composite keys. `metadata`, `hermes`, and `database` share it in place of four copies of a three-tier ladder.
 - **database**: `AtomicBatch` (unreleased) is removed. `SendBatch` is already one implicit transaction, and the two measure the same. Its comment now says so, and warns that an error from the consumer does not roll back. `TestSendBatchIsAtomicLive` proves both on PostgreSQL 18. `HybridThresholdForPool` goes below 4 for a small pool, and a wrapped pool uses its own size.
@@ -35,6 +40,10 @@ All notable changes to Foundation will be documented in this file.
 
 ### Fixed
 
+- **startup**: the server job engine did not drain at shutdown. The template derived its cleanup context from the signal context, which had already ended, so River canceled each running job at once. `StartEngine` now keeps the deadline of the caller, but not its cancellation, and drains for at most 10 seconds. The template cleanup no longer inherits the cancellation. Existing projects get the engine fix with the next update, but their own cleanup function stays unchanged. Guard: `TestStartEngineDrainsAfterTheSignalContextEnds`.
+- **scaffold**: Docker stopped the server container after 15 seconds, but a shutdown can use 30 seconds for requests and 30 seconds for cleanups. The template now sets `stop_grace_period: 65s`. `patch_compose_stop_grace_period` raises the old 15s value in existing projects and keeps a custom value. Guard: `tests/compose_stop_grace_patch_test.sh`.
+- **scaffold**: `patch_nginx_edge_transport` added no keepalive pool when `server {` was the first line of the template. Guard: `tests/nginx_edge_patch_test.sh`.
+- **database**: `ResyncRiverJobSequence` could move the job ID sequence back while another process held an uncommitted ID, so a later insert failed. It now only moves the sequence forward. Guard: the live sequence test in `servicebacked/startup_test.go`.
 - hermes: the TTL sweep ran over every record on every apply, making writes
   O(records) under the partition lock. It now runs at most every TTL/256
   (capped at 30s); reads already skipped expired records.

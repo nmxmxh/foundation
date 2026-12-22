@@ -254,8 +254,12 @@ keys are reported and left alone.
 | irreversible version differs but is in range | **hold**, report, never touch | a supported state |
 | irreversible version outside range | **fail**, halt the update | proceeding could run migrations against an unsupported engine |
 
-The last row is the only condition that stops an update, and it is the one this
-entire boundary exists to prevent.
+| project has uncommitted changes | **fail** before the update | nobody can review a mixed diff |
+| migrations lost a table | **fail**, and restore the files | a new database would miss the table |
+| patch did not reach a file | **warn**, and list the patch | the project misses a fix |
+
+Only the rows marked **fail** stop an update. See `foundation_tooling.md` for the
+override flags.
 
 ## 8. Rules
 
@@ -266,9 +270,12 @@ entire boundary exists to prevent.
 4. Validate projects against `.env`, never `.env.example`.
 5. New managed patches declare `# @since`. Patches below the minimum supported
    version get deleted, not kept "just in case".
-6. Prefer parameters over forks. If a project has to edit a Foundation file to
+6. Do not add a patch that rewrites application Go code. Put the behaviour in a
+   `server-kit` function that applications call. `tooling/app_code_patches.txt`
+   lists the patches that predate this rule, and the list may only shrink.
+7. Prefer parameters over forks. If a project has to edit a Foundation file to
    express a choice, that choice should have been a variable.
-7. A project's deliberate decisions belong in `.env` or
+8. A project's deliberate decisions belong in `.env` or
    `docker-compose.override.yml`, where the merge guarantees they win.
 
 ## References

@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/security"
 )
 
 // Config holds all application configuration
@@ -124,10 +126,11 @@ type Config struct {
 
 // Load loads configuration from environment variables
 func Load() (*Config, error) {
-	env, err := normalizeEnv(getEnv("APP_ENV", "development"))
+	parsedEnv, err := security.ParseDeploymentEnv(getEnv("APP_ENV", "development"))
 	if err != nil {
 		return nil, err
 	}
+	env := string(parsedEnv)
 	cfg := &Config{
 		Env:                                 env,
 		Port:                                getEnvInt("PORT", 8080),
@@ -244,40 +247,15 @@ func (c *Config) validate() error {
 	return nil
 }
 
-// knownWeakJWTSecrets are signing keys that are public knowledge: scaffold
-// placeholders and, historically, a shared "hardened" literal that shipped in
-// every generated project's compose file. Rejecting only the empty string is
-// not enough, because a compose fallback guarantees the value is never empty —
-// a deploy that forgets to set JWT_SECRET then passes validation and signs
-// tokens with a key anyone can read. Length is not the property that matters
-// here; publication is.
-var knownWeakJWTSecrets = map[string]struct{}{
-	"dev-change-me": {},
-	"change-this-to-a-secure-random-string-in-production": {},
-	"test-secret-key": {},
-	"Nx7Qk2vZpR8mYcJ4hLwT9sBdF3aVuGeHqMoI1jXnKrPyZ0AbCdEfSgUvWiOhLtMn": {},
-}
-
+// validateSecurity applies the Foundation deployment policy. The rules live in
+// server-kit, so a Foundation update changes them without an edit here.
 func (c *Config) validateSecurity() error {
-	if c.JWTSecret == "" && c.IsProduction() {
-		return fmt.Errorf("JWT_SECRET is required in production")
-	}
-	if c.RequireAuth && c.JWTSecret == "" {
-		return fmt.Errorf("JWT_SECRET is required when REQUIRE_AUTH is true")
-	}
-	if _, weak := knownWeakJWTSecrets[c.JWTSecret]; weak && c.IsProduction() {
-		return fmt.Errorf("JWT_SECRET is a known placeholder or previously published value; " +
-			"generate a fresh secret (openssl rand -base64 48) and rotate any tokens signed with the old one")
-	}
-	if c.IsProduction() && len(c.AllowedOrigins) == 0 {
-		return fmt.Errorf("ALLOWED_ORIGINS must contain explicit origins in production")
-	}
-	for _, origin := range c.AllowedOrigins {
-		if origin == "*" && c.IsProduction() {
-			return fmt.Errorf("ALLOWED_ORIGINS cannot contain wildcard origins in production")
-		}
-	}
-	return nil
+	return security.DeploymentPolicy{
+		Env:            c.Env,
+		JWTSecret:      c.JWTSecret,
+		RequireAuth:    c.RequireAuth,
+		AllowedOrigins: c.AllowedOrigins,
+	}.Validate()
 }
 
 func (c *Config) validateDatabase() error {
@@ -331,61 +309,24 @@ func (c *Config) validateRuntime() error {
 	return nil
 }
 
-// The predicates below canonicalise through normalizeEnv, so a Config
-// assembled without Load — in a test, or by an embedder — cannot read as
-// development merely because its Env is spelled "Production" or "prod". Load
-// canonicalises Env already, making this redundant on that path and
-// load-bearing on every other.
+// The predicates below parse Env again. A Config that a test or an embedder
+// assembled without Load then reads "prod" as production too.
 
 func (c *Config) IsDevelopment() bool {
-	return c.envIs("development")
+	return c.envIs(security.EnvDevelopment)
 }
 
 func (c *Config) IsProduction() bool {
-	return c.envIs("production")
+	return c.envIs(security.EnvProduction)
 }
 
 func (c *Config) IsTest() bool {
-	return c.envIs("test")
+	return c.envIs(security.EnvTest)
 }
 
-func (c *Config) envIs(name string) bool {
-	normalized, err := normalizeEnv(c.Env)
-	if err != nil {
-		// An Env that Load would have refused names no posture at all, so it
-		// cannot answer true to any of them — least of all production.
-		return false
-	}
-	return normalized == name
-}
-
-// normalizeEnv canonicalises APP_ENV before anything reads it.
-//
-// The entire deployment posture — RequireAuth, ProtectOperationalEndpoints,
-// the weak-JWT-secret check, the CORS wildcard rejection — is decided by
-// comparing this value against "production" exactly. An APP_ENV of
-// "Production" or "prod" therefore produced a server that logged as
-// production (logger compares with EqualFold) while running the development
-// posture: auth optional, operational endpoints unauthenticated, placeholder
-// signing keys accepted, wildcard origins allowed. Nothing in the running
-// system announced the difference.
-//
-// Unrecognised values are refused rather than defaulted. A refused boot is a
-// bug report; a silent downgrade to development is an incident.
-func normalizeEnv(raw string) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "development", "dev":
-		return "development", nil
-	case "test", "testing":
-		return "test", nil
-	case "production", "prod":
-		return "production", nil
-	default:
-		return "", fmt.Errorf(
-			"APP_ENV %q is not a recognized environment: use development, test, or production",
-			raw,
-		)
-	}
+func (c *Config) envIs(want security.DeploymentEnv) bool {
+	env, err := security.ParseDeploymentEnv(c.Env)
+	return err == nil && env == want
 }
 
 func getEnv(key, fallback string) string {

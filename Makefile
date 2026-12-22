@@ -1,7 +1,7 @@
 .PHONY: all generate-contracts build install-ts-deps audit-ts-deps frontend-build delivery-metrics test test-go test-go-race test-ts test-rust test-rust-sdk test-native-rust test-rust-loom check-rust test-service-backed test-service-backed-load test-load-research test-bench test-bench-go test-bench-native-rust test-bench-frontend test-bench-history profile-render-surface bench-simd bench-sustained lint verify docker-up docker-down migrate-up help \
 	check-scaffold-manifest check-init-project check-update-project check-scaffold-smoke check-scaffold-idempotency check-scaffold-seed-drift check-migration-seed-policy check-lifecycle-contract-generator check-frontend-prototype-generator check-frontend-commands-generator check-agent-change \
 	check-core-validation-contract check-contract-drift check-runtime-contract-field-drift check-perfect-hash check-tsconfig-base check-agent-contract check-practice-controls check-runtime-performance-contracts check-frontend-runtime-workbench check-formal-methods check-spec-conformance check-operational-excellence check-go-fix check-go-static-analysis check-rust-static-analysis check-ts-static-analysis check-gate-tests-wired check-coding-practices check-testing-practices check-go-concurrency-practices \
-	check-rust-runtime-practices check-logging-practices check-metadata-practices check-dynamic-payload-practices check-database-practices check-atomic-lane-purity check-statemachine-purity check-redis-practices check-river-practices check-migration-structure check-directory-ownership check-enforcement-integrity check-foundation-assets check-server-kit-module-contract check-server-kit-usage \
+	check-frozen-modules check-rust-runtime-practices check-logging-practices check-metadata-practices check-dynamic-payload-practices check-database-practices check-atomic-lane-purity check-statemachine-purity check-redis-practices check-river-practices check-migration-structure check-directory-ownership check-enforcement-integrity check-foundation-assets check-server-kit-module-contract check-server-kit-usage \
 	check-doc-references check-doc-api-references check-markdown-frontmatter check-reuse-catalog reuse-catalog reuse-fleet-report check-ovasabi-cli check-package-licenses check-benchmark-evidence check-server-kit-module-parity bench-zerocopy-linux bench-holepunch-linux bench-ws-netlab bench-ws-netlab-tuning \
 	check-lifecycle-manifest check-app-security-profile check-coverage-ratchet check-benchmark-ratchet check-transport-ladder check-system-profiling lifecycle-manifest check-fleet check-fast
 
@@ -30,6 +30,7 @@ FOUNDATION_LINT_CHECKS := \
 	check-tsconfig-base \
 	check-version-consistency \
 	check-managed-patch-hygiene \
+	check-frozen-modules \
 	check-doc-references \
 	check-doc-api-references \
 	check-markdown-frontmatter \
@@ -317,8 +318,10 @@ check-init-project:
 	@tests/init_project_test.sh
 
 check-update-project:
+	@PYTHONDONTWRITEBYTECODE=1 python3 tests/deployment_policy_patch_test.py
+	@tests/update_guards_test.sh
 	@python3 tests/go_security_update_test.py
-	@PYTHONDONTWRITEBYTECODE=1 python3 tests/startup_patch_guards_test.py
+	@PYTHONDONTWRITEBYTECODE=1 python3 tests/shared_wiring_patch_test.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 tests/deep_resource_profiler_test.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 tests/river_retention_patch_test.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 tests/river_practices_check_test.py
@@ -339,9 +342,9 @@ check-scaffold-idempotency:
 	@tests/nginx_client_identity_patch_test.sh
 	@tests/docker_build_cache_patch_test.sh
 	@tests/compose_tcp_idle_patch_test.sh
+	@tests/compose_stop_grace_patch_test.sh
 	@tests/static_precompress_patch_test.sh
 	@tests/service_worker_push_patch_test.sh
-	@tests/worker_eventlog_maintenance_patch_test.sh
 	@tests/product_agent_guide_patch_test.sh
 	@tests/reuse_catalog_patch_test.sh
 
@@ -449,6 +452,9 @@ check-go-fix:
 
 check-version-consistency:
 	@tooling/scripts/version_consistency_check.sh .
+
+check-frozen-modules:
+	@tooling/scripts/frozen_modules_check.sh .
 
 check-managed-patch-hygiene:
 	@tooling/scripts/managed_patch_hygiene_check.sh .

@@ -1,0 +1,31 @@
+# What each managed patch leaves in a project. scaffold_managed_patches.sh reads this
+# after all patches and reports a patch as skipped when its result is absent.
+#
+# applies:  regex that a file must match before the row counts; "-" means always.
+# expected: regex that proves the patch, or an equal hand-written change.
+# patch	file_glob	applies	expected	what_to_do
+config_deployment_policy	internal/config/config.go	APP_ENV	security\.ParseDeploymentEnv	parse APP_ENV with security.ParseDeploymentEnv
+config_deployment_policy	internal/config/config.go	JWTSecret	security\.(PublishedJWTSecrets|DeploymentPolicy)	refuse published signing keys with security.PublishedJWTSecrets
+config_deployment_policy	internal/config/config.go	AllowedOrigins	== "\*"|security\.DeploymentPolicy	refuse empty and wildcard ALLOWED_ORIGINS in production with security.DeploymentPolicy
+config_state_store_cache	internal/config/config.go	StateStore 	StateStoreCacheDriver	load the STATE_STORE_CACHE settings
+river_retention_config	internal/config/config.go	-	RiverRetentionTier	load RIVER_RETENTION_TIER
+server_enable_profiling	cmd/server/main.go	httpserver\.Config	EnableProfiling	set httpserver.Config.EnableProfiling from the config
+shared_wiring	internal/startup/dependencies.go	server-kit/go/hermes"	HermesWarmScopes	warm the HERMES_WARM_SCOPES projections with startup.WarmProjectionScopes
+shared_wiring	internal/startup/dependencies.go	server-kit/go/hermes"	HermesEnvelopeFallback	wire HERMES_ENVELOPE_FALLBACK with startup.TailProjectionEnvelopes
+shared_wiring	internal/startup/dependencies.go	server-kit/go/hermes"	hermessnapshot	wire HERMES_SNAPSHOT_DIR into the Hermes store options
+config_state_store_cache	internal/config/config.go	RiverRetentionTier	RiverDirectURL	load RIVER_DIRECT_URL, and pass it to startup.JobQueueOptions
+config_state_store_cache	internal/config/config.go	RiverRetentionTier	DBRiverMaxConns	load DB_RIVER_MAX_CONNS, and pass it to startup.JobQueueOptions
+docgen_route_catalog	cmd/docgen/main.go	-	route-catalog	add the route-catalog subcommand
+docgen_named_schema_refs	cmd/docgen/main.go	-	ensureNamedSchema	emit named schema references
+foundation_event_log_publish_claim_schema	migrations/*.up.sql	CREATE TABLE IF NOT EXISTS foundation_event_log	publish_claim_expires_at	add the publish_claim columns with a migration
+makefile_local_include	Makefile	-	^-include Makefile\.local	include Makefile.local
+makefile_reuse_catalog	Makefile	-	^check-reuse-catalog:	add the reuse catalog targets
+makefile_projection_audience	Makefile	-	^check-projection-audience:	add the projection audience check
+dockerfile_build_bounds	Dockerfile	CGO_ENABLED	GO_BUILD_PARALLELISM	bound the Go build parallelism
+docker_build_cache	Dockerfile	AS builder	FROM go-deps AS builder	build from the cached go-deps stage
+static_precompression	Dockerfile	AS frontend-builder	precompress-static\.mjs	precompress static assets in the build
+compose_stop_grace_period	docker-compose.yml	-server	stop_grace_period:	set stop_grace_period on the server
+compose_tcp_idle_restart	docker-compose.yml	-server	tcp_slow_start_after_idle	disable TCP slow start after idle
+nginx_edge_transport	config/default.conf.template	-	upstream foundation_backend	use the keepalive upstream
+nginx_client_identity	config/default.conf.template	-	burst=150	use the client identity rate limits
+service_worker_push	frontend/public/sw.js	-	sw-push\.js|addEventListener\(['"]push['"]	import the push handler

@@ -51,6 +51,7 @@ metadata	12
 metrics	10
 money	3
 objectstore	8
+objectstore/objectstoretest	0
 observability	12
 placement	1
 policy	0
@@ -62,12 +63,14 @@ redis	12
 registry	12
 resilience	12
 retry	12
+sampling	0
 scaling	12
 scratch	12
 security	12
 servicebacked	0
 slo	4
 startup	1
+statemachine	0
 tracing	12
 transfer	1
 vectorstr	0

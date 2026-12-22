@@ -120,9 +120,10 @@ else
 fi
 
 if [[ -f "$target/cmd/worker/main.go" ]]; then
-  check_pattern "worker initializes River client" "river\\.NewClient" "$target/cmd/worker/main.go"
-  check_pattern "worker uses pgx River driver" "riverpgxv5\\.New" "$target/cmd/worker/main.go"
-  check_pattern "worker has bounded shutdown" "context\\.WithTimeout" "$target/cmd/worker/main.go"
+  # startup.RunWorker creates the client and bounds the shutdown.
+  check_pattern "worker initializes River client" "river\\.NewClient|kitstartup\\.RunWorker\\(" "$target/cmd/worker/main.go"
+  check_pattern "worker uses pgx River driver" "riverpgxv5\\.New|kitstartup\\.RunWorker\\(" "$target/cmd/worker/main.go"
+  check_pattern "worker has bounded shutdown" "context\\.WithTimeout|kitstartup\\.RunWorker\\(" "$target/cmd/worker/main.go"
 fi
 
 if [[ -f "$target/internal/worker/registry.go" ]]; then

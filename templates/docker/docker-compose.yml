@@ -81,7 +81,9 @@ services:
     # Same TCP setting as the frontend, for deployments that send browsers here directly.
     sysctls:
       net.ipv4.tcp_slow_start_after_idle: 0
-    stop_grace_period: 15s
+    # The server has 30 seconds to finish requests, then 30 seconds for its cleanups.
+    # A shorter limit kills it in the middle of a shutdown.
+    stop_grace_period: 65s
     depends_on:
       app-redis:
         condition: service_healthy

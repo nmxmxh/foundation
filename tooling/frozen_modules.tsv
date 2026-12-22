@@ -1,0 +1,29 @@
+# server-kit packages that no fleet application compiles in.
+#
+# frozen:  fixes, tests, and removals only. No new export until an application
+#          needs the package. To unfreeze, wire it into the application first,
+#          refresh module_consumers.tsv, then delete the row here.
+# harness: test and command support; an application is not its consumer.
+#
+# package<TAB>state<TAB>export_limit
+adapter/emailx	frozen	39
+adapter/oauthx	frozen	28
+adapter/pushx/cmd/vapidkeys	harness	-
+adapter/smsx	frozen	19
+adapter/whatsappx	frozen	142
+appbench	harness	-
+bulk	frozen	96
+chain	frozen	7
+connector/graphqlx	frozen	8
+connector/grpcx	frozen	8
+connector/wsx	frozen	8
+dst	harness	-
+featureflags	frozen	40
+httpapi/transferroute	frozen	10
+objectstore/objectstoretest	harness	-
+policy	frozen	47
+sampling	frozen	17
+servicebacked	harness	-
+statemachine	frozen	108
+vectorstr	frozen	14
+versioning	frozen	32

@@ -192,15 +192,15 @@ make migrate-up              # Run DB migrations
 ## Server-Kit Modules (Key Primitives)
 
 "Apps" is how many fleet apps compile the package in, directly or through another package.
-`tooling/scripts/module_consumers.sh` measures it into `tooling/module_consumers.tsv` (12 apps, 2026-11-28).
+`tooling/scripts/module_consumers.sh` measures it into `tooling/module_consumers.tsv` (12 apps, 2026-12-21).
 Compiled in is not switched on: "opt-in" rows do nothing until an app configures them.
-A row with 0 apps is a candidate for an experimental area. Check it before you build on it.
+A row with 0 apps is frozen in `tooling/frozen_modules.tsv`: it accepts fixes, but no new export until an app needs it.
 
 | Module | Apps | Purpose |
 | :--- | :--- | :--- |
 | `errors` | 12 | Categorized error taxonomy with HTTP mapping. |
 | `metadata` | 12 | Request metadata in context: correlation, tenant, request ID (`FromContext`, `IntoContext`, `EnsureCorrelation`). Owns the metadata object layout: read keys with `CorrelationIDFromObject` and related accessors, never by name. |
-| `security` | 12 | Auth middleware, capability masks, and the trusted tenant: `GetOrganizationIDFromContext`, `GetUserIDFromContext`. |
+| `security` | 12 | Auth middleware, capability masks, and the trusted tenant: `GetOrganizationIDFromContext`, `GetUserIDFromContext`. Owns the deployment policy (`ParseDeploymentEnv`, `DeploymentPolicy`): environment, signing key, and CORS origin checks. |
 | `auth` | 12 | JWT issue and validation (`JWTManager`, `ParseBearerToken`). The tenant comes from `security`, not from here. |
 | `httpserver` | 12 | HTTP and WebSocket server: middleware chain, WebSocket drain on shutdown, opt-in profiling. |
 | `policy` | 0 | Policy-as-code engine (principal, action, resource, conditions) and an ISOP analyzer that minimizes boolean rules. |
@@ -214,6 +214,7 @@ A row with 0 apps is a candidate for an experimental area. Check it before you b
 | `cache` | 12 | Cache-aside patterns with TTL policies and invalidation. |
 | `healthcheck` | 12 | Liveness/Readiness probes for all dependencies. |
 | `worker` | 12 | River-based background job handling. |
+| `startup` | 1 | Process wiring: `RunWorker`, `StartEngine`, `OpenRuntimeStore`, projection warming, and health and resilience registration. Call it; do not copy it. |
 | `transfer` | 1 | Progress-bearing upload/download lifecycle with bookend events. HTTP upload routes are in `httpapi/transferroute`. |
 | `projectiongw` | 10 | HTTP and WebSocket gateway for Hermes-backed read paths. |
 | `discovergw` | 1 | Public, anonymous read surface over `projectiongw`: one fixed tenant and a mandatory scope allowlist. |

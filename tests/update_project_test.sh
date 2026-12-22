@@ -78,7 +78,7 @@ EOF
 cp "$PROJECT_DIR/dependency-spies/npm" "$PROJECT_DIR/dependency-spies/go"
 chmod +x "$PROJECT_DIR/dependency-spies/npm" "$PROJECT_DIR/dependency-spies/go"
 DEPENDENCY_SPY_LOG="$PROJECT_DIR/dependency-spy.log" PATH="$PROJECT_DIR/dependency-spies:$PATH" \
-    "$FOUNDATION_DIR/scripts/update-project.sh" "$PROJECT_DIR" --skip-deps >/dev/null
+    "$FOUNDATION_DIR/scripts/update-project.sh" "$PROJECT_DIR" --skip-deps --allow-dirty >/dev/null
 assert_absent "dependency-spy.log"
 assert_contains "rust/src/unit.rs" "fn execute"
 assert_not_contains "rust/src/unit.rs" "fn run"
@@ -94,7 +94,7 @@ assert_file ".clauderules"
 assert_file "cmd/worker/main.go"
 assert_file "cmd/docgen/main.go"
 assert_file "internal/bootstrap/services.go"
-assert_contains "internal/startup/dependencies.go" "hermes.WrapRuntimeStore"
+assert_contains "internal/startup/dependencies.go" "kitstartup.OpenRuntimeStore"
 assert_not_contains ".gitignore" "\\*\\*/generated/"
 assert_not_contains "foundation/.gitignore" "\\*\\*/generated/"
 assert_contains ".env.example" "HERMES_MAX_RECORDS_PER_SCOPE"

@@ -69,6 +69,13 @@ for t in sorted(out):
 PY
 }
 
+# A project template can start with the server block, with no line above it.
+seed_legacy_project "$WORK/first_line"
+sed -n '/^server {/,$p' "$SCRIPT_DIR/fixtures/nginx_edge_legacy/default.conf.template" >"$WORK/first_line/config/default.conf.template"
+run_patch "$WORK/first_line" >/dev/null
+grep -Fq 'upstream foundation_backend' "$WORK/first_line/config/default.conf.template" ||
+    fail "the keepalive pool is missing when the server block is on the first line"
+
 seed_legacy_project "$WORK/project"
 if grep -Fq 'upstream foundation_backend' "$WORK/project/config/default.conf.template"; then
     fail "fixture is not legacy: it already carries the keepalive pool"

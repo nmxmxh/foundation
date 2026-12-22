@@ -108,12 +108,51 @@ while IFS= read -r fn; do
 done < <(grep -oE '^(patch|rename|sync|replace|ensure|remove)_[a-z0-9_]+\(\) \{' "$patch_script" | sed 's/() {//')
 
 # ---------------------------------------------------------------------------
+# patches that rewrite application Go code may only decrease
+#
+# Behaviour that is patched into each application can miss one, and nothing
+# tests the result. New behaviour belongs in a server-kit function. The list
+# names the patches that predate this rule.
+# ---------------------------------------------------------------------------
+
+app_code_list="$target/tooling/app_code_patches.txt"
+app_code_now="$(awk '
+  /^patch_[a-z0-9_]+\(\) \{/ { name = $1; sub(/\(\)/, "", name) }
+  name && /(cmd|internal)\/[a-z_\/]+\.go/ { print name }
+  /^}/ { name = "" }
+' "$patch_script" | LC_ALL=C sort -u)"
+app_code_known="$(grep -v '^#' "$app_code_list" | LC_ALL=C sort -u)"
+app_code_new="$(comm -23 <(print -r -- "$app_code_now") <(print -r -- "$app_code_known"))"
+app_code_gone="$(comm -13 <(print -r -- "$app_code_now") <(print -r -- "$app_code_known"))"
+if [[ -n "$app_code_new" ]]; then
+  echo "[FAIL] new patches rewrite application Go code:"
+  print -r -- "$app_code_new" | sed 's/^/  /'
+  echo "  Put the behaviour in a server-kit function that applications call."
+  failed=1
+fi
+if [[ -n "$app_code_gone" ]]; then
+  echo "[FAIL] retired patches are still in tooling/app_code_patches.txt:"
+  print -r -- "$app_code_gone" | sed 's/^/  /'
+  failed=1
+fi
+
+# Each expectation row must name a real patch, or the skip report misleads.
+while IFS=$'\t' read -r name _; do
+  [[ -z "$name" || "$name" == \#* ]] && continue
+  if ! grep -Fq "patch_${name}() {" "$patch_script"; then
+    echo "[FAIL] tooling/managed_patch_expectations.tsv names an unknown patch: $name"
+    failed=1
+  fi
+done < "$target/tooling/managed_patch_expectations.tsv"
+
+# ---------------------------------------------------------------------------
 
 echo
 echo "Managed patch hygiene:"
 echo "  patches:            $total"
 echo "  missing @since:     $missing"
 echo "  retirable:          $retirable"
+echo "  rewrite app code:   $(print -r -- "$app_code_now" | grep -c .)"
 echo "  defined not called: $uninvoked"
 echo "  min supported:      $min_supported"
 

@@ -40,7 +40,7 @@ assert_backend_profile
 test_step "update a backend-profile project without WASM metadata"
 grep -v '^WITH_WASM=' "$BACKEND_DIR/.foundation" >"$TMP_DIR/backend.foundation"
 cp "$TMP_DIR/backend.foundation" "$BACKEND_DIR/.foundation"
-"$FOUNDATION_DIR/scripts/update-project.sh" "$BACKEND_DIR" --skip-deps >/dev/null
+"$FOUNDATION_DIR/scripts/update-project.sh" "$BACKEND_DIR" --skip-deps --allow-dirty >/dev/null
 assert_backend_profile
 
 (

@@ -271,8 +271,8 @@ published key.
 
 **Fixed in Foundation.** The compose template is back to a self-announcing
 placeholder; the managed patch is now a reverse patch that restores it in
-projects that already applied the original; `patch_config_weak_jwt_denylist`
-carries a weak-secret denylist into create-mode `internal/config/config.go`; and
+projects that already applied the original; `security.PublishedJWTSecrets` holds the
+refused values, and `patch_config_deployment_policy` makes each project call it; and
 `TestProductionRejectsKnownWeakJWTSecrets` ships in the forced config test
 baseline. A project that has not rotated now fails at startup in production
 instead of signing with a known key.

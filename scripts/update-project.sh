@@ -9,6 +9,7 @@ FOUNDATION_VERSION="$(cat "$FOUNDATION_DIR/VERSION" 2>/dev/null || echo "1.0.0")
 
 source "$FOUNDATION_DIR/scripts/lib/foundation.sh"
 source "$FOUNDATION_DIR/scripts/lib/scaffold.sh"
+source "$FOUNDATION_DIR/scripts/lib/update_guards.sh"
 
 show_help() {
     cat <<'EOF'
@@ -35,6 +36,10 @@ Options:
   --no-auto-reseed    Preserve untouched create-mode files instead of safely reseeding
   --report-dir <path> Write JSON, Markdown, and deterministic changed-file reports
   --validate          Run project scaffold validation after synchronization
+  --allow-dirty       Update a project that has uncommitted changes
+                      (or set FOUNDATION_ALLOW_DIRTY=true)
+  --allow-table-loss  Accept migrations that no longer create committed tables
+                      (or set FOUNDATION_ALLOW_TABLE_LOSS=true)
   --verify-idempotence  Run a dry second pass and require no managed patch drift
   --help, -h          Show this help message
 
@@ -82,6 +87,8 @@ AUTO_RESEED_UNTOUCHED="true"
 REPORT_DIR=""
 VALIDATE="false"
 VERIFY_IDEMPOTENCE="false"
+ALLOW_DIRTY="${FOUNDATION_ALLOW_DIRTY:-false}"
+ALLOW_TABLE_LOSS="${FOUNDATION_ALLOW_TABLE_LOSS:-false}"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -163,6 +170,14 @@ while [[ $# -gt 0 ]]; do
             ;;
         --verify-idempotence)
             VERIFY_IDEMPOTENCE="true"
+            shift
+            ;;
+        --allow-dirty)
+            ALLOW_DIRTY="true"
+            shift
+            ;;
+        --allow-table-loss)
+            ALLOW_TABLE_LOSS="true"
             shift
             ;;
         --no-native)
@@ -258,6 +273,13 @@ if [[ ! -f "$FOUNDATION_FILE" ]]; then
     foundation_log_warn "Preflight: .foundation metadata is missing; inferred project settings will be recorded"
 fi
 
+if [[ "$DRY_RUN" != "true" ]]; then
+    guard_clean_tree || exit 1
+fi
+guard_migrations_begin || exit 1
+SKIP_REPORT_TMP="$(mktemp "${TMPDIR:-/tmp}/foundation-skipped.XXXXXX")"
+trap guard_on_exit EXIT
+
 before_manifest=""
 if git -C "$PROJECT_PATH" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     before_manifest="$(git -C "$PROJECT_PATH" status --porcelain=v1 | LC_ALL=C sort)"
@@ -299,7 +321,8 @@ else
             foundation_log_info "[DRY RUN] Would apply managed scaffold patches"
         else
             foundation_log_info "Applying managed scaffold patches..."
-            "$FOUNDATION_DIR/tooling/scripts/scaffold_managed_patches.sh" "$PROJECT_PATH"
+            FOUNDATION_SKIP_REPORT="$SKIP_REPORT_TMP" \
+                "$FOUNDATION_DIR/tooling/scripts/scaffold_managed_patches.sh" "$PROJECT_PATH"
             foundation_log_success "Managed scaffold patches applied"
         fi
     fi
@@ -356,7 +379,8 @@ if [[ "$VERIFY_IDEMPOTENCE" == "true" ]]; then
         foundation_log_info "[DRY RUN] Would verify a second update pass"
     else
         idempotence_before="$(git -C "$PROJECT_PATH" status --porcelain=v1 2>/dev/null | grep -v ' \.foundation$' | LC_ALL=C sort || true)"
-        second_args=("$PROJECT_PATH")
+        second_args=("$PROJECT_PATH" --allow-dirty)
+        [[ "$ALLOW_TABLE_LOSS" == "true" ]] && second_args+=(--allow-table-loss)
         [[ "$SKIP_DEPS" == "true" ]] && second_args+=(--skip-deps)
         [[ "$FORCE" == "true" ]] && second_args+=(--force)
         [[ "$AUTO_RESEED_UNTOUCHED" != "true" ]] && second_args+=(--no-auto-reseed)
@@ -371,6 +395,8 @@ if [[ "$VERIFY_IDEMPOTENCE" == "true" ]]; then
     fi
 fi
 
+skipped_patches="$(grep -c . "$SKIP_REPORT_TMP" || true)"
+
 if [[ -n "$REPORT_DIR" ]]; then
     mkdir -p "$REPORT_DIR"
     report_base="$REPORT_DIR/$(basename "$PROJECT_PATH")"
@@ -379,8 +405,9 @@ if [[ -n "$REPORT_DIR" ]]; then
         after_manifest="$(git -C "$PROJECT_PATH" status --porcelain=v1 | LC_ALL=C sort)"
     fi
     printf '%s\n' "$after_manifest" >"${report_base}.changes.txt"
+    cp "$SKIP_REPORT_TMP" "${report_base}.skipped.tsv"
     cat >"${report_base}.json" <<EOF
-{"project":"$PROJECT_NAME","path":"$PROJECT_PATH","dry_run":$DRY_RUN,"status":"success","validation":"$validation_status","idempotence":"$idempotence_status","migration_id":"$migration_id","changed_manifest":"${report_base}.changes.txt"}
+{"project":"$PROJECT_NAME","path":"$PROJECT_PATH","dry_run":$DRY_RUN,"status":"success","validation":"$validation_status","idempotence":"$idempotence_status","migration_id":"$migration_id","skipped_patches":$skipped_patches,"changed_manifest":"${report_base}.changes.txt"}
 EOF
     cat >"${report_base}.md" <<EOF
 # Foundation update: $PROJECT_NAME
@@ -390,6 +417,7 @@ EOF
 - Validation: $validation_status
 - Idempotence: $idempotence_status
 - Migration: $migration_id
+- Skipped patches: $skipped_patches (see $(basename "${report_base}.skipped.tsv"))
 - Changed-file manifest: $(basename "${report_base}.changes.txt")
 EOF
 fi
@@ -399,4 +427,7 @@ if [[ "$validation_status" == "failed" || "$idempotence_status" == "failed" ]]; 
     exit 1
 fi
 
+if [[ "$skipped_patches" -gt 0 ]]; then
+    foundation_log_warn "$skipped_patches managed patch(es) did not reach this project; see the [SKIPPED] list above"
+fi
 foundation_log_success "Project synchronized to foundation v$FOUNDATION_VERSION"

@@ -19,6 +19,7 @@ foundation_version="$(cat "$foundation_root/VERSION" 2>/dev/null || echo "unknow
 
 patched=0
 version_conflicts=0
+skipped_patches=()
 
 # The patch ledger makes "which fixes has this project received" answerable.
 #
@@ -42,6 +43,51 @@ log_patch() {
   fi
   printf '%s\t%s\t%s\n' \
     "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" "$foundation_version" "$label" >>"$ledger"
+}
+
+# note_skip PATCH FILE REASON records a patch that this project did not receive.
+note_skip() {
+  skipped_patches+=("$1"$'\t'"$2"$'\t'"$3")
+}
+
+# Reports each patch whose result is absent although its file is present.
+#
+# A patch declines when it does not know the shape of a file. That is safe, but
+# it was silent, so a project could miss a fix for months. The expectations file
+# states what each patch leaves behind, and this function looks for it.
+report_skipped_patches() {
+  local table="$foundation_root/tooling/managed_patch_expectations.tsv"
+  local name glob applies expected reason file found applicable
+  if [[ -f "$table" ]]; then
+    while IFS=$'\t' read -r name glob applies expected reason; do
+      [[ -z "$name" || "${name:0:1}" == "#" ]] && continue
+      found=false
+      applicable=false
+      while IFS= read -r file; do
+        [[ -n "$file" ]] || continue
+        [[ "$applies" == "-" ]] || grep -Eq -- "$applies" "$file" || continue
+        applicable=true
+        if grep -Eq -- "$expected" "$file"; then found=true; fi
+      done < <(compgen -G "${target//[/\\[}/$glob" || true)
+      if [[ "$applicable" == true && "$found" == false ]]; then
+        note_skip "$name" "$glob" "$reason"
+      fi
+    done <"$table"
+  fi
+
+  if [[ -n "${FOUNDATION_SKIP_REPORT:-}" ]]; then
+    : >"$FOUNDATION_SKIP_REPORT"
+  fi
+  [[ ${#skipped_patches[@]} -gt 0 ]] || return 0
+  local entry
+  printf '\n[SKIPPED] %d patch(es) did not reach this project. Apply them by hand:\n' "${#skipped_patches[@]}"
+  for entry in "${skipped_patches[@]}"; do
+    IFS=$'\t' read -r name file reason <<<"$entry"
+    printf '  %-34s %s: %s\n' "$name" "$file" "$reason"
+    if [[ -n "${FOUNDATION_SKIP_REPORT:-}" ]]; then
+      printf '%s\n' "$entry" >>"$FOUNDATION_SKIP_REPORT"
+    fi
+  done
 }
 
 # ---------------------------------------------------------------------------
@@ -1851,43 +1897,6 @@ CREATE INDEX IF NOT EXISTS idx_foundation_event_log_claim
   done < <(find "$target/migrations" -maxdepth 1 -type f -name '*.up.sql' 2>/dev/null | sort)
 }
 
-# patch_worker_eventlog_maintenance wires eventlog.RegisterMaintenance into the
-# worker main. The call registers nothing until EVENTLOG_ARCHIVE_DIR is set, so
-# the patch changes no behavior by itself. It is atomic: all three edits land,
-# or the file is restored and a manual step is reported.
-# @since 0.0.1
-patch_worker_eventlog_maintenance() {
-  local main="$target/cmd/worker/main.go"
-  [[ -f "$main" ]] || return 0
-  grep -Fq 'eventlog.RegisterMaintenance' "$main" && return 0
-
-  local manual="[PATCH] manual step: ${main#$target/} has no canonical worker shape; call eventlog.RegisterMaintenance before engine.AddToWorkers and append its jobs to PeriodicJobs"
-  if ! grep -Eq '^	if [A-Za-z]+ := engine\.AddToWorkers\(workers\); [A-Za-z]+ != nil \{$' "$main" \
-    || ! grep -Eq 'PeriodicJobs:[[:space:]]+worker\.PeriodicJobs\(cfg\),' "$main" \
-    || ! grep -Fq '	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/database"' "$main" \
-    || ! grep -Eq '^	dbPool(, err)? :?= ' "$main"; then
-    printf '%s\n' "$manual"
-    return 0
-  fi
-
-  local before
-  before="$(mktemp)"
-  cp "$main" "$before"
-  perl -0pi -e 's/(\t"github\.com\/nmxmxh\/ovasabi_foundation\/server-kit\/go\/database"\n)/$1\t"github.com\/nmxmxh\/ovasabi_foundation\/server-kit\/go\/eventlog"\n/' "$main"
-  perl -0pi -e 's/(\n)(\tif (\w+) := engine\.AddToWorkers\(workers\); \3 != nil \{\n\t\t(\w+)\.Error)/$1\t\/\/ Foundation event log maintenance: settled rows past retention go to daily\n\t\/\/ archive files, then leave the table. Off until EVENTLOG_ARCHIVE_DIR is set.\n\teventLogJobs, eventLogErr := eventlog.RegisterMaintenance(engine, database.WrapPostgresPool(dbPool), os.Getenv)\n\tif eventLogErr != nil {\n\t\t$4.Error("invalid event log maintenance config", "error", eventLogErr)\n\t\tos.Exit(1)\n\t}\n$2/' "$main"
-  perl -0pi -e 's/(PeriodicJobs:[ \t]+)worker\.PeriodicJobs\(cfg\),/${1}append(worker.PeriodicJobs(cfg), eventLogJobs...),/' "$main"
-
-  if grep -Fq 'server-kit/go/eventlog"' "$main" \
-    && grep -Fq 'eventlog.RegisterMaintenance(engine' "$main" \
-    && grep -Fq 'append(worker.PeriodicJobs(cfg), eventLogJobs...)' "$main"; then
-    log_patch "worker main wires event log maintenance: ${main#$target/}"
-  else
-    cp "$before" "$main"
-    printf '%s\n' "$manual"
-  fi
-  rm -f "$before"
-}
-
 # @since 0.0.1
 patch_test_postgres_platform() {
   local file="$target/docker-compose.test.yml"
@@ -1984,7 +1993,8 @@ insert_before_marker_or_append() {
     PATCH_MARKER="$marker" PATCH_INSERT="$insert" perl -0pi -e '
       my $marker = $ENV{PATCH_MARKER};
       my $insert = $ENV{PATCH_INSERT};
-      s/\n\Q$marker\E/\n$insert\n\n$marker/;
+      # The marker can be the first line of the file.
+      s/(\A|\n)\Q$marker\E/$1$insert\n\n$marker/;
     ' "$file"
   else
     printf '\n%s\n' "$insert" >>"$file"
@@ -2282,33 +2292,6 @@ sync_go_work() {
     log_patch "Go workspace scaffold: go.work"
   fi
   rm -f "$tmp"
-}
-
-# @since 0.0.1
-patch_startup_dependencies_double_close_redis() {
-  local file="$target/internal/startup/dependencies.go"
-  [[ -f "$file" ]] || return 0
-
-  # closeBus already closes the shared redis client. A separate
-  # redisClient.Close() cleanup runs LIFO after closeBus, double-closing the
-  # client and producing the "redis: client is closed" / "failed to close event
-  # bus" pair on any startup that fails after event bus init.
-  #
-  # Match the whole `if redisClient != nil { cleanups = append(...) { redisClient.Close() ... } }`
-  # block with a regex so we tolerate downstream drift (e.g. `closeErr` vs `err`
-  # as the inner variable name). Only touch files that still have the double-close.
-  if ! grep -Fq 'redisClient.Close()' "$file"; then
-    return 0
-  fi
-  local before after
-  before="$(mktemp)"
-  after="$(mktemp)"
-  cp "$file" "$before"
-  perl -0pi -e 's/\n\tif redisClient != nil \{\n\t\tcleanups = append\(cleanups, func\(cleanupCtx context\.Context\) \{\n\t\t\tif \w+ := redisClient\.Close\(\); \w+ != nil \{\n\t\t\t\tkitLog\.ErrorContext\(cleanupCtx, "failed to close redis", "error", \w+\)\n\t\t\t\}\n\t\t\}\)\n\t\}\n//' "$file"
-  if ! cmp -s "$before" "$file"; then
-    log_patch "startup dependencies drops double-close of redis client: ${file#$target/}"
-  fi
-  rm -f "$before" "$after"
 }
 
 # nginx_replace_once applies a substitution unless the replacement's distinctive
@@ -3013,456 +2996,6 @@ patch_env_example_hermes_warm_scopes() {
 }
 
 # @since 0.0.1
-patch_startup_projection_warming() {
-  local deps="$target/internal/startup/dependencies.go"
-  local cfg="$target/internal/config/config.go"
-  [[ -f "$deps" && -f "$cfg" ]] || return 0
-
-  # Wire the projected store's WarmScope (shipped in server-kit) into startup so
-  # the projection gateway serves out-of-band (e.g. SQL-seeded) rows instead of
-  # "projection not found". This is an *additive* injection into project-owned
-  # (create-mode) files, so it is heavily guarded: bail unless the file still has
-  # the exact canonical scaffold shape and identifiers we depend on. A diverged
-  # app is left untouched and can adopt the wiring by hand.
-  grep -Fq 'deps.Projected = projected' "$deps" || return 0
-  grep -Fq $'\nfunc initDatabase(' "$deps" || return 0
-  grep -Fq 'cfg *config.Config' "$deps" || return 0
-  grep -Fq 'kitLog :=' "$deps" || return 0
-  grep -Fq 'server-kit/go/hermes' "$deps" || return 0
-  grep -Fq 'HermesIndexedFields []string' "$cfg" || return 0
-  grep -Fq 'HERMES_INDEXED_FIELDS' "$cfg" || return 0
-
-  local touched=0
-
-  # --- config.go: struct field + env load line ---
-  if ! grep -Fq 'HermesWarmScopes' "$cfg"; then
-    local before; before="$(mktemp)"; cp "$cfg" "$before"
-    perl -0pi -e 's/(\tHermesIndexedFields \[\]string\n)/$1\t\/\/ HermesWarmScopes lists projection scopes to eagerly warm from the database\n\t\/\/ at startup so the projection gateway serves out-of-band (e.g. SQL-seeded)\n\t\/\/ rows instead of "projection not found". Each entry is\n\t\/\/ "domain:collection:organization"; empty organization is invalid.\n\tHermesWarmScopes []string\n/' "$cfg"
-    perl -0pi -e 's/(HermesIndexedFields:\s*splitCSV\(getEnv\("HERMES_INDEXED_FIELDS"[^\n]*\n)/$1\t\tHermesWarmScopes: splitCSV(getEnv("HERMES_WARM_SCOPES", "")),\n/' "$cfg"
-    if ! cmp -s "$before" "$cfg"; then
-      touched=1
-      log_patch "config adds HermesWarmScopes: ${cfg#$target/}"
-    fi
-    rm -f "$before"
-  fi
-
-  # --- dependencies.go: call site + helper function ---
-  if ! grep -Fq 'warmProjectionScopes' "$deps"; then
-    local before; before="$(mktemp)"; cp "$deps" "$before"
-
-    # The helper uses strings.Split/TrimSpace; not every scaffold-era file
-    # imports strings.
-    if ! grep -Eq $'^\t"strings"$' "$deps"; then
-      perl -0pi -e 's/(\n\t"fmt"\n)/$1\t"strings"\n/' "$deps"
-    fi
-
-    # Call site: warm right after the projected store is captured.
-    perl -0pi -e 's/(\n\t\tdeps\.Projected = projected\n)/$1\t\twarmProjectionScopes(ctx, projected, cfg.HermesWarmScopes, kitLog)\n/' "$deps"
-
-    # Helper function: insert immediately before initDatabase.
-    local helper; helper="$(mktemp)"
-    cat > "$helper" <<'GOEOF'
-// warmProjectionScopes eagerly rebuilds the hermes hot partitions for the
-// configured scopes so the projection gateway serves out-of-band (e.g.
-// SQL-seeded) rows instead of "projection not found". Each scope is
-// "domain:collection:organization". Warming failures are logged, not fatal:
-// the projected store falls back to the database on read, and a warm scope is
-// re-attempted lazily on the first read-through.
-func warmProjectionScopes(ctx context.Context, projected *hermes.ProjectedRuntimeStore, scopes []string, log kitlogger.Logger) {
-	for _, scope := range scopes {
-		parts := strings.Split(scope, ":")
-		if len(parts) != 3 {
-			log.WarnContext(ctx, "skipping malformed hermes warm scope; want domain:collection:organization", "scope", scope)
-			continue
-		}
-		domain, collection, organization := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1]), strings.TrimSpace(parts[2])
-		if domain == "" || collection == "" || organization == "" {
-			log.WarnContext(ctx, "skipping hermes warm scope with empty component", "scope", scope)
-			continue
-		}
-		if err := projected.WarmScope(ctx, domain, collection, organization); err != nil {
-			log.WarnContext(ctx, "failed to warm hermes projection scope; will warm lazily on first read",
-				"domain", domain, "collection", collection, "organization", organization, "error", err)
-			continue
-		}
-		log.InfoContext(ctx, "warmed hermes projection scope",
-			"domain", domain, "collection", collection, "organization", organization)
-	}
-}
-
-GOEOF
-    HELPER="$helper" perl -0pi -e 'BEGIN{local $/; open(F,"<",$ENV{HELPER}) or die; $h=<F>; close F} s/\nfunc initDatabase\(/\n$h\nfunc initDatabase(/' "$deps"
-    rm -f "$helper"
-
-    if ! cmp -s "$before" "$deps"; then
-      touched=1
-      log_patch "startup wires projection warming: ${deps#$target/}"
-    fi
-    rm -f "$before"
-  fi
-
-  # gofmt the injected Go so the changes stay lint-clean (alignment/tabs).
-  if [[ "$touched" -eq 1 ]] && command -v gofmt >/dev/null 2>&1; then
-    gofmt -w "$cfg" "$deps"
-  fi
-}
-
-# @since 0.0.1
-patch_startup_envelope_fallback() {
-  local deps="$target/internal/startup/dependencies.go"
-  local cfg="$target/internal/config/config.go"
-  local env="$target/.env.example"
-  [[ -f "$deps" && -f "$cfg" ]] || return 0
-
-  # Wire the hardened EnvelopeTailer fallback (server-kit hermes) behind
-  # HERMES_ENVELOPE_FALLBACK. Runs after patch_startup_projection_warming and
-  # anchors on its output plus the canonical scaffold shape; a diverged app is
-  # left untouched. All injections are symbol-guarded and idempotent.
-  grep -Fq 'warmProjectionScopes' "$deps" || return 0
-  grep -Fq 'HermesWarmScopes' "$cfg" || return 0
-  grep -Fq 'deps.HealthChecker = initHealthChecker(deps.DB, deps.Redis)' "$deps" || return 0
-  grep -Fq $'\nfunc initDatabase(' "$deps" || return 0
-  grep -Fq 'rediskit "github.com/nmxmxh/ovasabi_foundation/server-kit/go/redis"' "$deps" || return 0
-  # The injected helper passes deps.Redis as rediskit.Client; an app whose
-  # Dependencies struct types Redis as a raw driver client would not compile.
-  grep -Eq 'Redis[[:space:]]+rediskit\.Client' "$deps" || return 0
-  grep -Fq 'getEnvBool' "$cfg" || return 0
-
-  local touched=0
-
-  # --- config.go: struct field + env load line ---
-  if ! grep -Fq 'HermesEnvelopeFallback' "$cfg"; then
-    local before; before="$(mktemp)"; cp "$cfg" "$before"
-    perl -0pi -e 's/(\tHermesWarmScopes \[\]string\n)/$1\t\/\/ HermesEnvelopeFallback runs a hardened EnvelopeTailer per warm scope,\n\t\/\/ consuming canonical projection envelopes from Redis Streams\n\t\/\/ (hermes:projection:<domain>:<collection>:<organization>). It is the\n\t\/\/ fallback population path for producers that cannot share the Postgres\n\t\/\/ job queue the canonical RecordWorkerProcessor uses.\n\tHermesEnvelopeFallback bool\n/' "$cfg"
-    perl -0pi -e 's/(\t*HermesWarmScopes:\s*splitCSV\(getEnv\("HERMES_WARM_SCOPES", ""\)\),\n)/$1\t\tHermesEnvelopeFallback: getEnvBool("HERMES_ENVELOPE_FALLBACK", false),\n/' "$cfg"
-    if ! cmp -s "$before" "$cfg"; then
-      touched=1
-      log_patch "config adds HermesEnvelopeFallback: ${cfg#$target/}"
-    fi
-    rm -f "$before"
-  fi
-
-  # --- dependencies.go: os import + call site + helper ---
-  if ! grep -Fq 'startProjectionEnvelopeFallback' "$deps"; then
-    local before; before="$(mktemp)"; cp "$deps" "$before"
-
-    if ! grep -Eq $'^\t"os"$' "$deps"; then
-      perl -0pi -e 's/(\n\t"fmt"\n)/$1\t"os"\n/' "$deps"
-    fi
-
-    perl -0pi -e 's/(\n\tdeps\.HealthChecker = initHealthChecker\(deps\.DB, deps\.Redis\)\n)/\n\t\/\/ Fallback projection population: tail canonical projection envelopes from\n\t\/\/ Redis Streams for each warm scope. The canonical path is a\n\t\/\/ hermes.RecordWorkerProcessor on the River queue (durable, tx-coupled);\n\t\/\/ this tailer covers producers that cannot share the Postgres job queue.\n\tif cfg.HermesEnvelopeFallback && deps.Projected != nil \&\& deps.Redis != nil {\n\t\tstartProjectionEnvelopeFallback(ctx, deps.Projected, deps.Redis, cfg.HermesWarmScopes, kitLog)\n\t}\n$1/' "$deps"
-
-    local helper; helper="$(mktemp)"
-    cat > "$helper" <<'GOEOF'
-// startProjectionEnvelopeFallback runs one hardened hermes.EnvelopeTailer per
-// warm scope, consuming canonical projection envelopes
-// (foundation.v1.RecordMutationBatch) from the Redis stream
-// hermes:projection:<domain>:<collection>:<organization>. Poison envelopes are
-// quarantined by the tailer, so only system errors (e.g. Redis down) surface
-// here; each tailer restarts with a fixed backoff until ctx ends. WarmScope
-// runs first so the partition is registered and seeded before deltas apply.
-func startProjectionEnvelopeFallback(ctx context.Context, projected *hermes.ProjectedRuntimeStore, client rediskit.Client, scopes []string, log kitlogger.Logger) {
-	consumer, err := os.Hostname()
-	if err != nil || strings.TrimSpace(consumer) == "" {
-		consumer = "envelope_fallback"
-	}
-	for _, scope := range scopes {
-		parts := strings.Split(scope, ":")
-		if len(parts) != 3 {
-			continue // warmProjectionScopes already logged the malformed scope
-		}
-		domain, collection, organization := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1]), strings.TrimSpace(parts[2])
-		if domain == "" || collection == "" || organization == "" {
-			continue
-		}
-		if err := projected.WarmScope(ctx, domain, collection, organization); err != nil {
-			log.WarnContext(ctx, "envelope fallback: warm before tail failed; skipping scope",
-				"domain", domain, "collection", collection, "organization", organization, "error", err)
-			continue
-		}
-		stream := "hermes:projection:" + domain + ":" + collection + ":" + organization
-		source, err := hermes.NewRedisStreamEnvelopeSource(client, stream, "hermes_projection", consumer, "")
-		if err != nil {
-			log.WarnContext(ctx, "envelope fallback: source init failed", "stream", stream, "error", err)
-			continue
-		}
-		projection := projected.ProjectionName(domain, collection, organization)
-		tailer, err := hermes.NewEnvelopeTailer(projected.Store(), projection, source, hermes.TailerOptions{})
-		if err != nil {
-			log.WarnContext(ctx, "envelope fallback: tailer init failed", "projection", projection, "error", err)
-			continue
-		}
-		log.InfoContext(ctx, "envelope fallback: tailing projection envelopes", "stream", stream, "projection", projection)
-		go func() {
-			for {
-				err := tailer.Run(ctx)
-				if ctx.Err() != nil {
-					return
-				}
-				log.WarnContext(ctx, "envelope fallback: tailer stopped; restarting", "stream", stream, "error", err)
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(5 * time.Second):
-				}
-			}
-		}()
-	}
-}
-
-GOEOF
-    HELPER="$helper" perl -0pi -e 'BEGIN{local $/; open(F,"<",$ENV{HELPER}) or die; $h=<F>; close F} s/\nfunc initDatabase\(/\n$h\nfunc initDatabase(/' "$deps"
-    rm -f "$helper"
-
-    if ! cmp -s "$before" "$deps"; then
-      touched=1
-      log_patch "startup wires envelope fallback tailers: ${deps#$target/}"
-    fi
-    rm -f "$before"
-  fi
-
-  # --- .env.example: document the flag ---
-  if [[ -f "$env" ]] && ! grep -q '^HERMES_ENVELOPE_FALLBACK=' "$env" && grep -q '^HERMES_WARM_SCOPES=' "$env"; then
-    perl -0pi -e 's/(^HERMES_WARM_SCOPES=[^\n]*\n)/$1# Fallback projection population: tail canonical projection envelopes from\n# Redis Streams (hermes:projection:<domain>:<collection>:<organization>) for\n# each warm scope. Canonical path is the RecordWorkerProcessor on the River\n# queue; enable this for producers that cannot share the Postgres job queue.\nHERMES_ENVELOPE_FALLBACK=false\n/m' "$env"
-    log_patch "env example adds HERMES_ENVELOPE_FALLBACK: ${env#$target/}"
-  fi
-
-  if [[ "$touched" -eq 1 ]] && command -v gofmt >/dev/null 2>&1; then
-    gofmt -w "$cfg" "$deps"
-  fi
-}
-
-# @since 0.0.1
-patch_startup_snapshot_shadow() {
-  local deps="$target/internal/startup/dependencies.go"
-  local cfg="$target/internal/config/config.go"
-  local env="$target/.env.example"
-  [[ -f "$deps" && -f "$cfg" ]] || return 0
-
-  # Wire the shadow-mode snapshot rollout (HERMES_SNAPSHOT_DIR ->
-  # hermessnapshot.FileStore -> RuntimeStoreOptions.SnapshotStore). Anchored on
-  # the exact canonical WrapRuntimeStore block; a diverged app is left
-  # untouched. Symbol-guarded and idempotent.
-  grep -Fq 'HermesWarmScopes []string' "$cfg" || return 0
-  grep -Fq 'HERMES_WARM_SCOPES' "$cfg" || return 0
-  grep -Fq '"github.com/nmxmxh/ovasabi_foundation/server-kit/go/hermes"' "$deps" || return 0
-
-  local touched=0
-
-  if ! grep -Fq 'HermesSnapshotDir' "$cfg"; then
-    local before; before="$(mktemp)"; cp "$cfg" "$before"
-    perl -0pi -e 's/(\tHermesWarmScopes \[\]string\n)/$1\t\/\/ HermesSnapshotDir enables the shadow-mode snapshot rollout: after every\n\t\/\/ source rebuild the projected store diffs and refreshes a durable snapshot\n\t\/\/ artifact under this directory (evidence counters in hermes runtime\n\t\/\/ stats). Empty disables the shadow lane. The served warm path never\n\t\/\/ changes: snapshots are compared and produced, not yet preferred.\n\tHermesSnapshotDir string\n/' "$cfg"
-    perl -0pi -e 's/(\t*HermesWarmScopes:\s*splitCSV\(getEnv\("HERMES_WARM_SCOPES", ""\)\),\n)/$1\t\tHermesSnapshotDir: getEnv("HERMES_SNAPSHOT_DIR", ""),\n/' "$cfg"
-    if ! cmp -s "$before" "$cfg"; then
-      touched=1
-      log_patch "config adds HermesSnapshotDir: ${cfg#$target/}"
-    fi
-    rm -f "$before"
-  fi
-
-  if ! grep -Fq 'hermessnapshot' "$deps"; then
-    local before; before="$(mktemp)"; cp "$deps" "$before"
-    perl -0pi -e 's/(\t"github.com\/nmxmxh\/ovasabi_foundation\/server-kit\/go\/hermes"\n)/$1\t"github.com\/nmxmxh\/ovasabi_foundation\/server-kit\/go\/hermessnapshot"\n/' "$deps"
-    perl -0pi -e 's/\tprojected, err := hermes\.WrapRuntimeStore\(db, hermes\.RuntimeStoreOptions\{\n\t\tIndexedFields:      cfg\.HermesIndexedFields,\n\t\tMaxRecordsPerScope: cfg\.HermesMaxRecords,\n\t\tMaxBytesPerScope:   cfg\.HermesMaxBytes,\n\t\}\)\n/\tstoreOpts := hermes.RuntimeStoreOptions{\n\t\tIndexedFields:      cfg.HermesIndexedFields,\n\t\tMaxRecordsPerScope: cfg.HermesMaxRecords,\n\t\tMaxBytesPerScope:   cfg.HermesMaxBytes,\n\t}\n\t\/\/ Shadow-mode snapshot rollout: with a snapshot directory configured, every\n\t\/\/ source rebuild diffs and refreshes a durable artifact (evidence counters\n\t\/\/ in hermes runtime stats). The served warm path is unchanged.\n\tif dir := strings.TrimSpace(cfg.HermesSnapshotDir); dir != "" {\n\t\tsnaps, err := hermessnapshot.NewFileStore(dir)\n\t\tif err != nil {\n\t\t\tdb.Close()\n\t\t\treturn nil, nil, fmt.Errorf("init hermes snapshot store: %w", err)\n\t\t}\n\t\tstoreOpts.SnapshotStore = snaps\n\t}\n\tprojected, err := hermes.WrapRuntimeStore(db, storeOpts)\n/' "$deps"
-    if grep -Fq 'storeOpts.SnapshotStore' "$deps" && ! cmp -s "$before" "$deps"; then
-      touched=1
-      log_patch "startup wires shadow-mode snapshot store: ${deps#$target/}"
-    else
-      # WrapRuntimeStore block diverged: revert the import-only change.
-      cp "$before" "$deps"
-    fi
-    rm -f "$before"
-  fi
-
-  if [[ -f "$env" ]] && ! grep -q '^HERMES_SNAPSHOT_DIR=' "$env" && grep -q '^HERMES_ENVELOPE_FALLBACK=' "$env"; then
-    perl -0pi -e 's/(^HERMES_ENVELOPE_FALLBACK=[^\n]*\n)/$1# Shadow-mode snapshot rollout: with a directory set, every source rebuild\n# diffs and refreshes a durable snapshot artifact (evidence counters in hermes\n# runtime stats). Served warm path unchanged; empty disables.\nHERMES_SNAPSHOT_DIR=\n/m' "$env"
-    log_patch "env example adds HERMES_SNAPSHOT_DIR: ${env#$target/}"
-  fi
-
-  if [[ "$touched" -eq 1 ]] && command -v gofmt >/dev/null 2>&1; then
-    gofmt -w "$cfg" "$deps"
-  fi
-}
-
-# @since 0.0.1
-patch_worker_engine_canonical() {
-  local main="$target/cmd/worker/main.go"
-  local reg="$target/internal/worker/registry.go"
-  [[ -f "$main" && -f "$reg" ]] || return 0
-
-  # Resolve the worker drift: the foundation worker.Engine becomes the
-  # canonical seam. Worker main gains the engine (bridged onto the existing
-  # river bundle via AddToWorkers); the registry gains the RegisterProcessors
-  # seam, projection dependencies, and the projection queue. All transforms are
-  # anchored on the canonical scaffold shape and symbol-guarded; app-custom
-  # river.Worker registrations and Dependencies fields are preserved verbatim.
-  local touched=0
-
-  # --- internal/worker/registry.go (additive) ---
-  local skip_reg=0
-  grep -Eq 'Config[[:space:]]+\*config\.Config' "$reg" || skip_reg=1
-  grep -Fq '"scheduled_maintenance"' "$reg" || skip_reg=1
-  grep -Fq '"github.com/jackc/pgx/v5/pgxpool"' "$reg" || skip_reg=1
-  if [[ "$skip_reg" -eq 0 ]] && ! grep -Fq 'RegisterProcessors' "$reg"; then
-    local before; before="$(mktemp)"; cp "$reg" "$before"
-
-    perl -0pi -e 's/(\t"github.com\/jackc\/pgx\/v5\/pgxpool"\n)/$1\t"github.com\/nmxmxh\/ovasabi_foundation\/server-kit\/go\/hermes"\n\tworkerkit "github.com\/nmxmxh\/ovasabi_foundation\/server-kit\/go\/worker"\n/' "$reg"
-    perl -0pi -e 's/(\tConfig[ \t]+\*config\.Config\n)/$1\t\/\/ Projected + ProjectionFetch arm the canonical hermes record-projection\n\t\/\/ processor: repos enqueue hermes.NewRecordProjectionJob in their command\n\t\/\/ transactions, and the processor resolves committed rows through\n\t\/\/ ProjectionFetch (read-back from your normalized tables) into the\n\t\/\/ projected store. Leave nil until the app wires its fetcher.\n\tProjected       *hermes.ProjectedRuntimeStore\n\tProjectionFetch hermes.RecordFetcher\n/' "$reg"
-    perl -0pi -e 's/(\n\/\/ DefaultQueueConfig returns queue configuration for River\.)/\n\/\/ RegisterProcessors registers foundation worker.Processor implementations on\n\/\/ the engine; they bridge onto the river bundle via engine.AddToWorkers. This\n\/\/ is the canonical seam for foundation-shaped jobs - raw river.Worker\n\/\/ registrations in RegisterAll coexist on the same client.\nfunc RegisterProcessors(engine *workerkit.Engine, deps *Dependencies) {\n\tif engine == nil || deps == nil {\n\t\treturn\n\t}\n\tif deps.Projected != nil \&\& deps.ProjectionFetch != nil {\n\t\tif processor, err := hermes.NewRecordProjectionProcessor(deps.Projected, deps.ProjectionFetch); err == nil {\n\t\t\t_ = engine.Register(processor)\n\t\t}\n\t}\n}\n$1/' "$reg"
-    perl -0pi -e 's/(\t\t"scheduled_maintenance":\s*\{MaxWorkers: envInt\("QUEUE_WORKERS_SCHEDULED", 2\)\},\n)/$1\t\thermes.RecordProjectionQueue: {MaxWorkers: envInt("QUEUE_WORKERS_PROJECTION", 4)},\n/' "$reg"
-
-    if grep -Fq 'func RegisterProcessors' "$reg" && grep -Fq 'hermes.RecordProjectionQueue' "$reg"; then
-      touched=1
-      log_patch "worker registry gains processor seam: ${reg#$target/}"
-    else
-      cp "$before" "$reg"
-    fi
-    rm -f "$before"
-  fi
-
-  # --- cmd/worker/main.go ---
-  local skip_main=0
-  grep -Fq 'workers := river.NewWorkers()' "$main" || skip_main=1
-  grep -Fq 'worker.RegisterAll(workers, &worker.Dependencies{' "$main" || skip_main=1
-  grep -Eq 'Queues:[[:space:]]+worker\.DefaultQueueConfig\(cfg\),' "$main" || skip_main=1
-  # Main references worker.RegisterProcessors: only transform once the registry
-  # carries the seam (patched below on the first pass, so main lands on the
-  # second guard evaluation in the same run via the reordering that follows).
-  grep -Fq 'RegisterProcessors' "$reg" || skip_main=1
-  # Apps rename the logger variable (log vs logger); detect it from the
-  # canonical river-client error line so injected code compiles either way.
-  local logvar
-  logvar="$(perl -ne 'if (/(\w+)\.Error\("failed to initialize River client"/) { print $1; exit }' "$main")"
-  [[ -n "$logvar" ]] || skip_main=1
-  if [[ "$skip_main" -eq 0 ]] && ! grep -Fq 'AddToWorkers' "$main"; then
-    local before; before="$(mktemp)"; cp "$main" "$before"
-
-    export LOGVAR="$logvar"
-    perl -0pi -e 's/(\t"github.com\/nmxmxh\/ovasabi_foundation\/server-kit\/go\/database"\n)/$1\tworkerkit "github.com\/nmxmxh\/ovasabi_foundation\/server-kit\/go\/worker"\n/' "$main"
-    # Lift the Dependencies literal into a variable (app-custom fields kept
-    # verbatim in the captured middle) and append the engine block.
-    perl -0pi -e 's/\tworkers := river\.NewWorkers\(\)\n\tworker\.RegisterAll\(workers, &worker\.Dependencies\{\n(.*?)\n\t\}\)\n/\tworkers := river.NewWorkers()\n\tdeps := &worker.Dependencies{\n$1\n\t}\n\tworker.RegisterAll(workers, deps)\n\n\t\/\/ Foundation worker engine: the canonical seam for Processor-based jobs\n\t\/\/ (e.g. the hermes record-projection processor). Engine processors bridge\n\t\/\/ onto the same river bundle as the raw river.Worker registrations above,\n\t\/\/ and the engine is the EnqueueTx\/Enqueue surface for foundation jobs.\n\tengine := workerkit.NewEngine(nil, $ENV{LOGVAR})\n\tworker.RegisterProcessors(engine, deps)\n\tif err := engine.AddToWorkers(workers); err != nil {\n\t\t$ENV{LOGVAR}.Error("failed to bridge engine processors onto river", "error", err)\n\t\tos.Exit(1)\n\t}\n/s' "$main"
-    perl -0pi -e 's/(\t\tQueues:[ \t]+)worker\.DefaultQueueConfig\(cfg\),/$1engine.RiverQueueConfig(worker.DefaultQueueConfig(cfg)),/' "$main"
-    perl -0pi -e 's/(\triverClient, err := river\.NewClient\(riverpgxv5\.New\(dbPool\), &river\.Config\{\n.*?\n\t\}\)\n\tif err != nil \{\n\t\t$ENV{LOGVAR}\.Error\("failed to initialize River client", "error", err\)\n\t\tos\.Exit\(1\)\n\t\}\n)/$1\tengine.SetRiverClient(riverClient, dbPool)\n/s' "$main"
-
-    if grep -Fq 'engine.SetRiverClient(riverClient, dbPool)' "$main" && grep -Fq 'worker.RegisterProcessors(engine, deps)' "$main"; then
-      touched=1
-      log_patch "worker main binds foundation engine: ${main#$target/}"
-    else
-      cp "$before" "$main"
-    fi
-    rm -f "$before"
-  fi
-
-  if [[ -f "$main" ]] && ! grep -Fq 'ResyncRiverJobSequence' "$main" && grep -Fq 'database.NewRiverPool' "$main"; then
-    local logvar
-    logvar="$(perl -ne 'if (/(\w+)\.Error\("failed to initialize River client"/) { print $1; exit }' "$main")"
-    [[ -n "$logvar" ]] || logvar="log"
-    export LOGVAR="$logvar"
-    perl -0pi -e 's/(\tlog\.Info\("database connected"\)\n)/$1\n\tif resyncErr := database.ResyncRiverJobSequence(context.Background(), riverPool); resyncErr != nil {\n\t\t$ENV{LOGVAR}.Warn("unable to resynchronize river_job sequence", "error", resyncErr)\n\t}\n/' "$main"
-    if grep -Fq 'ResyncRiverJobSequence' "$main"; then
-      touched=1
-      log_patch "worker main resynchronizes river_job sequence: ${main#$target/}"
-    fi
-  fi
-
-
-  # --- internal/startup/dependencies.go (additive, canonical apps only) ---
-  local deps_file="$target/internal/startup/dependencies.go"
-  if [[ -f "$deps_file" ]] && ! grep -Fq 'initWorkerEngine' "$deps_file" \
-    && grep -Fq 'warmProjectionScopes' "$deps_file" \
-    && grep -Fq 'deps.HealthChecker = initHealthChecker(deps.DB, deps.Redis)' "$deps_file" \
-    && grep -Eq 'FrameRouter[[:space:]]+\*grpcsvc\.Router' "$deps_file" \
-    && grep -Fq '"github.com/nmxmxh/ovasabi_foundation/server-kit/go/resilience"' "$deps_file" \
-    && grep -Eq '^\t"github.com/nmxmxh/ovasabi_foundation/server-kit/go/database"$' "$deps_file"; then
-    local before; before="$(mktemp)"; cp "$deps_file" "$before"
-
-    perl -0pi -e 's/(\t"github.com\/nmxmxh\/ovasabi_foundation\/server-kit\/go\/resilience"\n)/$1\tworkerkit "github.com\/nmxmxh\/ovasabi_foundation\/server-kit\/go\/worker"\n\t"github.com\/riverqueue\/river"\n\t"github.com\/riverqueue\/river\/riverdriver\/riverpgxv5"\n/' "$deps_file"
-    perl -0pi -e 's/(\n\/\/ Dependencies holds all initialized dependencies\n)/\n\/\/ ProjectionFetcher is the app'"'"'s read-back seam for the canonical hermes\n\/\/ record-projection processor: given a record identity, return its committed\n\/\/ data from the app'"'"'s normalized tables (Data keys = the column names your\n\/\/ projection consumers read). Assign it from an app-owned file in this package\n\/\/ (e.g. projection_fetcher.go) before InitDependencies runs; while nil the\n\/\/ projection processor is not registered and the worker engine is insert-only.\nvar ProjectionFetcher hermes.RecordFetcher\n$1/' "$deps_file"
-    perl -0pi -e 's/(\tFrameRouter[ \t]+\*grpcsvc\.Router\n)/$1\t\/\/ WorkerEngine is the canonical job seam: repos EnqueueTx foundation jobs\n\t\/\/ (e.g. hermes projection jobs) in their command transactions, and - when\n\t\/\/ ProjectionFetcher is assigned - this process works the projection queue\n\t\/\/ so hot applies (and their WS deltas) happen in the serving process.\n\tWorkerEngine *workerkit.Engine\n/' "$deps_file"
-    perl -0pi -e 's/(\n\tdeps\.HealthChecker = initHealthChecker\(deps\.DB, deps\.Redis\)\n)/\n\t\/\/ Canonical worker engine: EnqueueTx surface for foundation jobs and - when\n\t\/\/ the app assigns ProjectionFetcher - the in-process worker for the hermes\n\t\/\/ projection queue, so hot applies fan WS deltas out of the serving process.\n\tif deps.Projected != nil {\n\t\tengine, stopWorkers, err := initWorkerEngine(ctx, deps.Projected, kitLog)\n\t\tif err != nil {\n\t\t\tkitLog.WarnContext(ctx, "worker engine unavailable; foundation job enqueue disabled", "error", err)\n\t\t} else {\n\t\t\tdeps.WorkerEngine = engine\n\t\t\tif stopWorkers != nil {\n\t\t\t\tcleanups = append(cleanups, stopWorkers)\n\t\t\t}\n\t\t}\n\t}\n$1/' "$deps_file"
-
-    local helper; helper="$(mktemp)"
-    cat > "$helper" <<'GOEOF'
-// initWorkerEngine builds the canonical foundation worker engine over the
-// projected store's Postgres pool. With ProjectionFetcher assigned, the hermes
-// record-projection processor registers and this process works the projection
-// queue (river client started; stopped via the returned cleanup). Without it,
-// the engine is insert-only: EnqueueTx works, and a separate worker binary —
-// which bridges the same processors via engine.AddToWorkers — executes jobs.
-func initWorkerEngine(ctx context.Context, projected *hermes.ProjectedRuntimeStore, log kitlogger.Logger) (*workerkit.Engine, func(context.Context), error) {
-	pg, ok := projected.Base().(*database.PostgresDB)
-	if !ok || pg.Pool() == nil {
-		return nil, nil, fmt.Errorf("worker engine requires the postgres driver")
-	}
-	pool := pg.Pool()
-
-	engine := workerkit.NewEngine(nil, log)
-	registered := false
-	if ProjectionFetcher != nil {
-		processor, err := hermes.NewRecordProjectionProcessor(projected, ProjectionFetcher)
-		if err != nil {
-			return nil, nil, fmt.Errorf("init projection processor: %w", err)
-		}
-		if err := engine.Register(processor); err != nil {
-			return nil, nil, fmt.Errorf("register projection processor: %w", err)
-		}
-		registered = true
-	}
-
-	riverCfg := &river.Config{}
-	workerkit.ApplyRetentionPolicy(riverCfg, workerkit.RetentionPolicyForTier(workerkit.RetentionTierHighFrequency))
-	if registered {
-		workers := river.NewWorkers()
-		if err := engine.AddToWorkers(workers); err != nil {
-			return nil, nil, err
-		}
-		riverCfg.Workers = workers
-		riverCfg.Queues = engine.RiverQueueConfig(nil)
-	}
-	client, err := river.NewClient(riverpgxv5.New(pool), riverCfg)
-	if err != nil {
-		return nil, nil, fmt.Errorf("init river client: %w", err)
-	}
-	engine.SetRiverClient(client, pool)
-
-	if !registered {
-		return engine, nil, nil // insert-only: nothing to start or stop
-	}
-	if err := database.WaitForRiverTableReady(ctx, pool, 30*time.Second); err != nil {
-		return nil, nil, fmt.Errorf("wait for river_job table: %w", err)
-	}
-	if err := client.Start(ctx); err != nil {
-		return nil, nil, fmt.Errorf("start river client: %w", err)
-	}
-	stop := func(cleanupCtx context.Context) {
-		if err := client.Stop(cleanupCtx); err != nil {
-			log.ErrorContext(cleanupCtx, "failed to stop river client", "error", err)
-		}
-	}
-	return engine, stop, nil
-}
-
-GOEOF
-    HELPER="$helper" perl -0pi -e 'BEGIN{local $/; open(F,"<",$ENV{HELPER}) or die; $h=<F>; close F} s/\n\/\/ warmProjectionScopes eagerly/\n$h\n\/\/ warmProjectionScopes eagerly/' "$deps_file"
-    rm -f "$helper"
-
-    if grep -Fq 'func initWorkerEngine' "$deps_file" && grep -Fq 'WorkerEngine *workerkit.Engine' "$deps_file"; then
-      touched=1
-      log_patch "startup binds canonical worker engine: ${deps_file#$target/}"
-    else
-      cp "$before" "$deps_file"
-    fi
-    rm -f "$before"
-  fi
-
-  if [[ "$touched" -eq 1 ]] && command -v gofmt >/dev/null 2>&1; then
-    gofmt -w "$main" "$reg" 2>/dev/null
-    [[ -f "$deps_file" ]] && gofmt -w "$deps_file" 2>/dev/null
-  fi
-}
-
-# @since 0.0.1
 patch_river_retention_config() {
   local changed
   changed="$(python3 "$foundation_root/tooling/scripts/river_retention_patch.py" "$target")" || return 1
@@ -3476,13 +3009,19 @@ patch_river_retention_config() {
 patch_compose_stop_grace_period() {
   local compose="$target/docker-compose.yml"
   [[ -f "$compose" ]] || return 0
-  if grep -Fq 'stop_grace_period:' "$compose"; then
-    return 0
+  # The server needs 30 seconds for requests, then 30 seconds for its cleanups.
+  # Foundation first shipped 15s. A different value is a project decision and stays.
+  local before
+  before="$(mktemp)"
+  cp "$compose" "$before"
+  perl -0pi -e '
+    s/(container_name:[^\n]*-server["\x27]?\n(?:(?:    [^\n]*|[ \t]*)\n)*?    stop_grace_period: )15s[ \t]*\n/${1}65s\n/;
+    s/(container_name:[^\n]*-server["\x27]?\n)/$1    stop_grace_period: 65s\n/ unless /stop_grace_period:/;
+  ' "$compose"
+  if ! cmp -s "$before" "$compose"; then
+    log_patch "Docker Compose server service sets stop_grace_period: 65s: ${compose#$target/}"
   fi
-  if grep -q 'container_name:.*-server' "$compose"; then
-    perl -0pi -e 's/(container_name:.*-server\n)/$1    stop_grace_period: 15s\n/' "$compose"
-    log_patch "Docker Compose server service added stop_grace_period: 15s: ${compose#$target/}"
-  fi
+  rm -f "$before"
 }
 
 # Push notifications run through Foundation's sw-push.js, which sw.js loads
@@ -3591,56 +3130,6 @@ PY
 }
 
 # @since 0.0.1
-patch_river_table_readiness_gate() {
-  local main="$target/cmd/worker/main.go"
-
-  # The pool is read out of the file rather than assumed, the same way the
-  # logger variable already is.
-  #
-  # This used to inject a literal `riverPool`, which only some projects declare:
-  # the template opens a dedicated River pool, but a project scaffolded before
-  # that runs River on its single dbPool. Five of eleven fleet projects were
-  # left with a reference to an undeclared riverPool in cmd/worker/main.go, and
-  # since the guard below is "have we already injected WaitForRiverTableReady",
-  # the broken line satisfied it and nothing ever came back.
-  #
-  # riverpgxv5.New(...) names the pool River itself runs on, which is exactly
-  # the pool whose river_job table we are waiting on — so it is both the safe
-  # answer and the correct one.
-  local riverpool
-  riverpool="$(perl -ne 'if (/riverpgxv5\.New\((\w+)\)/) { print $1; exit }' "$main" 2>/dev/null)"
-  [[ -n "$riverpool" ]] || riverpool="riverPool"
-
-  # Repair pass for files already carrying the undeclared reference.
-  if [[ -f "$main" ]] \
-    && grep -Fq 'WaitForRiverTableReady(ctx, riverPool,' "$main" \
-    && ! grep -qE '(^|[^A-Za-z0-9_])riverPool[[:space:]]*(,[[:space:]]*[A-Za-z0-9_]+)?[[:space:]]*:=' "$main" \
-    && [[ "$riverpool" != "riverPool" ]]; then
-    replace_in_file "$main" 'WaitForRiverTableReady(ctx, riverPool,' "WaitForRiverTableReady(ctx, $riverpool," "worker main points river readiness at the pool River uses"
-  fi
-
-  if [[ -f "$main" ]] && ! grep -Fq 'WaitForRiverTableReady' "$main" && grep -Fq 'riverClient.Start(ctx)' "$main"; then
-    local logvar
-    logvar="$(perl -ne 'if (/(\w+)\.Error(?:Context)?\((?:ctx,\s*)?"failed to start River client"/) { print $1; exit }' "$main")"
-    [[ -n "$logvar" ]] || logvar="log"
-    export LOGVAR="$logvar"
-    export RIVERPOOL="$riverpool"
-    perl -0pi -e 's/(\t\/\/ Start River Client\n\tif err := riverClient\.Start\(ctx\); err != nil \{\n)/\t\/\/ Wait for River tables to be ready before starting queue polling\n\tif err := database.WaitForRiverTableReady(ctx, $ENV{RIVERPOOL}, 30*time.Second); err != nil {\n\t\t$ENV{LOGVAR}.ErrorContext(ctx, "river_job table not ready", "error", err)\n\t\tos.Exit(1)\n\t}\n\n$1/' "$main"
-    if grep -Fq 'WaitForRiverTableReady' "$main"; then
-      log_patch "worker main gates startup on river_job readiness: ${main#$target/}"
-    fi
-  fi
-
-  local deps_file="$target/internal/startup/dependencies.go"
-  if [[ -f "$deps_file" ]] && ! grep -Fq 'WaitForRiverTableReady' "$deps_file" && grep -Fq 'client.Start(ctx)' "$deps_file"; then
-    perl -0pi -e 's/(\tif err := client\.Start\(ctx\); err != nil \{\n)/\tif err := database.WaitForRiverTableReady(ctx, pool, 30*time.Second); err != nil {\n\t\treturn nil, nil, fmt.Errorf("wait for river_job table: %w", err)\n\t}\n$1/' "$deps_file"
-    if grep -Fq 'WaitForRiverTableReady' "$deps_file"; then
-      log_patch "startup dependencies gates worker engine on river_job readiness: ${deps_file#$target/}"
-    fi
-  fi
-}
-
-# @since 0.0.1
 patch_redundant_foundation_test_files() {
   local foundation_root="$target/foundation"
   [[ -d "$foundation_root" ]] || return 0
@@ -3707,17 +3196,10 @@ patch_redundant_foundation_test_files() {
   fi
 }
 
-# internal/config/config.go is create-mode, so a template fix never reaches a
-# project that has already been scaffolded. This carries the weak-secret
-# denylist across that boundary, because the gap it closes is a published
-# signing key: validation rejected an empty JWT_SECRET in production while the
-# compose fallback guaranteed the value was never empty.
-#
-# @since 0.0.1
 # patch_config_test_shape keeps internal/config tests compilable in every project.
 #
 # config_test.go is force-managed but used to test the scaffold-shaped
-# config.go (validateSecurity, knownWeakJWTSecrets, a two-value Load). Nine of
+# config.go (validateSecurity, a two-value Load). Nine of
 # twelve fleet projects own a diverged config.go, so the foundation-owned test
 # did not compile there. The shape-specific tests now live in
 # config_security_test.go (create-mode). This patch:
@@ -3800,7 +3282,7 @@ patch_config_test_shape() {
 
   local missing=""
   local symbol
-  for symbol in 'func Load() (*Config, error)' 'func (c *Config) validateSecurity() error' 'var knownWeakJWTSecrets' 'func normalizeEnv(' 'RiverRetentionTier ' 'RiverCompletedJobRetention ' 'AllowedOrigins ' 'func (c *Config) IsProduction() bool'; do
+  for symbol in 'func Load() (*Config, error)' 'func (c *Config) validateSecurity() error' 'RiverRetentionTier ' 'RiverCompletedJobRetention ' 'AllowedOrigins ' 'func (c *Config) IsProduction() bool'; do
     grep -Fq "$symbol" "$cfg" || missing+="${symbol}; "
   done
   if [[ -z "$missing" ]]; then
@@ -3816,231 +3298,58 @@ patch_config_test_shape() {
   fi
 }
 
+# Replaces copied worker and startup wiring with calls to server-kit/go/startup.
+#
+# Nine patches once edited those copies one fix at a time. Each declined on code it
+# did not know, so most workers kept River on the domain pool. This patch replaces
+# whole functions, and only shapes that Foundation shipped.
 # @since 0.0.1
-patch_config_weak_jwt_denylist() {
+patch_shared_wiring() {
+  local output line
+  if ! output="$(python3 -I "$foundation_root/tooling/scripts/shared_wiring_patch.py" "$target")"; then
+    echo "[PATCH] shared wiring patch failed: cmd/worker, internal/startup" >&2
+    return 1
+  fi
+  while IFS= read -r line; do
+    case "$line" in
+      "") ;;
+      manual:*) note_skip shared_wiring "cmd/worker, internal/startup" "${line#manual: }" ;;
+      *) log_patch "$line" ;;
+    esac
+  done <<<"$output"
+  if command -v gofmt >/dev/null 2>&1; then
+    local file
+    for file in "$target/cmd/worker/main.go" "$target/internal/startup/dependencies.go"; do
+      [[ ! -f "$file" ]] || gofmt -w "$file" 2>/dev/null || true
+    done
+  fi
+}
+
+# Replaces copied environment and secret rules with calls to server-kit/go/security.
+#
+# The rules were once patched into each config.go as text. Two patches carried
+# them, and each one declined silently on a shape it did not know. The rules now
+# live in one tested package, and a Foundation update delivers a change to them.
+# @since 0.0.1
+patch_config_deployment_policy() {
   local file="$target/internal/config/config.go"
   [[ -f "$file" ]] || return 0
-
-  # Declaration and use are applied as separate steps, each guarded on its own
-  # presence rather than on a shared "have we run before" flag.
-  #
-  # The earlier form guarded both on `grep -Fq knownWeakJWTSecrets`, and placed
-  # the declaration by anchoring on `func (c *Config) validateSecurity()`. Most
-  # scaffolded projects keep that validation inline in Validate() and have no
-  # such function, so the declaration silently did not land while the use —
-  # anchored on the RequireAuth block, which every project does have — did. The
-  # result was a config.go referencing an undeclared symbol, which does not
-  # compile; five of eleven fleet projects were left in that state. The shared
-  # guard then made it permanent, because the injected use satisfied the very
-  # grep that decided the patch had already run.
-  #
-  # Ordering matters below: the use is only injected once the declaration is
-  # known to be present, so a missing anchor can leave the file unchanged but
-  # never leaves it uncompilable.
-  #
-  # The use anchor is checked first and the whole patch declines without it.
-  # Three fleet projects have config shapes this cannot reach — one validates
-  # JWTSecretKey rather than JWTSecret, another has no RequireAuth validation at
-  # all — and adding a declaration nothing references would leave dead code
-  # standing in for a protection that was never installed. Declining is the
-  # honest outcome: those projects need the check written by hand, and a silent
-  # half-application is what hid the problem the first time.
-  if ! grep -Fq 'if c.RequireAuth && c.JWTSecret == ""' "$file"; then
-    return 0
+  local output line
+  if ! output="$(python3 -I "$foundation_root/tooling/scripts/deployment_policy_patch.py" "$target")"; then
+    echo "[PATCH] deployment policy patch failed: internal/config/config.go" >&2
+    return 1
   fi
-
-  if ! grep -Fq 'var knownWeakJWTSecrets' "$file"; then
-    replace_in_file "$file" 'func (c *Config) validateSecurity() error {' '// knownWeakJWTSecrets are signing keys that are public knowledge: scaffold
-// placeholders and, historically, a shared "hardened" literal that shipped in
-// every generated project'"'"'s compose file. Rejecting only the empty string is
-// not enough, because a compose fallback guarantees the value is never empty —
-// a deploy that forgets to set JWT_SECRET then passes validation and signs
-// tokens with a key anyone can read. Length is not the property that matters
-// here; publication is.
-var knownWeakJWTSecrets = map[string]struct{}{
-	"dev-change-me": {},
-	"change-this-to-a-secure-random-string-in-production": {},
-	"test-secret-key": {},
-	"Nx7Qk2vZpR8mYcJ4hLwT9sBdF3aVuGeHqMoI1jXnKrPyZ0AbCdEfSgUvWiOhLtMn": {},
-}
-
-func (c *Config) validateSecurity() error {' "config declares the weak JWT secret denylist"
-  fi
-
-  # Fallback for the common shape that has no validateSecurity function. A
-  # package-level declaration is valid anywhere in the file, so appending is
-  # always available where anchoring is not.
-  if ! grep -Fq 'var knownWeakJWTSecrets' "$file"; then
-    cat >>"$file" <<'WEAK_JWT_DENYLIST'
-
-// knownWeakJWTSecrets are signing keys that are public knowledge: scaffold
-// placeholders and, historically, a shared "hardened" literal that shipped in
-// every generated project's compose file. Rejecting only the empty string is
-// not enough, because a compose fallback guarantees the value is never empty —
-// a deploy that forgets to set JWT_SECRET then passes validation and signs
-// tokens with a key anyone can read. Length is not the property that matters
-// here; publication is.
-var knownWeakJWTSecrets = map[string]struct{}{
-	"dev-change-me": {},
-	"change-this-to-a-secure-random-string-in-production": {},
-	"test-secret-key": {},
-	"Nx7Qk2vZpR8mYcJ4hLwT9sBdF3aVuGeHqMoI1jXnKrPyZ0AbCdEfSgUvWiOhLtMn": {},
-}
-WEAK_JWT_DENYLIST
-    echo "[PATCH] config declares the weak JWT secret denylist (appended): ${file#"$target/"}"
-  fi
-
-  if grep -Fq 'var knownWeakJWTSecrets' "$file" && ! grep -Fq 'knownWeakJWTSecrets[c.JWTSecret]' "$file"; then
-    replace_in_file "$file" '	if c.RequireAuth && c.JWTSecret == "" {
-		return fmt.Errorf("JWT_SECRET is required when REQUIRE_AUTH is true")
-	}
-' '	if c.RequireAuth && c.JWTSecret == "" {
-		return fmt.Errorf("JWT_SECRET is required when REQUIRE_AUTH is true")
-	}
-	if _, weak := knownWeakJWTSecrets[c.JWTSecret]; weak && c.IsProduction() {
-		return fmt.Errorf("JWT_SECRET is a known placeholder or previously published value; " +
-			"generate a fresh secret (openssl rand -base64 48) and rotate any tokens signed with the old one")
-	}
-' "config rejects known weak JWT secrets in production"
-  fi
-
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    if [[ "$line" == manual:* ]]; then
+      printf '[PATCH] manual step: %s\n' "${line#manual: }"
+      note_skip config_deployment_policy "internal/config/config.go" "${line#manual: }"
+    else
+      log_patch "$line: internal/config/config.go"
+    fi
+  done <<<"$output"
   if command -v gofmt >/dev/null 2>&1; then
     gofmt -w "$file" 2>/dev/null || true
-  fi
-}
-
-# Canonicalises APP_ENV before any deployment-posture default reads it.
-#
-# RequireAuth, ProtectOperationalEndpoints, the weak-JWT-secret rejection and
-# the CORS wildcard rejection are each decided by comparing APP_ENV against
-# "production" exactly, while the logger decides the same question with
-# EqualFold. An APP_ENV of "Production" or "prod" therefore produced a server
-# that logged as production and ran the development posture: auth optional,
-# /metricsz and /debug/pprof unauthenticated, placeholder signing keys
-# accepted, wildcard origins allowed. Nothing in the running process said so.
-#
-# Three anchored steps, each guarded on its own presence. The declaration lands
-# before anything references it, and the whole patch declines when its anchor
-# is missing rather than leaving config.go referencing an undeclared symbol —
-# the failure mode patch_config_weak_jwt_denylist records above.
-# @since 0.0.1
-patch_config_env_canonicalization() {
-  local file="$target/internal/config/config.go"
-  [[ -f "$file" ]] || return 0
-
-  # Nothing to canonicalise if the project never reads APP_ENV.
-  if ! grep -Fq 'getEnv("APP_ENV"' "$file"; then
-    return 0
-  fi
-
-  # getEnv is the anchor for the declaration. Every project derived from the
-  # template has it — it is what every line of Load calls — but a project that
-  # does not gets no edit at all rather than a helper hung on an invented shape.
-  if ! grep -Fq 'func getEnv(key, fallback string) string {' "$file"; then
-    return 0
-  fi
-
-  if ! grep -Fq 'func normalizeEnv(' "$file"; then
-    replace_in_file "$file" 'func getEnv(key, fallback string) string {' '// normalizeEnv canonicalises APP_ENV before anything reads it.
-//
-// The entire deployment posture — RequireAuth, ProtectOperationalEndpoints,
-// the weak-JWT-secret check, the CORS wildcard rejection — is decided by
-// comparing this value against "production" exactly. An APP_ENV of
-// "Production" or "prod" therefore produced a server that logged as
-// production (logger compares with EqualFold) while running the development
-// posture. Nothing in the running system announced the difference.
-//
-// Unrecognised values are refused rather than defaulted. A refused boot is a
-// bug report; a silent downgrade to development is an incident.
-func normalizeEnv(raw string) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "development", "dev":
-		return "development", nil
-	case "test", "testing":
-		return "test", nil
-	case "production", "prod":
-		return "production", nil
-	default:
-		return "", fmt.Errorf(
-			"APP_ENV %q is not a recognized environment: use development, test, or production",
-			raw,
-		)
-	}
-}
-
-func getEnv(key, fallback string) string {' "config canonicalises APP_ENV before posture defaults read it"
-  fi
-
-  # Every later step references normalizeEnv. If the declaration did not land,
-  # stop here: an unchanged file is recoverable, an uncompilable one is not.
-  if ! grep -Fq 'func normalizeEnv(' "$file"; then
-    return 0
-  fi
-
-  # Predicates and their helper are replaced as one unit, so the use can never
-  # outlive its declaration. Anchored on the template bodies; a project that
-  # has rewritten them keeps its own.
-  if ! grep -Fq 'func (c *Config) envIs(' "$file"; then
-    replace_in_file "$file" 'func (c *Config) IsDevelopment() bool {
-	return c.Env == "development"
-}
-
-func (c *Config) IsProduction() bool {
-	return c.Env == "production"
-}
-
-func (c *Config) IsTest() bool {
-	return c.Env == "test"
-}' '// The predicates below canonicalise through normalizeEnv, so a Config
-// assembled without Load — in a test, or by an embedder — cannot read as
-// development merely because its Env is spelled "Production" or "prod".
-
-func (c *Config) IsDevelopment() bool {
-	return c.envIs("development")
-}
-
-func (c *Config) IsProduction() bool {
-	return c.envIs("production")
-}
-
-func (c *Config) IsTest() bool {
-	return c.envIs("test")
-}
-
-func (c *Config) envIs(name string) bool {
-	normalized, err := normalizeEnv(c.Env)
-	if err != nil {
-		// An Env that Load would have refused names no posture at all, so it
-		// cannot answer true to any of them — least of all production.
-		return false
-	}
-	return normalized == name
-}' "config posture predicates canonicalise APP_ENV spelling"
-  fi
-
-  # The load-time rewrite. Only the local-variable shape is anchored; the
-  # inlined shape is reported below rather than rewritten, because the edit
-  # has to add an error return and there is no safe way to infer where.
-  if grep -Fq 'env := getEnv("APP_ENV", "development")' "$file" \
-    && ! grep -Fq 'normalizeEnv(getEnv("APP_ENV"' "$file"; then
-    replace_in_file "$file" '	env := getEnv("APP_ENV", "development")' '	env, err := normalizeEnv(getEnv("APP_ENV", "development"))
-	if err != nil {
-		return nil, err
-	}' "config refuses an unrecognized APP_ENV at load"
-  fi
-
-  if command -v gofmt >/dev/null 2>&1; then
-    gofmt -w "$file" 2>/dev/null || true
-  fi
-
-  # A project computing its posture defaults straight from getEnv, with no
-  # local to rewrite, still reads an uncanonicalised APP_ENV. Say so: the
-  # predicates above are hardened, but REQUIRE_AUTH and
-  # PROTECT_OPERATIONAL_ENDPOINTS still default off for APP_ENV=Production.
-  if grep -Fq 'getEnv("APP_ENV", "development") ==' "$file"; then
-    printf '[PATCH] NOTE: %s computes posture defaults from an uncanonicalised APP_ENV read;\n' "${file#$target/}" >&2
-    printf '        REQUIRE_AUTH and PROTECT_OPERATIONAL_ENDPOINTS still default off unless\n' >&2
-    printf '        APP_ENV is exactly "production". Hoist it to a local and re-run.\n' >&2
   fi
 }
 
@@ -4188,273 +3497,6 @@ patch_config_state_store_cache() {
   fi
 }
 
-# @since 0.0.1
-patch_worker_main_river_direct_lane() {
-  local main="$target/cmd/worker/main.go"
-  [[ -f "$main" ]] || return 0
-  grep -Fq 'NewRiverPool' "$main" || return 0
-  grep -Fq 'RIVER_DIRECT_URL' "$main" && return 0
-
-  if ! grep -Fq '"strings"' "$main"; then
-    replace_in_file "$main" '	"os/signal"
-	"syscall"' '	"os/signal"
-	"strings"
-	"syscall"' "worker main imports strings"
-  fi
-
-  replace_in_file "$main" '	riverPool, err := database.NewRiverPool(context.Background(), cfg.DatabaseURL, workerPoolOptions(cfg))' '	riverDSN := cfg.DatabaseURL
-	if strings.TrimSpace(cfg.RiverDirectURL) != "" {
-		riverDSN = cfg.RiverDirectURL
-	}
-	riverPool, err := database.NewRiverPool(context.Background(), riverDSN, workerPoolOptions(cfg))' "worker main routes River through RIVER_DIRECT_URL when set"
-
-  if command -v gofmt >/dev/null 2>&1; then
-    gofmt -w "$main" 2>/dev/null || true
-  fi
-}
-
-# Delivers the state-store cache seam and the River direct session lane to
-# startup. Assumes the canonical scaffold shape (post envelope-fallback,
-# snapshot-shadow, and worker-engine-canonical patches); every sub-edit is a
-# guarded no-op when its anchor is absent, so customized files are left alone.
-# @since 0.0.1
-patch_startup_state_store_cache_and_river_lane() {
-  local file="$target/internal/startup/dependencies.go"
-  [[ -f "$file" ]] || return 0
-  grep -Fq 'server-kit/go/hermes"' "$file" || return 0
-
-  # Require configuration and supported aliases before changing startup references.
-  local cfg_file="$target/internal/config/config.go"
-  local field
-  for field in StateStore StateStoreCacheDriver StateStoreCacheTTL StateStoreCacheNegativeTTL RedisPrefix; do
-    if ! grep -Eq "^[[:space:]]*$field[[:space:]]+" "$cfg_file"; then
-      printf '[PATCH] manual step: startup cache migration requires config.%s\n' "$field"
-      return 0
-    fi
-  done
-  if ! grep -Eq '^[[:space:]]*"github.com/nmxmxh/ovasabi_foundation/server-kit/go/database"' "$file" \
-    || ! grep -Eq '^[[:space:]]*rediskit[[:space:]]+"github.com/nmxmxh/ovasabi_foundation/server-kit/go/redis"' "$file"; then
-    printf '[PATCH] manual step: startup cache migration requires supported database and Redis aliases\n'
-    return 0
-  fi
-
-  if ! grep -Fq 'server-kit/go/cache"' "$file"; then
-    replace_in_file "$file" '	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/database"' '	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/cache"
-	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/database"' "startup imports cache package"
-  fi
-  if ! grep -q '^	"sync"$' "$file"; then
-    replace_in_file "$file" '	"strings"
-	"time"' '	"strings"
-	"sync"
-	"time"' "startup imports sync"
-  fi
-
-  # Move event-bus init ahead of the database so the cache can share its
-  # Redis client. Remove the later duplicate FIRST (its trailing cleanup
-  # anchor keeps the match unique), then rewrite the init order in place.
-  if grep -Fq 'initDatabase(ctx, cfg, kitLog)' "$file"; then
-    replace_in_file "$file" '	redisClient, bus, closeBus, err := initEventBus(ctx, cfg, kitLog)
-	if err != nil {
-		if cfg.IsProduction() {
-			return nil, nil, fmt.Errorf("init event bus: %w", err)
-		}
-		kitLog.WarnContext(ctx, "failed to initialize redis event bus, using in-memory bus", "error", err)
-		bus = events.NewInMemoryBus(200)
-	}
-	deps.Redis = redisClient
-	deps.Bus = bus
-	deps.closeBus = closeBus
-	if closeBus != nil {' '	if closeBus != nil {' "startup drops late event bus init block"
-
-    replace_in_file "$file" '	db, hermesStore, err := initDatabase(ctx, cfg, kitLog)
-	if err != nil {
-		return nil, nil, fmt.Errorf("init database: %w", err)
-	}' '	// The event bus initializes first so the state-store cache can share its
-	// Redis client when STATE_STORE_CACHE=redis.
-	redisClient, bus, closeBus, err := initEventBus(ctx, cfg, kitLog)
-	if err != nil {
-		if cfg.IsProduction() {
-			return nil, nil, fmt.Errorf("init event bus: %w", err)
-		}
-		kitLog.WarnContext(ctx, "failed to initialize redis event bus, using in-memory bus", "error", err)
-		bus = events.NewInMemoryBus(200)
-	}
-	deps.Redis = redisClient
-	deps.Bus = bus
-	deps.closeBus = closeBus
-
-	db, hermesStore, err := initDatabase(ctx, cfg, redisClient, kitLog)
-	if err != nil {
-		return nil, nil, fmt.Errorf("init database: %w", err)
-	}' "startup moves event bus ahead of database init"
-  fi
-
-  # initDatabase wraps the connected store with CachedStateStore. Each
-  # sub-edit guards its own precondition instead of chaining under one outer
-  # guard. A chained guard tore once: an app-owned seam between the connect
-  # error check and storeOpts made one anchor miss while its siblings still
-  # applied, and the file compiled a reference to a wrapper it never built.
-  # Independent guards let the next run heal a partial application.
-  if grep -Fq 'func initDatabase(ctx context.Context, cfg *config.Config, log kitlogger.Logger)' "$file"; then
-    replace_in_file "$file" 'func initDatabase(ctx context.Context, cfg *config.Config, log kitlogger.Logger) (database.RuntimeStore, *hermes.Store, error) {' 'func initDatabase(ctx context.Context, cfg *config.Config, redisClient rediskit.Client, log kitlogger.Logger) (database.RuntimeStore, *hermes.Store, error) {' "startup passes shared redis client into initDatabase"
-  fi
-
-  if grep -Fq 'initDatabase(ctx context.Context, cfg *config.Config, redisClient rediskit.Client' "$file" \
-    && ! grep -Fq ':= wrapCachedStateStore(ctx, cfg, db, redisClient, log)' "$file"; then
-    # Anchored on the storeOpts line alone: projects may insert app seams
-    # between connect and here, so a long-range anchor silently misses exactly
-    # where the wrapper matters most.
-    replace_in_file "$file" '	storeOpts := hermes.RuntimeStoreOptions{' '	wrapped, wrapErr := wrapCachedStateStore(ctx, cfg, db, redisClient, log)
-	if wrapErr != nil {
-		db.Close()
-		return nil, nil, wrapErr
-	}
-	storeOpts := hermes.RuntimeStoreOptions{' "startup wraps state store with cache layer"
-  fi
-
-  if grep -Fq ':= wrapCachedStateStore(ctx, cfg, db, redisClient, log)' "$file"; then
-  replace_in_file "$file" '			db.Close()
-			return nil, nil, fmt.Errorf("init hermes snapshot store: %w", snapErr)' '			wrapped.Close()
-			return nil, nil, fmt.Errorf("init hermes snapshot store: %w", snapErr)' "startup closes wrapped store on snapshot error"
-
-  replace_in_file "$file" '			db.Close()
-			return nil, nil, fmt.Errorf("init hermes snapshot store: %w", err)' '			wrapped.Close()
-			return nil, nil, fmt.Errorf("init hermes snapshot store: %w", err)' "startup closes wrapped store on snapshot error"
-
-  if grep -Fq 'hermes.WrapRuntimeStore(db, storeOpts)' "$file"; then
-    replace_in_file "$file" 'projected, err := hermes.WrapRuntimeStore(db, storeOpts)
-	if err != nil {
-		db.Close()' 'projected, err := hermes.WrapRuntimeStore(wrapped, storeOpts)
-	if err != nil {
-		wrapped.Close()' "startup projects over cached store"
-  fi
-  fi
-
-  if ! grep -Fq 'func wrapCachedStateStore' "$file"; then
-    cat >>"$file" <<'DEPSEOF'
-
-// wrapCachedStateStore adds a shared cache-aside layer for direct StateStore
-// point reads. Warm hermes partitions stay the preferred read lane; this
-// guards callers that bypass projections. Cache errors degrade to Postgres
-// reads and never fail requests.
-func wrapCachedStateStore(ctx context.Context, cfg *config.Config, db database.RuntimeStore, redisClient rediskit.Client, log kitlogger.Logger) (database.RuntimeStore, error) {
-	driver := strings.ToLower(strings.TrimSpace(cfg.StateStoreCacheDriver))
-	if driver == "" || driver == "off" || !strings.EqualFold(cfg.StateStore, database.DriverPostgres) {
-		return db, nil
-	}
-	var backend cache.Backend = cache.NewMemoryBackend()
-	switch driver {
-	case "redis":
-		if redisClient == nil {
-			log.WarnContext(ctx, "STATE_STORE_CACHE=redis without a redis client; using process-local memory cache")
-		} else {
-			backend = cache.NewRedisBackend(redisClient)
-		}
-	case "memory":
-	default:
-		return db, fmt.Errorf("unknown state store cache driver %q", cfg.StateStoreCacheDriver)
-	}
-	storeCache := cache.New(cache.Config{
-		Backend:    backend,
-		DefaultTTL: cfg.StateStoreCacheTTL,
-		Prefix:     strings.TrimSpace(cfg.RedisPrefix) + ":state:",
-	})
-	cached, err := database.NewCachedStateStore(db, storeCache, database.CachedStateStoreOptions{
-		TTL:         cfg.StateStoreCacheTTL,
-		NegativeTTL: cfg.StateStoreCacheNegativeTTL,
-		OnFallback:  firstCacheFallbackLogger(log),
-	})
-	if err != nil {
-		return nil, err
-	}
-	log.InfoContext(ctx, "state store cache enabled", "driver", driver,
-		"ttl", cfg.StateStoreCacheTTL, "negative_ttl", cfg.StateStoreCacheNegativeTTL)
-	return cached, nil
-}
-
-// firstCacheFallbackLogger reports the first degradation once per process so
-// sustained Redis outages stay visible without flooding logs.
-func firstCacheFallbackLogger(log kitlogger.Logger) func(op string, err error) {
-	var once sync.Once
-	return func(op string, err error) {
-		once.Do(func() {
-			log.WarnContext(context.Background(), "state store cache degraded to postgres; further occurrences suppressed",
-				"op", op, "error", err)
-		})
-	}
-}
-DEPSEOF
-    log_patch "startup adds state-store cache wrapper helpers: ${file#$target/}"
-  fi
-
-  # Repair pass, before the widening below. A project can already carry the
-  # four-argument signature next to a three-argument call: the call-site rewrite
-  # used to match only the `engineErr` spelling while the injector that wrote
-  # the call originally named it `err`, so the declaration grew and the caller
-  # did not. That does not compile, and once RIVER_DIRECT_URL is present the
-  # guard below no longer fires, so nothing would ever come back to fix it. Two
-  # of eleven fleet projects were left in exactly that state.
-  if grep -Fq 'func initWorkerEngine(ctx context.Context, cfg *config.Config' "$file" \
-    && grep -Fq 'initWorkerEngine(ctx, deps.Projected' "$file"; then
-    replace_in_file "$file" 'initWorkerEngine(ctx, deps.Projected, kitLog)' 'initWorkerEngine(ctx, cfg, deps.Projected, kitLog)' "startup repairs worker engine call arity"
-  fi
-
-  # Worker engine: dedicated River session lane plus wrapper-aware handle.
-  #
-  # The call site is part of the guard, not just of the body: widening the
-  # declaration is only safe if there is a call this patch knows how to widen
-  # with it. Both spellings of the error variable are handled, because both
-  # exist in the fleet.
-  if ! grep -Fq 'RIVER_DIRECT_URL' "$file" \
-    && grep -Fq 'func initWorkerEngine(ctx context.Context, projected *hermes.ProjectedRuntimeStore, log kitlogger.Logger)' "$file" \
-    && grep -Fq 'projected.Base().(*database.PostgresDB)' "$file" \
-    && grep -Fq 'initWorkerEngine(ctx, deps.Projected, kitLog)' "$file"; then
-
-    replace_in_file "$file" '		engine, stopWorkers, engineErr := initWorkerEngine(ctx, deps.Projected, kitLog)' '		engine, stopWorkers, engineErr := initWorkerEngine(ctx, cfg, deps.Projected, kitLog)' "startup passes config into worker engine init"
-
-    replace_in_file "$file" '		engine, stopWorkers, err := initWorkerEngine(ctx, deps.Projected, kitLog)' '		engine, stopWorkers, err := initWorkerEngine(ctx, cfg, deps.Projected, kitLog)' "startup passes config into worker engine init"
-
-    replace_in_file "$file" 'func initWorkerEngine(ctx context.Context, projected *hermes.ProjectedRuntimeStore, log kitlogger.Logger) (*workerkit.Engine, func(context.Context), error) {' 'func initWorkerEngine(ctx context.Context, cfg *config.Config, projected *hermes.ProjectedRuntimeStore, log kitlogger.Logger) (*workerkit.Engine, func(context.Context), error) {' "startup worker engine takes config"
-
-    replace_in_file "$file" '	pg, ok := projected.Base().(*database.PostgresDB)' '	pg, ok := database.AsPostgresDB(projected.Base())' "startup unwraps postgres through wrapper chain"
-
-    replace_in_file "$file" '	pool := pg.Pool()
-' '	pool := pg.Pool()
-
-	// RIVER_DIRECT_URL gives River a session-mode Postgres endpoint that
-	// bypasses PgBouncer transaction pooling, so native LISTEN/NOTIFY wakes
-	// work and FetchPollInterval stays a safety net.
-	riverLane := pool
-	closeRiver := func(context.Context) {}
-	if dsn := strings.TrimSpace(cfg.RiverDirectURL); dsn != "" && dsn != cfg.DatabaseURL {
-		opts := database.DefaultPoolOptionsFor(database.RuntimeLaneBackground)
-		opts.HealthCheckPeriod = cfg.DBHealthCheckPeriod
-		opts.ConnectTimeout = cfg.DBConnectTimeout
-		direct, directErr := database.NewRiverPool(ctx, dsn, opts)
-		if directErr != nil {
-			return nil, nil, fmt.Errorf("init river session pool: %w", directErr)
-		}
-		riverLane = direct
-		closeRiver = func(context.Context) {
-			direct.Close()
-		}
-		log.InfoContext(ctx, "river using direct session lane for LISTEN/NOTIFY")
-	}' "startup opens dedicated river session lane"
-
-    replace_in_file "$file" 'client, err := river.NewClient(riverpgxv5.New(pool), riverCfg)' 'client, err := river.NewClient(riverpgxv5.New(riverLane), riverCfg)' "startup binds river client to session lane"
-
-    replace_in_file "$file" 'WaitForRiverTableReady(ctx, pool, 30*time.Second)' 'WaitForRiverTableReady(ctx, riverLane, 30*time.Second)' "startup checks river readiness on session lane"
-
-    replace_in_file "$file" '	stop := func(cleanupCtx context.Context) {
-		if err := client.Stop(cleanupCtx); err != nil {' '	stop := func(cleanupCtx context.Context) {
-		defer closeRiver(cleanupCtx)
-		if err := client.Stop(cleanupCtx); err != nil {' "startup closes river session lane after drain"
-  fi
-
-  if command -v gofmt >/dev/null 2>&1; then
-    gofmt -w "$file" 2>/dev/null || true
-  fi
-}
 
 export PATCH_SEARCH PATCH_REPLACE
 
@@ -4463,7 +3505,7 @@ if [[ "${2:-}" == "--only" ]]; then
   [[ ${#selected_patches[@]} -gt 0 && ${#selected_patches[@]} -le 32 ]] || exit 2
   for name in "${selected_patches[@]}"; do
     case "$name" in
-      frontend_linaria|browser_wasm_build|retire_go_wasm|rust_unit_output|runtime_native_dockerfile|tsconfig_base_dockerfile|nginx_edge_transport|wasm_speed_profile|go_security|rust_security|compose_tcp_idle_restart|static_precompression|service_worker_push|worker_eventlog_maintenance|product_agent_guide|nginx_client_identity|nginx_seo_canonical|docker_build_cache|agent_guide_api_names|makefile_reuse_catalog) ;;
+      compose_stop_grace_period|frontend_linaria|browser_wasm_build|retire_go_wasm|rust_unit_output|runtime_native_dockerfile|tsconfig_base_dockerfile|nginx_edge_transport|wasm_speed_profile|go_security|rust_security|compose_tcp_idle_restart|static_precompression|service_worker_push|shared_wiring|product_agent_guide|nginx_client_identity|nginx_seo_canonical|docker_build_cache|agent_guide_api_names|makefile_reuse_catalog) ;;
       *) printf 'unsupported selected patch: %s\n' "$name" >&2; exit 2 ;;
     esac
   done
@@ -4524,7 +3566,6 @@ patch_foundation_event_log_publish_claim_schema
 patch_test_postgres_platform
 patch_test_compose_ephemeral_ports
 patch_postgres_config_baseline
-patch_startup_dependencies_double_close_redis
 patch_frontend_tsconfig_baseurl
 patch_frontend_linaria
 patch_retire_go_wasm
@@ -4539,20 +3580,12 @@ patch_nginx_client_identity
 patch_nginx_seo_canonical
 patch_wasm_speed_profile
 patch_env_example_hermes_warm_scopes
-patch_startup_projection_warming
-patch_startup_envelope_fallback
-patch_startup_snapshot_shadow
-patch_worker_engine_canonical
 patch_river_retention_config
-patch_river_table_readiness_gate
 patch_config_state_store_cache
-patch_config_weak_jwt_denylist
-patch_config_env_canonicalization
+patch_config_deployment_policy
+patch_shared_wiring
 patch_config_test_shape
 patch_frontend_tsconfig_shared_base
-patch_worker_main_river_direct_lane
-patch_worker_eventlog_maintenance
-patch_startup_state_store_cache_and_river_lane
 patch_server_enable_profiling
 patch_redundant_foundation_test_files
 sync_go_work
@@ -4565,6 +3598,7 @@ patch_rust_security
 if [[ "$patched" -eq 0 ]]; then
   printf '[PATCH] no managed scaffold drift found\n'
 fi
+report_skipped_patches
 
 # Reversible drift warns and is fixed in passing; irreversible drift stops here.
 # An update that silently proceeded past an unsupported database major would be

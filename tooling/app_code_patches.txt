@@ -1,0 +1,13 @@
+# Managed patches that rewrite application Go code. This list may only shrink.
+# Move the behaviour into server-kit, then delete the patch and its line.
+patch_apidocs_server
+patch_config_deployment_policy
+patch_config_state_store_cache
+patch_config_test_shape
+patch_docgen_named_schema_refs
+patch_docgen_pointer_helper
+patch_docgen_route_catalog
+patch_server_enable_profiling
+patch_shared_wiring
+patch_typed_server_runtime
+patch_websocket_runtime_backpressure

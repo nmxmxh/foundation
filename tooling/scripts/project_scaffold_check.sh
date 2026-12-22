@@ -631,21 +631,22 @@ if [[ "${PROFILE:-}" == "full" || "${PROFILE:-}" == "backend" ]]; then
   check_file_contains "server uses Foundation logger type" "$target/foundation/server-kit/go/httpserver/server.go" "kitlogger.Logger"
   check_file_contains "middleware injects log metadata" "$target/foundation/server-kit/go/httpserver/middleware/middleware.go" "metadata.IntoContext"
   check_file_contains "middleware propagates correlation header" "$target/foundation/server-kit/go/httpserver/middleware/middleware.go" "X-Correlation-ID"
-  check_any_startup_contains "startup logs database and Hermes readiness" "\"hermes\", \"enabled\""
+  check_any_startup_contains "startup logs database and Hermes readiness" $'"hermes", "enabled"\nkitstartup.OpenRuntimeStore('
   check_any_startup_contains "startup logs Redis event bus readiness" "redis event bus connected"
   check_any_startup_contains "startup initializes server-kit resilience" "resilience.New"
-  check_any_startup_contains "startup registers server-kit resilience dependencies" "RegisterDependency("
-  check_any_startup_contains "startup initializes mandatory Hermes" "hermes.WrapRuntimeStore"
+  check_any_startup_contains "startup registers server-kit resilience dependencies" $'RegisterDependency(\nkitstartup.RegisterResilience('
+  check_any_startup_contains "startup initializes mandatory Hermes" $'hermes.WrapRuntimeStore\nkitstartup.OpenRuntimeStore'
   check_any_startup_contains "startup exposes Hermes dependency" "Hermes"
-  check_any_startup_contains "startup registers Hermes health" "HermesHealth"
+  check_any_startup_contains "startup registers Hermes health" $'HermesHealth\nkitstartup.RegisterHealthChecks('
   check_any_server_contains "server logs listening state" "server listening"
   check_file_contains "server logs route registration" "$target/foundation/server-kit/go/httpserver/server.go" "registered route"
   check_file_contains "server-kit usage check in foundation lint" "$target/Makefile" "check-server-kit-usage"
   check_file_contains "make lifecycle contract generation target" "$target/Makefile" "lifecycle-contracts:"
   check_file_contains "make delivery metrics target" "$target/Makefile" "delivery-metrics:"
-  check_file_contains "worker uses foundation pool options" "$target/cmd/worker/main.go" "database.ApplyPoolOptions"
-  check_file_contains "worker uses background DB lane" "$target/cmd/worker/main.go" "RuntimeLaneBackground"
-  check_file_contains "worker propagates DB acquire timeout" "$target/cmd/worker/main.go" "DBAcquireTimeout"
+  # Each line of a pattern is an alternative. startup.RunWorker owns the worker pools.
+  check_file_contains "worker uses foundation pool options" "$target/cmd/worker/main.go" $'database.ApplyPoolOptions\nkitstartup.RunWorker('
+  check_file_contains "worker uses background DB lane" "$target/cmd/worker/main.go" $'RuntimeLaneBackground\nkitstartup.RunWorker('
+  check_file_contains "worker propagates DB acquire timeout" "$target/cmd/worker/main.go" $'DBAcquireTimeout\nstartup.JobQueueOptions('
   check_file_contains "worker default queue concurrency is configurable" "$target/internal/worker/registry.go" "QUEUE_WORKERS_DEFAULT"
   check_file_contains "worker processing queue concurrency is configurable" "$target/internal/worker/registry.go" "QUEUE_WORKERS_PROCESSING"
   check_file_contains "worker scheduled queue concurrency is configurable" "$target/internal/worker/registry.go" "QUEUE_WORKERS_SCHEDULED"

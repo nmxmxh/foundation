@@ -1294,10 +1294,9 @@ envelope timestamp, or uniqueness is lost.
 ### Worker wiring
 
 `eventlog.RegisterMaintenance` registers the job on the worker engine and
-returns its River periodic job. The template worker main calls it before
-`engine.AddToWorkers`. The managed patch `worker_eventlog_maintenance` adds the
-same call to existing apps. A worker main without the canonical shape is left
-alone and reported as a manual step.
+returns its River periodic job. `startup.RunWorker` calls it, so an app does not.
+The managed patch `shared_wiring` moves a known worker main to `RunWorker`. It
+leaves a customized main alone and reports it as a manual step.
 
 `statemachine.RegisterReplayAudit` uses the same convention for the state
 machine lane. See `state_machine_lane.md` and the package doc of

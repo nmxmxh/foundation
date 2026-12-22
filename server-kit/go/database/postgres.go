@@ -318,10 +318,12 @@ func NewRiverPool(ctx context.Context, databaseURL string, opts PoolOptions) (*p
 	return pool, nil
 }
 
-// ResyncRiverJobSequence resynchronizes the river_job_id_seq primary key sequence
-// with the maximum existing ID in river_job. This prevents sequence collision
-// errors (duplicate key value violates unique constraint "river_job_pkey") if
-// explicit IDs were inserted during load testing, seed scripts, or manual data imports.
+// ResyncRiverJobSequence moves the river_job_id_seq sequence forward to the
+// maximum ID in river_job. This prevents duplicate river_job_pkey errors after
+// load tests, seed scripts, or imports that inserted explicit IDs.
+//
+// It never moves the sequence back. Another process can hold a higher ID in an
+// open transaction, and a lower sequence would give that ID out again.
 func ResyncRiverJobSequence(ctx context.Context, pool *pgxpool.Pool) error {
 	if pool == nil {
 		return errors.New("database pool is required")
@@ -329,7 +331,10 @@ func ResyncRiverJobSequence(ctx context.Context, pool *pgxpool.Pool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	const query = `SELECT setval('river_job_id_seq', (SELECT COALESCE(MAX(id), 1) FROM river_job))`
+	const query = `
+		SELECT setval('river_job_id_seq', jobs.max_id)
+		FROM (SELECT MAX(id) AS max_id FROM river_job) AS jobs, river_job_id_seq AS seq
+		WHERE jobs.max_id > seq.last_value`
 	if _, err := pool.Exec(ctx, query); err != nil {
 		return fmt.Errorf("failed to resynchronize river_job_id_seq: %w", err)
 	}

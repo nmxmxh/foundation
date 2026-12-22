@@ -22,7 +22,7 @@ cleanup() {
 trap cleanup EXIT
 
 run_update() {
-    "$FOUNDATION_DIR/scripts/update-project.sh" "$PROJECT_DIR" "$@" 2>&1
+    "$FOUNDATION_DIR/scripts/update-project.sh" "$PROJECT_DIR" --allow-dirty "$@" 2>&1
 }
 
 fake_template_hash() {
