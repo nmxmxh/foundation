@@ -296,6 +296,7 @@ export class SabBitmaskQueue {
         continue;
       }
 
+      // cp:allow-worker-wait: only worker threads call this blocking pop.
       const waitResult = Atomics.wait(this.view, parkIdx, parkEpoch, timeoutMs);
       Atomics.and(this.view, IDLE_MASK_IDX, ~wbit);
       if (waitResult === "timed-out") {

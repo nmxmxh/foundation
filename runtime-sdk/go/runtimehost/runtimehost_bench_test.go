@@ -326,7 +326,7 @@ func makeContendedSelectionPool(workerCount, idleIdx int) (*ProcessPool, func())
 // same pool fixture so before/after comparisons run in one benchmark session.
 func benchmarkLinearSelect(p *ProcessPool, preferredIndex int) int {
 	n := len(p.allWorkers)
-	for offset := 0; offset < n; offset++ {
+	for offset := range n {
 		idx := (preferredIndex + offset) % n
 		if p.allWorkers[idx].mu.TryLock() {
 			p.allWorkers[idx].mu.Unlock()

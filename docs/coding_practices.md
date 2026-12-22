@@ -834,7 +834,8 @@ Requirements:
 Enforcement:
 
 - Scaffold checks for runtime arena schema, COOP/COEP headers, Vite header config, and generated transport/package boundaries.
-- CP automation blocks blocking `Atomics.wait`, oversized runtime-control-buffer changes, raw foundation source imports, raw transport globals, and foundation hot-path dynamic JSON envelopes.
+- CP automation blocks `Atomics.wait` unless `// cp:allow-worker-wait: <reason>` is on the same or preceding line. Use the waiver only in worker code.
+- CP automation blocks oversized runtime-control-buffer changes, raw foundation source imports, raw transport globals, and foundation hot-path dynamic JSON envelopes.
 - Unit tests for shared-memory fallback, large payload arena movement, and binary frame compression.
 
 ### CP-33: Post-quantum readiness must be crypto-agile and hot-path safe

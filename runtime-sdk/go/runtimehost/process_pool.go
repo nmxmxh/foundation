@@ -511,7 +511,7 @@ func (p *ProcessPool) executeOnSelectedWorker(ctx context.Context, req ProcessRe
 		return p.allWorkers[preferredIndex].executeWithMask(ctx, req.UnitID, buffer, deadline, &p.busyMask, preferredIndex)
 	}
 
-	for offset := 0; offset < workerCount; offset++ {
+	for offset := range workerCount {
 		index := (preferredIndex + offset) % workerCount
 		err := p.allWorkers[index].tryExecute(ctx, req.UnitID, buffer, deadline)
 		switch {

@@ -11,9 +11,7 @@ struct NativeState {
 
 impl NativeState {
     fn new() -> Self {
-        Self {
-            bridge: Mutex::new(NativeRuntimeBridge::with_role_limits(Default::default())),
-        }
+        Self { bridge: Mutex::new(NativeRuntimeBridge::with_role_limits(Default::default())) }
     }
 }
 

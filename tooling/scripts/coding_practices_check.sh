@@ -394,7 +394,7 @@ check_no_match "CP no goto in handwritten sources" "(^|[^.[:alnum:]_])goto[[:spa
 check_no_match "CP no unsafe in handwritten Go sources" "(\"unsafe\"|\\bunsafe\\.)" "$target" --glob '*.go' --glob '!**/*.pb.go' --glob '!**/foundation/runtime-sdk/**' --glob '!**/runtime-sdk/**' --glob '!**/server-kit/go/scratch/arena.go' --glob '!**/server-kit/go/kernellane/punch_darwin.go' --glob '!**/runtime-transport/go/transport/transport.go'
 check_no_match "CP JSON marshal/unmarshal errors checked" "(_\\s*=\\s*json\\.Unmarshal|[A-Za-z0-9_]+\\s*,\\s*_\\s*:=\\s*json\\.Marshal|_\\s*,\\s*[A-Za-z0-9_]+\\s*:=\\s*json\\.Marshal)" "$target" --glob '*.go'
 check_no_match_rust_before_tests "CP no unwrap/todo/dbg in Rust runtime code" "(^|[^[:alnum:]_])(unwrap|todo!|dbg!)[[:space:]]*[(]" "$target"
-check_no_match "CP no blocking Atomics.wait on browser main/runtime code" "\\bAtomics\\.wait\\s*\\(" "$target" --glob '*.ts' --glob '*.tsx' --glob '*.js' --glob '*.jsx'
+check_no_match_with_waiver "CP no blocking Atomics.wait on browser main/runtime code" "cp:allow-worker-wait" "\\bAtomics\\.wait\\s*\\(" "$target" --glob '*.ts' --glob '*.tsx' --glob '*.js' --glob '*.jsx'
 check_no_match_with_waiver "CP no direct MutationObserver construction" "cp:allow-mutation-observer" "\\bnew\\s+([A-Za-z0-9_]+\\.)?MutationObserver\\s*\\(" "$target" --glob '*.ts' --glob '*.tsx' --glob '*.js' --glob '*.jsx'
 check_no_match "CP no localeCompare on timestamp fields in frontend" "\\b(created_at|updated_at|timestamp)\\.localeCompare\\s*\\(" "$target" --glob '*.ts' --glob '*.tsx' --glob '*.js' --glob '*.jsx'
 check_no_match "CP no transition-all in frontend motion" "transition\\s*:\\s*['\"]?all\\b|transition-all" "$target" --glob '*.ts' --glob '*.tsx' --glob '*.css'

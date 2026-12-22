@@ -296,7 +296,8 @@ fn bench_urgent_wait_and_starvation(workers: usize, urgent_samples: usize) {
         let low_done = Arc::clone(&low_seeded_completed);
         handles.push(thread::spawn(move || {
             let mut counter = 0_u32;
-            while let Some((kind, enqueued)) = sched.pop_blocking_with_cursor(w, &[], &mut counter) {
+            while let Some((kind, enqueued)) = sched.pop_blocking_with_cursor(w, &[], &mut counter)
+            {
                 match kind {
                     0 => {
                         let ns = enqueued.elapsed().as_nanos() as u64;
@@ -457,7 +458,9 @@ fn main() {
     println!("\n=== 4. Urgent Realtime latency & boost_starved starvation coverage ===");
     bench_urgent_wait_and_starvation(6, 1_000);
 
-    println!("\n=== 5. NativeRuntimeHost::dispatch_with_priority end-to-end (64B echo, 250 ms) ===");
+    println!(
+        "\n=== 5. NativeRuntimeHost::dispatch_with_priority end-to-end (64B echo, 250 ms) ==="
+    );
     for &c in &[1_usize, 4, 6, 8] {
         let ops_s = bench_native_runtime_host_dispatch(c, window);
         println!("callers={c}: {ops_s:.0} ops/s ({:.0} ns/op agg)", 1e9 / ops_s.max(1.0));

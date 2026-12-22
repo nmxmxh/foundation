@@ -27,8 +27,8 @@ use ovrt_dispatch::{class_mask_for_role_index, DispatchRequest, SampledUnit};
 pub use arena_blob::{ArenaBlobUnit, ARENA_BLOB_MAGIC, ARENA_BLOB_REQUEST_BYTES};
 pub use buffer::NativeBuffer;
 pub use scheduler::{
-    BitmaskScheduler, BoostCursor, PushError, SchedulerConfig, TaskPriority,
-    MAX_SLOTS_PER_SUBTREE, MAX_SUBTREES, NUM_PRIORITIES,
+    BitmaskScheduler, BoostCursor, PushError, SchedulerConfig, TaskPriority, MAX_SLOTS_PER_SUBTREE,
+    MAX_SUBTREES, NUM_PRIORITIES,
 };
 pub use shared_memory::serve_transport;
 pub use stdio::{
@@ -426,9 +426,7 @@ impl NativeRuntimeHost {
         cursor: &mut BoostCursor,
         budget: usize,
     ) -> usize {
-        self.schedulers
-            .get(&role)
-            .map_or(0, |scheduler| scheduler.boost_starved(cursor, budget))
+        self.schedulers.get(&role).map_or(0, |scheduler| scheduler.boost_starved(cursor, budget))
     }
 
     pub fn dispatch_direct(&self, unit_id: &str, input: &[u8]) -> Result<Vec<u8>, String> {
@@ -567,7 +565,9 @@ fn worker_loop(
     diagnostics: Arc<NativeDiagnostics>,
 ) {
     let mut pop_counter = 0_u32;
-    while let Some(mut task) = scheduler.pop_blocking_with_cursor(worker_index, &[], &mut pop_counter) {
+    while let Some(mut task) =
+        scheduler.pop_blocking_with_cursor(worker_index, &[], &mut pop_counter)
+    {
         let result = match catch_unwind(AssertUnwindSafe(|| task.unit.run(&task.input))) {
             Ok(result) => result,
             Err(payload) => Err(panic_payload_message(payload)),
@@ -816,7 +816,11 @@ mod tests {
         thread::sleep(Duration::from_millis(5));
         let h_rt = Arc::clone(&host);
         let t_rt = thread::spawn(move || {
-            h_rt.dispatch_with_priority("record.order", b"realtime".to_vec(), TaskPriority::Realtime)
+            h_rt.dispatch_with_priority(
+                "record.order",
+                b"realtime".to_vec(),
+                TaskPriority::Realtime,
+            )
         });
         // Wait until Realtime appears in the root bitmask.
         let deadline = Instant::now() + Duration::from_secs(2);

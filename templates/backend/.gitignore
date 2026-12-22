@@ -60,3 +60,8 @@ tmp/
 # Any install or tool cache, at any depth (a root vitest run writes
 # node_modules/.vite).
 node_modules/
+
+# Profile captures are evidence, not source.
+perf.data*
+*.folded
+*.pprof

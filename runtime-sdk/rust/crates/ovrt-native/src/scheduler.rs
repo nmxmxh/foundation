@@ -20,6 +20,7 @@
 //!   into `TaskPriority::Realtime` (priority 0).
 
 use std::fmt;
+use std::sync::PoisonError;
 
 #[cfg(feature = "loom")]
 mod sync {
@@ -186,12 +187,7 @@ impl<T> Subtree<T> {
             slots.push(Mutex::new(None));
         }
         Self {
-            work: [
-                AtomicU64::new(0),
-                AtomicU64::new(0),
-                AtomicU64::new(0),
-                AtomicU64::new(0),
-            ],
+            work: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
             free: AlignedAtomicU64::new(valid_mask(slots_per_subtree)),
             slots,
         }
@@ -287,17 +283,8 @@ impl<T> BitmaskScheduler<T> {
         };
 
         let subtree = &self.subtrees[subtree_idx];
-        match subtree.slots[slot_idx].lock() {
-            Ok(mut cell) => *cell = Some(value),
-            Err(_) => {
-                self.release_free_slot(subtree_idx, slot_idx);
-                return Err(PushError::Shutdown(
-                    // Unreachable under normal operation; return via panic-free path
-                    // only if a previous holder panicked while moving an Option.
-                    unreachable_poison_recovery(),
-                ));
-            }
-        }
+        // A slot holds a plain `Option`, so its value stays valid after a poison.
+        *subtree.slots[slot_idx].lock().unwrap_or_else(PoisonError::into_inner) = Some(value);
 
         let p = priority.index();
         let sbit = 1_u64 << slot_idx;
@@ -341,7 +328,8 @@ impl<T> BitmaskScheduler<T> {
                 if *counter % self.starved_removal_period == 0
                     && self.root_work[TaskPriority::Realtime.index()].0.load(Ordering::Acquire) == 0
                 {
-                    let slot = ((*counter / self.starved_removal_period) as usize) % (NUM_PRIORITIES - 1);
+                    let slot =
+                        ((*counter / self.starved_removal_period) as usize) % (NUM_PRIORITIES - 1);
                     let prio = 1 + slot;
                     if let Some(task) = self.try_pop_priority(worker, prio, steal_masks) {
                         return Some(task);
@@ -509,7 +497,13 @@ impl<T> BitmaskScheduler<T> {
         }
     }
 
-    fn boost_subtree_bits(&self, subtree_idx: usize, src: usize, dst: usize, limit: usize) -> usize {
+    fn boost_subtree_bits(
+        &self,
+        subtree_idx: usize,
+        src: usize,
+        dst: usize,
+        limit: usize,
+    ) -> usize {
         let subtree = &self.subtrees[subtree_idx];
         let mut moved = 0_usize;
 
@@ -596,7 +590,7 @@ impl<T> BitmaskScheduler<T> {
             self.clear_empty_work_root(prio, subtree_idx);
         }
 
-        let task = subtree.slots[slot_idx].lock().ok().and_then(|mut cell| cell.take());
+        let task = subtree.slots[slot_idx].lock().unwrap_or_else(PoisonError::into_inner).take();
         self.release_free_slot(subtree_idx, slot_idx);
         task
     }
@@ -744,12 +738,6 @@ const fn valid_mask(count: usize) -> u64 {
     }
 }
 
-#[cold]
-#[inline(never)]
-fn unreachable_poison_recovery<T>() -> T {
-    panic!("scheduler slot mutex poisoned")
-}
-
 #[cfg(test)]
 #[cfg(not(feature = "loom"))]
 mod tests {
@@ -764,6 +752,26 @@ mod tests {
         assert_eq!(std::mem::align_of::<AlignedAtomicU64>(), 128);
         assert_eq!(std::mem::align_of::<Subtree<u64>>(), 128);
         assert_eq!(std::mem::align_of::<ParkSignal>(), 128);
+    }
+
+    #[test]
+    fn poisoned_slot_still_accepts_and_returns_a_task() {
+        let sched = Arc::new(BitmaskScheduler::new(1, 1));
+        let holder = Arc::clone(&sched);
+        let result = thread::spawn(move || {
+            let _guard = holder.subtrees[0].slots[0].lock().expect("slot lock");
+            panic!("poison the slot");
+        })
+        .join();
+        assert!(result.is_err());
+        assert!(sched.subtrees[0].slots[0].is_poisoned());
+
+        // Two rounds prove that the slot also returns to the free mask.
+        for task in [7_u64, 8] {
+            sched.push(task, TaskPriority::Normal).expect("push to poisoned slot");
+            assert_eq!(sched.try_pop(0, &[]), Some(task));
+        }
+        assert_eq!(sched.try_pop(0, &[]), None);
     }
 
     #[test]

@@ -5,10 +5,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FOUNDATION_DIR="$(dirname "$SCRIPT_DIR")"
 WORKSPACE_DIR="$(dirname "$FOUNDATION_DIR")"
 
-(
+if ! (
     cd "$WORKSPACE_DIR"
     "$FOUNDATION_DIR/tooling/scripts/coding_practices_check.sh"
-) >/tmp/ovasabi-coding-practices-check-test.out
+) >/tmp/ovasabi-coding-practices-check-test.out 2>&1; then
+    # Show the cause. Without this output the gate fails with no message.
+    cat /tmp/ovasabi-coding-practices-check-test.out >&2
+    exit 1
+fi
 
 if ! rg -n "coding practices check passed" /tmp/ovasabi-coding-practices-check-test.out >/dev/null; then
     cat /tmp/ovasabi-coding-practices-check-test.out >&2
@@ -118,6 +122,35 @@ if ! grep -F "[FAIL] CP no direct MutationObserver construction" /tmp/ovasabi-cp
     exit 1
 fi
 rm -rf "$mo_bad_dir"
+
+# Two-sided CP-32 blocking wait guard: a waived worker wait passes; an unwaived wait fails.
+wait_dir="$(mktemp -d "${TMPDIR:-/tmp}/cpwait.XXXXXX")"
+mkdir -p "$wait_dir/frontend/src"
+cat >"$wait_dir/frontend/src/worker.ts" <<'TS'
+export function park(view: Int32Array): void {
+  // cp:allow-worker-wait: planted worker loop
+  Atomics.wait(view, 0, 0);
+  Atomics.wait(view, 1, 0); // cp:allow-worker-wait: inline waiver
+}
+TS
+if ! "$FOUNDATION_DIR/tooling/scripts/coding_practices_check.sh" "$wait_dir" >/tmp/ovasabi-cp-wait-ok.out 2>&1; then
+    cat /tmp/ovasabi-cp-wait-ok.out >&2
+    rm -rf "$wait_dir"
+    echo "expected a waived worker wait to pass coding practices check" >&2
+    exit 1
+fi
+cat >"$wait_dir/frontend/src/main.ts" <<'TS'
+export const block = (view: Int32Array): string => Atomics.wait(view, 0, 0);
+TS
+if "$FOUNDATION_DIR/tooling/scripts/coding_practices_check.sh" "$wait_dir" >/tmp/ovasabi-cp-wait-bad.out 2>&1 ||
+    ! grep -F "main.ts" /tmp/ovasabi-cp-wait-bad.out >/dev/null ||
+    grep -F "worker.ts" /tmp/ovasabi-cp-wait-bad.out >/dev/null; then
+    cat /tmp/ovasabi-cp-wait-bad.out >&2
+    rm -rf "$wait_dir"
+    echo "expected only the unwaived wait in main.ts to fail coding practices check" >&2
+    exit 1
+fi
+rm -rf "$wait_dir"
 
 # Two-sided runtime SDK JSON guard: a waived ABI boundary passes; unwaived JSON fails.
 json_dir="$(mktemp -d "${TMPDIR:-/tmp}/cpjson.XXXXXX")"
