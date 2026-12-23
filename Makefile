@@ -1,5 +1,5 @@
-.PHONY: all generate-contracts build install-ts-deps audit-ts-deps frontend-build delivery-metrics test test-go test-go-race test-ts test-rust test-rust-sdk test-native-rust test-rust-loom check-rust test-service-backed test-service-backed-load test-load-research test-bench test-bench-go test-bench-native-rust test-bench-frontend test-bench-history profile-render-surface bench-simd bench-sustained lint verify docker-up docker-down migrate-up help \
-	check-scaffold-manifest check-init-project check-update-project check-scaffold-smoke check-scaffold-idempotency check-scaffold-seed-drift check-migration-seed-policy check-lifecycle-contract-generator check-frontend-prototype-generator check-frontend-commands-generator check-agent-change \
+.PHONY: all generate-contracts build install-ts-deps audit-ts-deps frontend-build delivery-metrics ci-audit test test-go test-go-race test-ts test-rust test-rust-sdk test-native-rust test-rust-loom check-rust test-service-backed test-service-backed-load test-load-research test-bench test-bench-go test-bench-native-rust test-bench-frontend test-bench-history profile-render-surface bench-simd bench-sustained lint lint-fast lint-go lint-rust lint-ts lint-scaffold verify docker-up docker-down migrate-up help \
+	check-scaffold-manifest check-init-project check-update-project check-scaffold-smoke check-scaffold-idempotency check-scaffold-seed-drift check-migration-seed-policy check-lifecycle-contract-generator check-frontend-prototype-generator check-frontend-commands-generator check-agent-change check-ci-optimization \
 	check-core-validation-contract check-contract-drift check-runtime-contract-field-drift check-perfect-hash check-tsconfig-base check-agent-contract check-practice-controls check-runtime-performance-contracts check-frontend-runtime-workbench check-formal-methods check-spec-conformance check-operational-excellence check-go-fix check-go-static-analysis check-rust-static-analysis check-ts-static-analysis check-gate-tests-wired check-coding-practices check-testing-practices check-go-concurrency-practices \
 	check-frozen-modules check-rust-runtime-practices check-logging-practices check-metadata-practices check-dynamic-payload-practices check-database-practices check-atomic-lane-purity check-statemachine-purity check-redis-practices check-river-practices check-migration-structure check-directory-ownership check-enforcement-integrity check-foundation-assets check-server-kit-module-contract check-server-kit-usage \
 	check-doc-references check-doc-api-references check-markdown-frontmatter check-reuse-catalog reuse-catalog reuse-fleet-report check-ovasabi-cli check-package-licenses check-benchmark-evidence check-server-kit-module-parity bench-zerocopy-linux bench-holepunch-linux bench-ws-netlab bench-ws-netlab-tuning \
@@ -9,25 +9,17 @@
 
 .PHONY: test-frontend-lab test-frontend-lab-browser test-frontend-lab-contracts build-browser-wasm test-browser-abi test-statemachine-parity
 
-FOUNDATION_LINT_CHECKS := \
-	check-scaffold-manifest \
-	check-init-project \
-	check-update-project \
-	check-scaffold-smoke \
-	check-scaffold-idempotency \
-	check-scaffold-seed-drift \
-	check-migration-seed-policy \
+FOUNDATION_LINT_FAST_CHECKS := \
 	check-lifecycle-contract-generator \
 	check-frontend-prototype-generator \
 	check-frontend-commands-generator \
 	check-agent-change \
+	check-ci-optimization \
 	check-core-validation-contract \
-	check-ovasabi-cli \
 	check-package-licenses \
 	check-contract-drift \
 	check-runtime-contract-field-drift \
 	check-perfect-hash \
-	check-tsconfig-base \
 	check-version-consistency \
 	check-managed-patch-hygiene \
 	check-frozen-modules \
@@ -38,18 +30,11 @@ FOUNDATION_LINT_CHECKS := \
 	check-agent-contract \
 	check-practice-controls \
 	check-runtime-performance-contracts \
-	check-frontend-runtime-workbench \
-	check-frontend-surface-practices \
 	check-formal-methods \
 	check-spec-conformance \
 	check-operational-excellence \
-	check-go-fix \
-	check-go-static-analysis \
-	check-rust-static-analysis \
-	check-ts-static-analysis \
 	check-gate-tests-wired \
 	check-coding-practices \
-	check-rust-runtime-practices \
 	check-testing-practices \
 	check-go-concurrency-practices \
 	check-logging-practices \
@@ -71,22 +56,54 @@ FOUNDATION_LINT_CHECKS := \
 	check-benchmark-evidence \
 	check-lifecycle-manifest \
 	check-app-security-profile \
-	check-coverage-ratchet \
 	check-transport-ladder \
 	check-system-profiling \
-	check-benchmark-ratchet \
 	check-test-naming \
 	check-test-preservation \
 	check-github-workflows
 
+FOUNDATION_LINT_GO_CHECKS := \
+	check-ovasabi-cli \
+	check-go-fix \
+	check-go-static-analysis \
+	check-coverage-ratchet \
+	check-benchmark-ratchet
+
+FOUNDATION_LINT_RUST_CHECKS := \
+	check-rust-static-analysis \
+	check-rust-runtime-practices
+
+FOUNDATION_LINT_TS_CHECKS := \
+	check-tsconfig-base \
+	check-frontend-runtime-workbench \
+	check-frontend-surface-practices \
+	check-ts-static-analysis
+
+FOUNDATION_LINT_SCAFFOLD_CHECKS := \
+	check-scaffold-manifest \
+	check-init-project \
+	check-update-project \
+	check-scaffold-idempotency \
+	check-scaffold-seed-drift \
+	check-migration-seed-policy
+
+FOUNDATION_LINT_CHECKS := \
+	$(FOUNDATION_LINT_SCAFFOLD_CHECKS) \
+	$(FOUNDATION_LINT_FAST_CHECKS) \
+	$(FOUNDATION_LINT_TS_CHECKS) \
+	$(FOUNDATION_LINT_GO_CHECKS) \
+	$(FOUNDATION_LINT_RUST_CHECKS)
+
 FOUNDATION_LINT_CHECK_TIMEOUT_SEC ?= 600
-FOUNDATION_GO_CACHE_DIR ?= /tmp/ovasabi-foundation-go-build
+FOUNDATION_LINT_JOBS ?= $(if $(CI),$(shell nproc 2>/dev/null || echo 4),4)
+FOUNDATION_GO_CACHE_DIR ?= $(if $(GOCACHE),$(GOCACHE),$(if $(CI),$(shell go env GOCACHE),/tmp/ovasabi-foundation-go-build))
+FOUNDATION_GO_ANALYSIS_CACHE_DIR ?= $(if $(GO_ANALYSIS_CACHE_DIR),$(GO_ANALYSIS_CACHE_DIR),/tmp/ovasabi-go-analysis-cache)
 FOUNDATION_GO_RACE_FLAGS ?=
 FOUNDATION_GO_PGO_FLAGS ?= $(if $(wildcard server-kit/go/default.pgo),-pgo=default.pgo,-pgo=off)
 FOUNDATION_VITEST_WORKERS ?= 0
-FOUNDATION_CARGO_TEST_JOBS ?= 1
+FOUNDATION_CARGO_TEST_JOBS ?= $(if $(CI),$(shell nproc 2>/dev/null || echo 4),1)
 FOUNDATION_CARGO_CACHE_AUTO_CLEAN_FREQUENCY ?= never
-FOUNDATION_NPM_CACHE_DIR ?= /tmp/ovasabi-foundation-npm-cache
+FOUNDATION_NPM_CACHE_DIR ?= $(if $(NPM_CONFIG_CACHE),$(NPM_CONFIG_CACHE),$(if $(CI),$(HOME)/.npm,/tmp/ovasabi-foundation-npm-cache))
 TS_PACKAGES := runtime-transport/ts runtime-sdk/ts/browser-host runtime-native/ts frontend-kit/ts ui-minimal/ts config-contracts/ts
 
 all: build
@@ -110,11 +127,17 @@ build: test-go test-rust frontend-build
 
 install-ts-deps:
 	@mkdir -p "$(FOUNDATION_NPM_CACHE_DIR)"
-	@set -e; for pkg in $(TS_PACKAGES); do \
+	@set -e; pids=""; pkgs=""; \
+	for pkg in $(TS_PACKAGES); do \
 		echo "[RUN] npm ci: $$pkg"; \
-		NPM_CONFIG_CACHE="$(FOUNDATION_NPM_CACHE_DIR)" npm --prefix "$$pkg" ci --ignore-scripts --no-audit --no-fund; \
-		echo "[OK] npm ci: $$pkg"; \
-	done
+		( NPM_CONFIG_CACHE="$(FOUNDATION_NPM_CACHE_DIR)" npm --prefix "$$pkg" ci --ignore-scripts --prefer-offline --no-audit --no-fund && echo "[OK] npm ci: $$pkg" ) & \
+		pids="$$pids $$!"; \
+	done; \
+	failed=0; \
+	for pid in $$pids; do \
+		wait "$$pid" || failed=1; \
+	done; \
+	exit $$failed
 
 audit-ts-deps:
 	@mkdir -p "$(FOUNDATION_NPM_CACHE_DIR)"
@@ -130,6 +153,9 @@ frontend-build:
 
 delivery-metrics:
 	@node tooling/scripts/ci_delivery_metrics.mjs --out delivery-metrics/local-event.json
+
+ci-audit:
+	@node tooling/scripts/ci_perf_audit.mjs --repo "$${GITHUB_REPOSITORY:-nmxmxh/foundation}" --workflow core-ci.yml --limit "$${CI_AUDIT_LIMIT:-150}" --budgets tooling/ci_duration_budgets.tsv --pftrace tmp/core-ci.pftrace.json
 
 test: test-go test-ts test-rust
 
@@ -273,7 +299,8 @@ test-bench-dispatch:
 .PHONY: test-bench-runtime-layers
 test-bench-runtime-layers:
 	@cargo bench --locked --manifest-path runtime-sdk/rust/Cargo.toml -p ovrt-ffi --bench runtime_layers
-	@cd runtime-sdk/go && go test ./runtimehost -run 'Test(DispatchSnapshotsAllocateNothing|ProcessPoolBufferAllocationBudget|FFIPoolExecuteIntoAllocatesNothing)' -bench 'Benchmark(PlacementFullHostPath|ProcessPoolExecute)' -benchmem -count=3
+	@mkdir -p "$(FOUNDATION_GO_CACHE_DIR)"
+	@cd runtime-sdk/go && GOCACHE="$(FOUNDATION_GO_CACHE_DIR)" go test ./runtimehost -run 'Test(DispatchSnapshotsAllocateNothing|ProcessPoolBufferAllocationBudget|FFIPoolExecuteIntoAllocatesNothing)' -bench 'Benchmark(PlacementFullHostPath|ProcessPoolExecute)' -benchmem -count=3
 
 test-bench-frontend:
 	@echo "Running frontend workbench benchmarks and allocation profile..."
@@ -286,30 +313,44 @@ test-bench-frontend:
 
 lint:
 	@echo "Running foundation checks..."
-	@tmp_log=$$(mktemp "$${TMPDIR:-/tmp}/foundation-lint.XXXXXX"); \
-	trap 'rm -f "$$tmp_log"' EXIT; \
-	runner="tooling/scripts/foundation_lint_check_runner.sh"; \
-	failed=""; \
-	for check in $(FOUNDATION_LINT_CHECKS); do \
-		printf '[RUN] %s\n' "$$check"; \
-		if FOUNDATION_LINT_CHECK_TIMEOUT_SEC="$(FOUNDATION_LINT_CHECK_TIMEOUT_SEC)" zsh "$$runner" "$$tmp_log" "$(MAKE)" --no-print-directory "$$check"; then \
-			printf '[OK] %s\n' "$$check"; \
-		else \
-			printf '[FAIL] %s\n' "$$check"; \
-			cat "$$tmp_log"; \
-			failed="$$failed $$check"; \
-			if [ -n "$${FOUNDATION_LINT_FAILFAST:-}" ]; then \
-				printf '\nfoundation checks aborted (FOUNDATION_LINT_FAILFAST) at:%s\n' "$$failed"; \
-				exit 1; \
-			fi; \
-		fi; \
-		: >"$$tmp_log"; \
-	done; \
-	if [ -n "$$failed" ]; then \
-		printf '\nfoundation checks FAILED —%s\n' "$$failed"; \
-		exit 1; \
-	fi; \
-	echo "foundation checks passed"
+	@FOUNDATION_LINT_JOBS="$(FOUNDATION_LINT_JOBS)" \
+	FOUNDATION_LINT_CHECK_TIMEOUT_SEC="$(FOUNDATION_LINT_CHECK_TIMEOUT_SEC)" \
+	FOUNDATION_GO_CACHE_DIR="$(FOUNDATION_GO_CACHE_DIR)" \
+	GO_CACHE_DIR="$(FOUNDATION_GO_CACHE_DIR)" \
+	GO_ANALYSIS_CACHE_DIR="$(FOUNDATION_GO_ANALYSIS_CACHE_DIR)" \
+	node tooling/scripts/run_lint_parallel.mjs --make "$(MAKE)" -- $(FOUNDATION_LINT_CHECKS)
+
+lint-fast:
+	@FOUNDATION_LINT_JOBS="$(FOUNDATION_LINT_JOBS)" \
+	FOUNDATION_LINT_CHECK_TIMEOUT_SEC="$(FOUNDATION_LINT_CHECK_TIMEOUT_SEC)" \
+	FOUNDATION_GO_CACHE_DIR="$(FOUNDATION_GO_CACHE_DIR)" \
+	GO_CACHE_DIR="$(FOUNDATION_GO_CACHE_DIR)" \
+	GO_ANALYSIS_CACHE_DIR="$(FOUNDATION_GO_ANALYSIS_CACHE_DIR)" \
+	node tooling/scripts/run_lint_parallel.mjs --make "$(MAKE)" -- $(FOUNDATION_LINT_FAST_CHECKS)
+
+lint-go:
+	@FOUNDATION_LINT_JOBS=1 \
+	FOUNDATION_LINT_CHECK_TIMEOUT_SEC="$(FOUNDATION_LINT_CHECK_TIMEOUT_SEC)" \
+	FOUNDATION_GO_CACHE_DIR="$(FOUNDATION_GO_CACHE_DIR)" \
+	GO_CACHE_DIR="$(FOUNDATION_GO_CACHE_DIR)" \
+	GO_ANALYSIS_CACHE_DIR="$(FOUNDATION_GO_ANALYSIS_CACHE_DIR)" \
+	node tooling/scripts/run_lint_parallel.mjs --make "$(MAKE)" -- $(FOUNDATION_LINT_GO_CHECKS)
+
+lint-rust:
+	@FOUNDATION_LINT_JOBS=1 \
+	FOUNDATION_LINT_CHECK_TIMEOUT_SEC="$(FOUNDATION_LINT_CHECK_TIMEOUT_SEC)" \
+	node tooling/scripts/run_lint_parallel.mjs --make "$(MAKE)" -- $(FOUNDATION_LINT_RUST_CHECKS)
+
+lint-ts:
+	@FOUNDATION_LINT_JOBS="$(FOUNDATION_LINT_JOBS)" \
+	FOUNDATION_LINT_CHECK_TIMEOUT_SEC="$(FOUNDATION_LINT_CHECK_TIMEOUT_SEC)" \
+	node tooling/scripts/run_lint_parallel.mjs --make "$(MAKE)" -- $(FOUNDATION_LINT_TS_CHECKS)
+
+lint-scaffold:
+	@FOUNDATION_LINT_JOBS="$(FOUNDATION_LINT_JOBS)" \
+	FOUNDATION_LINT_CHECK_TIMEOUT_SEC="$(FOUNDATION_LINT_CHECK_TIMEOUT_SEC)" \
+	FOUNDATION_GO_CACHE_DIR="$(FOUNDATION_GO_CACHE_DIR)" \
+	node tooling/scripts/run_lint_parallel.mjs --make "$(MAKE)" -- $(FOUNDATION_LINT_SCAFFOLD_CHECKS)
 
 check-scaffold-manifest:
 	@tests/scaffold_manifest_test.sh
@@ -347,6 +388,7 @@ check-scaffold-idempotency:
 	@tests/service_worker_push_patch_test.sh
 	@tests/product_agent_guide_patch_test.sh
 	@tests/reuse_catalog_patch_test.sh
+	@tests/ci_managed_patches_test.sh
 
 check-scaffold-seed-drift:
 	@tests/scaffold_seed_drift_test.sh
@@ -367,6 +409,9 @@ check-frontend-commands-generator:
 check-agent-change:
 	@tests/agent_change_test.sh
 	@tests/fast_check_test.sh
+
+check-ci-optimization:
+	@tests/ci_optimization_test.sh
 
 check-fast:
 	@FOUNDATION_GO_CACHE_DIR="$(FOUNDATION_GO_CACHE_DIR)" node tooling/scripts/fast_check.mjs --root .
@@ -460,7 +505,8 @@ check-managed-patch-hygiene:
 	@tooling/scripts/managed_patch_hygiene_check.sh .
 
 check-go-static-analysis:
-	@tooling/scripts/go_static_analysis_check.sh .
+	@mkdir -p "$(FOUNDATION_GO_CACHE_DIR)" "$(FOUNDATION_GO_ANALYSIS_CACHE_DIR)"
+	@GOCACHE="$(FOUNDATION_GO_CACHE_DIR)" GO_CACHE_DIR="$(FOUNDATION_GO_CACHE_DIR)" GO_ANALYSIS_CACHE_DIR="$(FOUNDATION_GO_ANALYSIS_CACHE_DIR)" tooling/scripts/go_static_analysis_check.sh .
 
 check-rust-static-analysis:
 	@bash tests/rust_dependency_check_test.sh
@@ -660,7 +706,7 @@ lifecycle-manifest:
 	node tooling/scripts/generate_lifecycle_manifest.mjs --proto-root "$$proto_root"
 
 
-verify: lint test test-go-race frontend-build check-scaffold-smoke test-nginx-edge
+verify: lint test test-go-race check-scaffold-smoke test-nginx-edge
 
 docker-up:
 	@docker compose -f tests/docker-compose.service-backed.yml up -d

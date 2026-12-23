@@ -207,6 +207,7 @@ func (b Binding) ResponseFromObject(payload extension.Object) (proto.Message, er
 }
 
 // MessageToObject converts msg to an extension.Object with protobuf field names.
+// A field that tracks presence is null when it is not set. Map fields are left out.
 func MessageToObject(msg proto.Message) (extension.Object, error) {
 	if msg == nil {
 		return extension.Object{}, nil
@@ -299,12 +300,15 @@ func metadataFieldDescriptorForMessage(msg protoreflect.Message) protoreflect.Fi
 }
 
 func setFieldValue(msg protoreflect.Message, field protoreflect.FieldDescriptor, value extension.Value, strictUnknown bool) error {
-	if field.IsList() || field.IsMap() {
-		return errors.New("repeated and map protobuf fields are not supported by typed object binding yet")
+	if field.IsMap() {
+		return errors.New("map protobuf fields are not supported by typed object binding yet")
 	}
 	if value.Kind() == extension.KindNull {
 		msg.Clear(field)
 		return nil
+	}
+	if field.IsList() {
+		return setListValue(msg, field, value, strictUnknown)
 	}
 	if field.Kind() == protoreflect.MessageKind || field.Kind() == protoreflect.GroupKind {
 		object, ok := value.ObjectValue()
@@ -318,6 +322,36 @@ func setFieldValue(msg protoreflect.Message, field protoreflect.FieldDescriptor,
 		return err
 	}
 	msg.Set(field, converted)
+	return nil
+}
+
+// setListValue replaces the list in field. It changes nothing when an item is not valid.
+func setListValue(msg protoreflect.Message, field protoreflect.FieldDescriptor, value extension.Value, strictUnknown bool) error {
+	items, ok := value.ListValue()
+	if !ok {
+		return errors.New("expected list")
+	}
+	list := msg.NewField(field).List()
+	for i, item := range items {
+		if field.Message() == nil {
+			converted, err := scalarToProtoValue(field, item)
+			if err != nil {
+				return fmt.Errorf("item %d: %w", i, err)
+			}
+			list.Append(converted)
+			continue
+		}
+		object, ok := item.ObjectView()
+		if !ok {
+			return fmt.Errorf("item %d: expected object", i)
+		}
+		element := list.NewElement()
+		if err := objectIntoMessage(element.Message(), object, strictUnknown); err != nil {
+			return fmt.Errorf("item %d: %w", i, err)
+		}
+		list.Append(element)
+	}
+	msg.Set(field, protoreflect.ValueOfList(list))
 	return nil
 }
 
@@ -439,12 +473,29 @@ func messageToObject(msg protoreflect.Message) extension.Object {
 	out := make(extension.Object, fields.Len())
 	for i := 0; i < fields.Len(); i++ {
 		field := fields.Get(i)
-		if field.IsList() || field.IsMap() {
+		name := string(field.Name())
+		switch {
+		case field.IsMap():
+			// Maps are not supported. DecodeRequestObject refuses them.
 			continue
+		case field.IsList():
+			out[name] = listToExtension(field, msg.Get(field).List())
+		case field.HasPresence() && !msg.Has(field):
+			// An absent value is not a zero value.
+			out[name] = extension.Null()
+		default:
+			out[name] = protoValueToExtension(field, msg.Get(field))
 		}
-		out[string(field.Name())] = protoValueToExtension(field, msg.Get(field))
 	}
 	return out
+}
+
+func listToExtension(field protoreflect.FieldDescriptor, list protoreflect.List) extension.Value {
+	items := make([]extension.Value, list.Len())
+	for i := range items {
+		items[i] = protoValueToExtension(field, list.Get(i))
+	}
+	return extension.List(items)
 }
 
 func protoValueToExtension(field protoreflect.FieldDescriptor, value protoreflect.Value) extension.Value {

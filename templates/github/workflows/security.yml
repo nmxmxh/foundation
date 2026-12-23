@@ -18,6 +18,10 @@ permissions:
   contents: read
   security-events: write
 
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/develop' && github.ref != 'refs/heads/staging' }}
+
 jobs:
   static-analysis:
     name: Static Analysis (gosec)
@@ -25,7 +29,11 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v6
@@ -59,13 +67,37 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+
       - name: Configure Rust
         uses: dtolnay/rust-toolchain@1.95.0
+
+      - name: Restore pinned cargo-audit binary
+        id: cargo-audit-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: sec-cargo-audit-${{ runner.os }}-1.95.0-0.22.2
+
       - name: Install pinned Rust audit tool
-        run: cargo install cargo-audit --version 0.22.2 --locked
+        run: |
+          if ! command -v cargo-audit >/dev/null 2>&1; then
+            cargo install cargo-audit --version 0.22.2 --locked
+          fi
+
       - name: Audit Rust lockfiles
         run: bash scripts/checks/rust_dependency_check.sh .
+
+      - name: Save cargo-audit binary on main
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop') && steps.cargo-audit-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: sec-cargo-audit-${{ runner.os }}-1.95.0-0.22.2
 
   filesystem-scan:
     name: Vulnerability Scan (Trivy)
@@ -73,7 +105,11 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
 
       - name: Run Trivy filesystem scan
         uses: aquasecurity/trivy-action@v0.35.0
@@ -113,7 +149,11 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
 
       - name: Generate SBOM
         uses: anchore/sbom-action@v0
@@ -123,6 +163,7 @@ jobs:
           output-file: sbom.spdx.json
 
       - name: Upload SBOM artifact
+        if: always()
         uses: actions/upload-artifact@v5
         with:
           name: sbom-spdx
@@ -135,7 +176,11 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
 
       - name: Dependency Review
         uses: actions/dependency-review-action@v4

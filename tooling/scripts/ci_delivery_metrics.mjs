@@ -6,6 +6,9 @@ import { dirname, resolve } from "node:path";
 const args = process.argv.slice(2);
 const outIndex = args.indexOf("--out");
 const outPath = resolve(outIndex >= 0 && args[outIndex + 1] ? args[outIndex + 1] : "delivery-metrics/ci-event.json");
+const timingsIndex = args.indexOf("--timings");
+const timingsPath = timingsIndex >= 0 && args[timingsIndex + 1] ? resolve(timingsIndex >= 0 ? args[timingsIndex + 1] : "") : "";
+const stepTimings = readEventPayload(timingsPath);
 
 const env = process.env;
 const now = new Date();
@@ -74,6 +77,17 @@ const record = {
     resolved_at: incidentResolvedAt ? incidentResolvedAt.toISOString() : "",
     service: env.INCIDENT_SERVICE || "",
   },
+  ci_timing: {
+    queue_seconds: parseNumber(env.FOUNDATION_CI_QUEUE_SECONDS),
+    setup_seconds: parseNumber(env.FOUNDATION_CI_SETUP_SECONDS),
+    execution_seconds: parseNumber(env.FOUNDATION_CI_EXEC_SECONDS) ?? (Number.isFinite(stepTimings?.wall_ms) ? Math.round(stepTimings.wall_ms / 1000) : null),
+    total_seconds: parseNumber(env.FOUNDATION_CI_TOTAL_SECONDS),
+    cache_hits: parseList(env.FOUNDATION_CI_CACHE_HITS),
+    cache_misses: parseList(env.FOUNDATION_CI_CACHE_MISSES),
+    slowest_steps: Array.isArray(stepTimings?.steps)
+      ? stepTimings.steps.slice(0, 5).map((s) => ({ name: s.name, ms: s.ms, ok: Boolean(s.ok) }))
+      : [],
+  },
 };
 
 mkdirSync(dirname(outPath), { recursive: true });
@@ -135,6 +149,16 @@ function parseNumber(value) {
     return null;
   }
   return parsed;
+}
+
+function parseList(value) {
+  if (!value) {
+    return [];
+  }
+  return String(value)
+    .split(/[,\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
 }
 
 function isDeploymentSignal(eventName, refName) {

@@ -19,6 +19,8 @@ docgen_route_catalog	cmd/docgen/main.go	-	route-catalog	add the route-catalog su
 docgen_named_schema_refs	cmd/docgen/main.go	-	ensureNamedSchema	emit named schema references
 foundation_event_log_publish_claim_schema	migrations/*.up.sql	CREATE TABLE IF NOT EXISTS foundation_event_log	publish_claim_expires_at	add the publish_claim columns with a migration
 makefile_local_include	Makefile	-	^-include Makefile\.local	include Makefile.local
+makefile_ci_go_cache	Makefile	GO_CACHE_DIR	\$\(if \$\(GOCACHE\)	honor CI GOCACHE and GOMODCACHE in Makefile
+dockerfile_copy_chown	Dockerfile	AS final	COPY --chown=app:app --from=builder	set ownership on COPY in the server final stage
 makefile_reuse_catalog	Makefile	-	^check-reuse-catalog:	add the reuse catalog targets
 makefile_projection_audience	Makefile	-	^check-projection-audience:	add the projection audience check
 dockerfile_build_bounds	Dockerfile	CGO_ENABLED	GO_BUILD_PARALLELISM	bound the Go build parallelism

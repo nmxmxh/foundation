@@ -472,7 +472,7 @@ func TestTypedHandlerFuncTypeCompiles(_ *testing.T) {
 		return &testprotos.Metadata{}, nil
 	}
 }
-func TestSetFieldValueNullClearsAndRejectsRepeatedAndNonObject(t *testing.T) {
+func TestSetFieldValueNullClearsAndRejectsNonList(t *testing.T) {
 	md := allScalarsDescriptor(t)
 	dm := dynamicpb.NewMessage(md)
 
@@ -487,7 +487,7 @@ func TestSetFieldValueNullClearsAndRejectsRepeatedAndNonObject(t *testing.T) {
 	}
 
 	if err := objectIntoMessage(dm, extension.Object{"tags": extension.String("x")}, true); err == nil {
-		t.Fatal("repeated field should be rejected")
+		t.Fatal("a scalar must not fill a repeated field")
 	}
 }
 
@@ -912,5 +912,123 @@ func BenchmarkEncodeResponseBytes_Arena(b *testing.B) {
 		}
 		raw, _ := binding.EncodeResponseBytesArena(arena, resp)
 		sinkBytes = raw
+	}
+}
+
+// presenceDescriptor describes a message with lists, a oneof and a map.
+func presenceDescriptor(t *testing.T) protoreflect.MessageDescriptor {
+	t.Helper()
+	repeated := func(name string, num int32, typ descriptorpb.FieldDescriptorProto_Type, typeName string) *descriptorpb.FieldDescriptorProto {
+		field := scalarField(name, num, typ)
+		field.Label = descriptorpb.FieldDescriptorProto_LABEL_REPEATED.Enum()
+		if typeName != "" {
+			field.TypeName = proto.String(typeName)
+		}
+		return field
+	}
+	inOneof := func(field *descriptorpb.FieldDescriptorProto) *descriptorpb.FieldDescriptorProto {
+		field.OneofIndex = proto.Int32(0)
+		return field
+	}
+	file := &descriptorpb.FileDescriptorProto{
+		Name: proto.String("presence.proto"), Package: proto.String("presence"), Syntax: proto.String("proto3"),
+		MessageType: []*descriptorpb.DescriptorProto{
+			{
+				Name: proto.String("Item"),
+				Field: []*descriptorpb.FieldDescriptorProto{
+					scalarField("name", 1, descriptorpb.FieldDescriptorProto_TYPE_STRING),
+					inOneof(scalarField("amount", 2, descriptorpb.FieldDescriptorProto_TYPE_INT64)),
+					inOneof(scalarField("flag", 3, descriptorpb.FieldDescriptorProto_TYPE_BOOL)),
+				},
+				OneofDecl: []*descriptorpb.OneofDescriptorProto{{Name: proto.String("value")}},
+			},
+			{
+				Name: proto.String("Order"),
+				Field: []*descriptorpb.FieldDescriptorProto{
+					repeated("items", 1, descriptorpb.FieldDescriptorProto_TYPE_MESSAGE, ".presence.Item"),
+					repeated("tags", 2, descriptorpb.FieldDescriptorProto_TYPE_STRING, ""),
+					repeated("labels", 3, descriptorpb.FieldDescriptorProto_TYPE_MESSAGE, ".presence.Order.LabelsEntry"),
+				},
+				NestedType: []*descriptorpb.DescriptorProto{{
+					Name: proto.String("LabelsEntry"),
+					Field: []*descriptorpb.FieldDescriptorProto{
+						scalarField("key", 1, descriptorpb.FieldDescriptorProto_TYPE_STRING),
+						scalarField("value", 2, descriptorpb.FieldDescriptorProto_TYPE_STRING),
+					},
+					Options: &descriptorpb.MessageOptions{MapEntry: proto.Bool(true)},
+				}},
+			},
+		},
+	}
+	descriptor, err := protodesc.NewFile(file, nil)
+	if err != nil {
+		t.Fatalf("NewFile: %v", err)
+	}
+	return descriptor.Messages().ByName("Order")
+}
+
+func TestListsRoundTripAndKeepAbsentValuesAbsent(t *testing.T) {
+	order := dynamicpb.NewMessage(presenceDescriptor(t))
+	in := protoObject(t, map[string]any{
+		"items": []any{
+			map[string]any{"name": "zero", "amount": 0},
+			map[string]any{"name": "yes", "flag": true},
+			map[string]any{"name": "none"},
+		},
+		"tags": []any{"b", "a"},
+	})
+	if err := objectIntoMessage(order, in, true); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	out := messageToObject(order)
+	items, ok := out["items"].ListValue()
+	if !ok || len(items) != 3 {
+		t.Fatalf("items = (%v,%v)", items, ok)
+	}
+	zero, _ := items[0].ObjectValue()
+	if v, ok := zero["amount"].IntValue(); !ok || v != 0 {
+		t.Fatalf("a zero that was set must stay zero: (%d,%v)", v, ok)
+	}
+	none, _ := items[2].ObjectValue()
+	if none["amount"].Kind() != extension.KindNull || none["flag"].Kind() != extension.KindNull {
+		t.Fatalf("absent values must be null: %v", none)
+	}
+	if tags, _ := out["tags"].ListValue(); len(tags) != 2 {
+		t.Fatalf("tags = %v", tags)
+	}
+	if _, present := out["labels"]; present {
+		t.Fatal("maps are not supported and must stay out")
+	}
+
+	again := dynamicpb.NewMessage(order.Descriptor())
+	delete(out, "labels")
+	if err := objectIntoMessage(again, out, true); err != nil {
+		t.Fatalf("decode the encoded object: %v", err)
+	}
+	if !proto.Equal(order, again) {
+		t.Fatalf("round trip changed the message: %v != %v", again, order)
+	}
+	if err := objectIntoMessage(again, extension.Object{"tags": extension.Null()}, true); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	if tags, ok := messageToObject(again)["tags"].ListValue(); !ok || len(tags) != 0 {
+		t.Fatalf("an empty list must stay a list: (%v,%v)", tags, ok)
+	}
+}
+
+func TestListsRejectInvalidItems(t *testing.T) {
+	for name, payload := range map[string]map[string]any{
+		"scalar in a message list": {"items": []any{"x"}},
+		"unknown field in an item": {"items": []any{map[string]any{"nope": 1}}},
+		"wrong scalar type":        {"tags": []any{"ok", 5}},
+		"map field":                {"labels": map[string]any{"a": "b"}},
+	} {
+		order := dynamicpb.NewMessage(presenceDescriptor(t))
+		if err := objectIntoMessage(order, protoObject(t, payload), true); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+		if proto.Size(order) != 0 {
+			t.Errorf("%s: a refused list must not change the message", name)
+		}
 	}
 }

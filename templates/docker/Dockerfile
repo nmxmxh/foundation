@@ -107,16 +107,14 @@ RUN --mount=type=cache,id=${CACHE_NAMESPACE}-apk-final,target=/var/cache/apk,sha
 
 RUN addgroup -S app && adduser -S app -G app
 
-COPY --from=builder /bin/server ./server
+COPY --chown=app:app --from=builder /bin/server ./server
 # The same image runs the background worker (River jobs) with
 # `command: ["./worker"]`. Without it no scheduled job runs anywhere.
-COPY --from=builder /bin/worker ./worker
-COPY --from=builder /tmp/openapi.json ./openapi.json
+COPY --chown=app:app --from=builder /bin/worker ./worker
+COPY --chown=app:app --from=builder /tmp/openapi.json ./openapi.json
 
 # Copy additional assets if the application needs them.
-# COPY --from=builder /app/assets ./assets
-
-RUN chown -R app:app /srv
+# COPY --chown=app:app --from=builder /app/assets ./assets
 
 USER app
 
@@ -192,15 +190,16 @@ RUN apk add --no-cache nginx nginx-mod-http-brotli ca-certificates libcap gettex
 WORKDIR /srv
 
 # Copy custom nginx configuration templates and startup script
-COPY config/nginx.conf /etc/nginx/nginx.conf
-COPY config/default.conf.template /etc/nginx/conf.d/default.conf.template
-COPY start.sh ./start.sh
+COPY --chown=app:app config/nginx.conf /etc/nginx/nginx.conf
+COPY --chown=app:app config/default.conf.template /etc/nginx/conf.d/default.conf.template
+COPY --chown=app:app start.sh ./start.sh
 RUN chmod +x ./start.sh
 
-# Copy built frontend assets
-COPY --from=frontend-builder /app/frontend/dist /usr/share/nginx/html
+# Copy built frontend assets with ownership set during copy to avoid an extra
+# overlayfs chown layer across the entire static bundle.
+COPY --chown=app:app --from=frontend-builder /app/frontend/dist /usr/share/nginx/html
 
-RUN chown -R app:app /var/cache/nginx /var/run /var/log/nginx /var/lib/nginx /usr/share/nginx/html /etc/nginx/conf.d /etc/nginx/nginx.conf /srv/start.sh
+RUN chown -R app:app /var/cache/nginx /var/run /var/log/nginx /var/lib/nginx /etc/nginx/conf.d
 
 USER app
 EXPOSE 80

@@ -5,6 +5,7 @@ on:
     branches: [main, develop]
   pull_request:
     branches: [main, develop]
+  merge_group:
   workflow_dispatch:
 
 permissions:
@@ -12,7 +13,7 @@ permissions:
 
 concurrency:
   group: core-ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/develop' }}
 
 env:
   CI: "1"
@@ -20,36 +21,131 @@ env:
   GOVULNCHECK_STRICT: "1"
   GOPLS_CHECK_STRICT: "1"
   RUST_RUNTIME_LOOM: "1"
+  FOUNDATION_VITEST_SERIAL: "0"
+  CARGO_INCREMENTAL: "0"
   GO_VERSION: "1.26.12"
   NODE_VERSION: "24"
+  RUST_VERSION: "1.95.0"
+  RUST_WASM_TOOLCHAIN: "nightly-2025-12-29"
   STATICCHECK_VERSION: "v0.7.0"
   GOPLS_VERSION: "v0.23.0"
   GOVULNCHECK_VERSION: "v1.3.0"
   GOSEC_VERSION: "v2.26.1"
   CARGO_AUDIT_VERSION: "0.22.2"
+  GO_ANALYSIS_CACHE_DIR: /tmp/ovasabi-go-analysis-cache
 
 jobs:
-  verify:
-    name: Verify Core contracts
+  changes:
+    name: Classify changed lanes
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-
+    timeout-minutes: 5
+    outputs:
+      run_go: ${{ steps.filter.outputs.run_go }}
+      run_rust: ${{ steps.filter.outputs.run_rust }}
+      run_ts: ${{ steps.filter.outputs.run_ts }}
+      run_scaffold: ${{ steps.filter.outputs.run_scaffold }}
+      run_frontend_lab: ${{ steps.filter.outputs.run_frontend_lab }}
+      is_cache_writer: ${{ steps.filter.outputs.is_cache_writer }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
         with:
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
-      - name: Install schema compiler and zsh
+      - name: Classify lanes
+        id: filter
+        shell: bash
         run: |
-          sudo apt-get update && sudo apt-get install -y zsh capnproto
+          set -euo pipefail
+          is_writer="false"
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && ( "${GITHUB_REF}" == "refs/heads/main" || "${GITHUB_REF}" == "refs/heads/develop" ) ]]; then
+            is_writer="true"
+          fi
+          echo "is_cache_writer=${is_writer}" >> "$GITHUB_OUTPUT"
+
+          # Always run every lane on main/develop pushes, merge queues, and manual runs.
+          if [[ "${GITHUB_EVENT_NAME}" != "pull_request" ]]; then
+            {
+              echo "run_go=true"
+              echo "run_rust=true"
+              echo "run_ts=true"
+              echo "run_scaffold=true"
+              echo "run_frontend_lab=true"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          base_sha="${{ github.event.pull_request.base.sha }}"
+          changed="$(git diff --name-only "${base_sha}...HEAD" || true)"
+
+          run_go="false"
+          run_rust="false"
+          run_ts="false"
+          run_scaffold="false"
+          run_frontend_lab="false"
+
+          # Root build/tooling/workflow/template changes trigger full coverage.
+          if printf '%s\n' "$changed" | grep -Eq '^(Makefile|VERSION|\.github/workflows/|tooling/|scripts/|tests/)'; then
+            run_go="true"
+            run_rust="true"
+            run_ts="true"
+            run_scaffold="true"
+            run_frontend_lab="true"
+          else
+            if printf '%s\n' "$changed" | grep -Eq '^(server-kit/|runtime-transport/go/|runtime-sdk/go/|config-contracts/go/|cmd/|go\.work)'; then
+              run_go="true"
+            fi
+            if printf '%s\n' "$changed" | grep -Eq '^(runtime-sdk/rust/|runtime-native/rust/|rustfmt\.toml|runtime-sdk/scripts/)'; then
+              run_rust="true"
+              run_frontend_lab="true"
+            fi
+            if printf '%s\n' "$changed" | grep -Eq '^(runtime-transport/ts/|runtime-sdk/ts/|runtime-native/ts/|frontend-kit/|ui-minimal/|config-contracts/ts/)'; then
+              run_ts="true"
+              run_frontend_lab="true"
+            fi
+            if printf '%s\n' "$changed" | grep -Eq '^(frontend-lab/)'; then
+              run_frontend_lab="true"
+            fi
+            if printf '%s\n' "$changed" | grep -Eq '^(templates/)'; then
+              run_scaffold="true"
+            fi
+          fi
+
+          {
+            echo "run_go=${run_go}"
+            echo "run_rust=${run_rust}"
+            echo "run_ts=${run_ts}"
+            echo "run_scaffold=${run_scaffold}"
+            echo "run_frontend_lab=${run_frontend_lab}"
+          } >> "$GITHUB_OUTPUT"
+
+  core-checks:
+    name: Core static checks
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Install zsh and capnproto
+        run: |
+          if ! command -v zsh >/dev/null 2>&1 || ! command -v capnp >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh capnproto
+          fi
 
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
           go-version: ${{ env.GO_VERSION }}
           check-latest: true
-          cache-dependency-path: "**/go.sum"
+          cache: false
 
       - name: Set up Node
         uses: actions/setup-node@v6
@@ -57,21 +153,241 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
 
+      - name: Restore Go build and module cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: core-go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            core-go-${{ runner.os }}-${{ env.GO_VERSION }}-
+
+      - name: Run parallel fast checks
+        run: |
+          mkdir -p delivery-metrics
+          FOUNDATION_LINT_TIMINGS_OUT=delivery-metrics/lint-fast-timings.json make lint-fast
+
+      - name: Upload fast-check timings
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: lint-fast-timings
+          path: delivery-metrics/lint-fast-timings.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  go-lane:
+    name: Go verification
+    needs: changes
+    if: needs.changes.outputs.run_go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Install zsh
+        run: |
+          if ! command -v zsh >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
+          fi
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+          cache: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Restore Go build and module cache
+        id: go-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            /tmp/ovasabi-go-analysis-cache
+          key: core-go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            core-go-${{ runner.os }}-${{ env.GO_VERSION }}-
+
+      - name: Restore pinned Go analysis tools
+        id: go-tools-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/go/bin
+          key: core-go-tools-${{ runner.os }}-${{ env.GO_VERSION }}-${{ env.STATICCHECK_VERSION }}-${{ env.GOPLS_VERSION }}-${{ env.GOVULNCHECK_VERSION }}-${{ env.GOSEC_VERSION }}
+
+      - name: Install pinned Go analysis tools
+        run: |
+          gopath_bin="$(go env GOPATH)/bin"
+          echo "${gopath_bin}" >> "$GITHUB_PATH"
+          export PATH="${gopath_bin}:$PATH"
+          if ! command -v staticcheck >/dev/null 2>&1; then
+            go install "honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION}"
+          fi
+          if ! command -v gopls >/dev/null 2>&1; then
+            go install "golang.org/x/tools/gopls@${GOPLS_VERSION}"
+          fi
+          if ! command -v govulncheck >/dev/null 2>&1; then
+            go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
+          fi
+          if ! command -v gosec >/dev/null 2>&1; then
+            go install "github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}"
+          fi
+
+      - name: Run Go static analysis, coverage, and benchmark ratchets
+        run: make lint-go
+
+      - name: Run Go unit and race suites
+        run: |
+          make test-go
+          make test-go-race
+
+      - name: Save Go build cache on main
+        if: needs.changes.outputs.is_cache_writer == 'true' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            /tmp/ovasabi-go-analysis-cache
+          key: core-go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}
+
+      - name: Save Go analysis tools on main
+        if: needs.changes.outputs.is_cache_writer == 'true' && steps.go-tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/go/bin
+          key: core-go-tools-${{ runner.os }}-${{ env.GO_VERSION }}-${{ env.STATICCHECK_VERSION }}-${{ env.GOPLS_VERSION }}-${{ env.GOVULNCHECK_VERSION }}-${{ env.GOSEC_VERSION }}
+
+  rust-lane:
+    name: Rust verification
+    needs: changes
+    if: needs.changes.outputs.run_rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Install zsh
+        run: |
+          if ! command -v zsh >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
+          fi
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+          cache: false
+
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: clippy, rustfmt
 
-      - name: Install pinned Go analysis tools
-        run: |
-          go install honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION}
-          go install golang.org/x/tools/gopls@${GOPLS_VERSION}
-          go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}
-          go install github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Cache Rust workspaces
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            runtime-sdk/rust -> target
+            runtime-native/rust -> target
+          shared-key: core-rust-${{ env.RUST_VERSION }}
+          save-if: ${{ needs.changes.outputs.is_cache_writer == 'true' }}
+
+      - name: Restore Go build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: core-go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            core-go-${{ runner.os }}-${{ env.GO_VERSION }}-
+
+      - name: Restore pinned cargo-audit binary
+        id: cargo-audit-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: core-cargo-audit-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ env.CARGO_AUDIT_VERSION }}
 
       - name: Install pinned Rust audit tool
-        run: cargo install cargo-audit --version "$CARGO_AUDIT_VERSION" --locked
+        run: |
+          if ! command -v cargo-audit >/dev/null 2>&1; then
+            cargo install cargo-audit --version "$CARGO_AUDIT_VERSION" --locked
+          fi
+
+      - name: Run Rust static, runtime, and loom checks
+        run: make lint-rust
+
+      - name: Run Rust unit tests
+        run: make test-rust
+
+      - name: Verify runtime allocation budgets
+        run: make test-bench-runtime-layers
+
+      - name: Save cargo-audit binary on main
+        if: needs.changes.outputs.is_cache_writer == 'true' && steps.cargo-audit-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: core-cargo-audit-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ env.CARGO_AUDIT_VERSION }}
+
+  ts-lane:
+    name: TypeScript verification
+    needs: changes
+    if: needs.changes.outputs.run_ts == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Install zsh
+        run: |
+          if ! command -v zsh >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
+          fi
+
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Restore npm and TS incremental caches
+        id: ts-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.npm
+            **/tsconfig.tsbuildinfo
+          key: core-ts-${{ runner.os }}-node${{ env.NODE_VERSION }}-${{ hashFiles('**/package-lock.json') }}
+          restore-keys: |
+            core-ts-${{ runner.os }}-node${{ env.NODE_VERSION }}-
 
       - name: Install locked TypeScript dependencies
         run: make install-ts-deps
@@ -79,47 +395,164 @@ jobs:
       - name: Audit TypeScript dependencies
         run: make audit-ts-deps
 
-      - name: Verify Core
-        run: make verify
+      - name: Run TypeScript static analysis and typechecks
+        run: make lint-ts
 
-      - name: Verify runtime allocation budgets
-        run: make test-bench-runtime-layers
+      - name: Run TypeScript unit tests
+        run: make test-ts
 
-  frontend-lab:
-    name: Verify frontend rendering contracts
+      - name: Save npm and TS incremental caches on main
+        if: needs.changes.outputs.is_cache_writer == 'true' && steps.ts-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.npm
+            **/tsconfig.tsbuildinfo
+          key: core-ts-${{ runner.os }}-node${{ env.NODE_VERSION }}-${{ hashFiles('**/package-lock.json') }}
+
+  scaffold-edge:
+    name: Scaffold and edge
+    needs: changes
+    if: needs.changes.outputs.run_scaffold == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      RUST_WASM_TOOLCHAIN: nightly-2025-12-29
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v6
         with:
+          fetch-depth: 1
+          filter: blob:none
           persist-credentials: false
+
+      - name: Install zsh and nginx
+        run: |
+          if ! command -v zsh >/dev/null 2>&1 || ! command -v nginx >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh nginx
+          fi
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+          cache: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Restore Go build and module cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: core-go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            core-go-${{ runner.os }}-${{ env.GO_VERSION }}-
+
+      - name: Run scaffold contract checks
+        run: make lint-scaffold
+
+      - name: Run scaffold smoke and real Nginx edge tests
+        run: |
+          make check-scaffold-smoke
+          make test-nginx-edge
+
+  frontend-lab:
+    name: Verify frontend rendering contracts
+    needs: changes
+    if: needs.changes.outputs.run_frontend_lab == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+
       - name: Install zsh
-        run: sudo apt-get update && sudo apt-get install -y zsh
+        run: |
+          if ! command -v zsh >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
+          fi
+
       - name: Configure Node
         uses: actions/setup-node@v6
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
+
       - name: Configure Rust browser targets
         uses: dtolnay/rust-toolchain@1.95.0
         with:
           targets: wasm32-unknown-unknown
+
       - name: Configure shared Rust standard library
         run: rustup toolchain install "$RUST_WASM_TOOLCHAIN" --profile minimal --component rust-src
+
+      - name: Cache Rust WASM build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            runtime-sdk/rust -> target
+          shared-key: core-wasm-${{ env.RUST_VERSION }}-${{ env.RUST_WASM_TOOLCHAIN }}
+          save-if: ${{ needs.changes.outputs.is_cache_writer == 'true' }}
+
+      - name: Restore npm cache
+        id: lab-npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.npm
+          key: core-lab-npm-${{ runner.os }}-node${{ env.NODE_VERSION }}-${{ hashFiles('**/package-lock.json') }}
+          restore-keys: |
+            core-lab-npm-${{ runner.os }}-node${{ env.NODE_VERSION }}-
+
+      - name: Restore Playwright Chromium cache
+        id: playwright-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: core-playwright-${{ runner.os }}-${{ hashFiles('frontend-lab/package-lock.json') }}
+
       - name: Install locked TypeScript dependencies
         run: |
           make install-ts-deps
-          npm --prefix frontend-lab ci --ignore-scripts --no-audit --no-fund
+          NPM_CONFIG_CACHE="${HOME}/.npm" npm --prefix frontend-lab ci --ignore-scripts --prefer-offline --no-audit --no-fund
+
       - name: Audit frontend lab dependencies
         run: npm --prefix frontend-lab audit --audit-level=high
+
       - name: Install Chromium
         working-directory: frontend-lab
-        run: npx --no-install playwright install --with-deps chromium
+        run: |
+          if [[ "${{ steps.playwright-cache.outputs.cache-hit }}" == "true" ]]; then
+            npx --no-install playwright install-deps chromium
+          else
+            npx --no-install playwright install --with-deps chromium
+          fi
+
       - name: Verify rendering contracts
         run: make test-frontend-lab-contracts
+
+      - name: Save frontend lab caches on main
+        if: needs.changes.outputs.is_cache_writer == 'true' && steps.playwright-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: core-playwright-${{ runner.os }}-${{ hashFiles('frontend-lab/package-lock.json') }}
+
+      - name: Save npm cache on main
+        if: needs.changes.outputs.is_cache_writer == 'true' && steps.lab-npm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.npm
+          key: core-lab-npm-${{ runner.os }}-node${{ env.NODE_VERSION }}-${{ hashFiles('**/package-lock.json') }}
+
       - name: Retain lab diagnostics
         if: always()
         uses: actions/upload-artifact@v5
@@ -129,3 +562,66 @@ jobs:
             frontend-lab/results/
             frontend-lab/.vitest/attachments/
           if-no-files-found: ignore
+
+  verify-gate:
+    name: Verify Core contracts
+    needs: [changes, core-checks, go-lane, rust-lane, ts-lane, scaffold-edge, frontend-lab]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Download fast-check timings
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: lint-fast-timings
+          path: delivery-metrics
+
+      - name: Evaluate lane results
+        id: gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          failed=0
+          for lane in \
+            "core-checks:${{ needs.core-checks.result }}" \
+            "go-lane:${{ needs.go-lane.result }}" \
+            "rust-lane:${{ needs.rust-lane.result }}" \
+            "ts-lane:${{ needs.ts-lane.result }}" \
+            "scaffold-edge:${{ needs.scaffold-edge.result }}" \
+            "frontend-lab:${{ needs.frontend-lab.result }}"; do
+            name="${lane%%:*}"
+            res="${lane#*:}"
+            echo "lane ${name}: ${res}"
+            if [[ "$res" != "success" && "$res" != "skipped" ]]; then
+              failed=1
+            fi
+          done
+          if [[ "$failed" -ne 0 ]]; then
+            echo "FOUNDATION_CHANGE_FAILED=true" >> "$GITHUB_ENV"
+            exit 1
+          fi
+
+      - name: Capture delivery metrics event
+        if: always()
+        run: |
+          timings_arg=""
+          if [[ -f delivery-metrics/lint-fast-timings.json ]]; then
+            timings_arg="--timings delivery-metrics/lint-fast-timings.json"
+          fi
+          node tooling/scripts/ci_delivery_metrics.mjs --out delivery-metrics/ci-event.json ${timings_arg}
+
+      - name: Upload delivery metrics event
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: delivery-metrics
+          path: delivery-metrics/ci-event.json
+          retention-days: 30

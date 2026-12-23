@@ -15,6 +15,7 @@
     "noFallthroughCasesInSwitch": true,
     "skipLibCheck": true,
     "noEmit": true,
+    "incremental": true,
     "preserveSymlinks": true,
     "resolveJsonModule": true
   }

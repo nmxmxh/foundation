@@ -1,0 +1,11 @@
+# Explicit CI duration budgets (seconds). Enforced by tooling/scripts/ci_perf_audit.mjs --enforce.
+# metric	max_p50_sec	max_p95_sec
+pipeline.push_to_done	120	240
+pipeline.queue	15	30
+pipeline.setup	30	60
+job.Core static checks	45	90
+job.Go verification	90	180
+job.TypeScript verification	60	120
+job.Rust verification	120	240
+job.Scaffold and edge	90	180
+job.Verify frontend rendering contracts	120	240

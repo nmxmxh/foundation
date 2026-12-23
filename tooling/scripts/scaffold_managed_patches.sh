@@ -849,7 +849,7 @@ patch_openapi_dockerfile() {
     replace_in_file "$file" "$search" "$replace" "Docker server image generates OpenAPI spec"
   fi
 
-  if ! grep -Fq 'COPY --from=builder /tmp/openapi.json ./openapi.json' "$file"; then
+  if ! grep -Fq '/tmp/openapi.json ./openapi.json' "$file"; then
     replace_in_file "$file" 'COPY --from=builder /bin/server ./server' 'COPY --from=builder /bin/server ./server
 COPY --from=builder /tmp/openapi.json ./openapi.json' "Docker server image embeds OpenAPI spec"
   fi
@@ -3518,6 +3518,56 @@ if [[ -n "${2:-}" ]]; then
   exit 2
 fi
 
+# Honors CI/environment Go build and module caches instead of overriding them
+# with project-local .cache directories that bypass actions/setup-go and GHA
+# caches. Local dev continues isolating caches under .cache/.
+# @since 0.0.1
+patch_makefile_ci_go_cache() {
+  local file="$target/Makefile"
+  [[ -f "$file" ]] || return 0
+
+  replace_in_file "$file" \
+    'GO_CACHE_DIR ?= $(CURDIR)/.cache/go-build' \
+    'GO_CACHE_DIR ?= $(if $(GOCACHE),$(GOCACHE),$(if $(CI),$(shell go env GOCACHE),$(CURDIR)/.cache/go-build))' \
+    "Makefile honors CI Go build cache"
+
+  replace_in_file "$file" \
+    'GO_MOD_CACHE_DIR ?= $(CURDIR)/.cache/go-mod' \
+    'GO_MOD_CACHE_DIR ?= $(if $(GOMODCACHE),$(GOMODCACHE),$(if $(CI),$(shell go env GOMODCACHE),$(CURDIR)/.cache/go-mod))' \
+    "Makefile honors CI Go module cache"
+}
+
+# Sets file ownership during COPY in the server final stage instead of running
+# a separate chown -R layer that duplicates files on overlayfs. Skips customized
+# final stages safely.
+# @since 0.0.1
+patch_dockerfile_copy_chown() {
+  local file="$target/Dockerfile"
+  [[ -f "$file" ]] || return 0
+
+  local legacy_block='COPY --from=builder /bin/server ./server
+# The same image runs the background worker (River jobs) with
+# `command: ["./worker"]`. Without it no scheduled job runs anywhere.
+COPY --from=builder /bin/worker ./worker
+COPY --from=builder /tmp/openapi.json ./openapi.json
+
+# Copy additional assets if the application needs them.
+# COPY --from=builder /app/assets ./assets
+
+RUN chown -R app:app /srv'
+
+  local fixed_block='COPY --chown=app:app --from=builder /bin/server ./server
+# The same image runs the background worker (River jobs) with
+# `command: ["./worker"]`. Without it no scheduled job runs anywhere.
+COPY --chown=app:app --from=builder /bin/worker ./worker
+COPY --chown=app:app --from=builder /tmp/openapi.json ./openapi.json
+
+# Copy additional assets if the application needs them.
+# COPY --chown=app:app --from=builder /app/assets ./assets'
+
+  replace_in_file "$file" "$legacy_block" "$fixed_block" "Dockerfile final stage uses COPY --chown=app:app"
+}
+
 patch_agent_native_guides
 patch_product_agent_guide
 replace_go_version_defaults "$target/.env.example"
@@ -3558,6 +3608,8 @@ patch_makefile_docker_redeploy
 patch_makefile_projection_audience
 patch_makefile_reuse_catalog
 patch_makefile_local_include
+patch_makefile_ci_go_cache
+patch_dockerfile_copy_chown
 patch_server_binary_path
 patch_websocket_runtime_backpressure
 patch_typed_server_runtime

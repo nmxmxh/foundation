@@ -185,4 +185,23 @@ expect_collision "$COLLIDE_ROOT/key" \
   "billing/v1/billing.proto (billing.v1.Subscription)" \
   "billing/v1/ledger.proto (billing.v1.SubscriptionRecord)"
 
+# A new project has no app contracts. Its registry lists must keep their declared
+# element type: `[] as const` is `readonly []`, and the scaffold does not compile.
+EMPTY_ROOT="$OUT_DIR/empty_protos"
+EMPTY_OUT_FILE="$OUT_DIR/emptyPrototypeRuntime.ts"
+mkdir -p "$EMPTY_ROOT"
+node "$FOUNDATION_DIR/tooling/scripts/generate_frontend_prototype_runtime.mjs" \
+  --proto-root "$EMPTY_ROOT" \
+  --out "$EMPTY_OUT_FILE" >/dev/null
+for expected in \
+  "prototypeSchemas: readonly DummySchemaSpec[] = [];" \
+  "prototypeSchemaRuntimeConstants: readonly PrototypeSchemaRuntimeConstants[] = [];" \
+  "prototypeBenchmarkFixtures: readonly PrototypeBenchmarkFixture[] = [];" \
+  "prototypeDomains: readonly PrototypeDomainRuntime[] = [];"; do
+  if ! rg -F -q -- "$expected" "$EMPTY_OUT_FILE"; then
+    echo "frontend prototype generator empty registry missing: $expected" >&2
+    exit 1
+  fi
+done
+
 echo "frontend prototype generator test passed"

@@ -106,6 +106,7 @@ SITES=(
 "GO_VERSION	templates/github/workflows/ci.yml	GO_VERSION: \"([0-9.]+)\""
 "GO_VERSION	templates/github/workflows/security.yml	go-version: \"([0-9.]+)\""
 "GO_VERSION	.github/workflows/core-ci.yml	GO_VERSION: \"([0-9.]+)\""
+"GO_VERSION	tooling/ci/Dockerfile.ci	ARG GO_VERSION=([0-9.]+)"
 
 # Enforce security patches in module requirements.
 "GO_VERSION	server-kit/go/go.mod	^go ([0-9.]+)"
@@ -121,6 +122,7 @@ SITES=(
 
 "NODE_VERSION	templates/github/workflows/ci.yml	node-version: \"([0-9]+)\""
 "NODE_VERSION	.github/workflows/core-ci.yml	NODE_VERSION: \"([0-9]+)\""
+"NODE_VERSION	tooling/ci/Dockerfile.ci	ARG NODE_VERSION=([0-9]+)"
 "NODE_VERSION	templates/docker/Dockerfile	FROM node:([0-9]+)-alpine AS frontend-builder"
 
 "ALPINE_VERSION	templates/docker/Dockerfile	ARG ALPINE_VERSION=([0-9.]+)"
@@ -130,9 +132,11 @@ SITES=(
 "MIGRATE_VERSION	templates/.env.example	^MIGRATE_VERSION=(v[0-9.]+)"
 "MIGRATE_VERSION	templates/github/workflows/ci.yml	MIGRATE_VERSION: \"(v[0-9.]+)\""
 "MIGRATE_VERSION	templates/Makefile.cicd	^MIGRATE_VERSION \?= (v[0-9.]+)"
+"MIGRATE_VERSION	tooling/ci/Dockerfile.ci	ARG MIGRATE_VERSION=(v[0-9.]+)"
 
 "GOLANGCI_LINT_VERSION	templates/github/workflows/ci.yml	GOLANGCI_LINT_VERSION: \"(v[0-9.]+)\""
 "GOLANGCI_LINT_VERSION	templates/Makefile.cicd	^GOLANGCI_LINT_VERSION \?= (v[0-9.]+)"
+"GOLANGCI_LINT_VERSION	tooling/ci/Dockerfile.ci	ARG GOLANGCI_LINT_VERSION=(v[0-9.]+)"
 
 "POSTGRES_VERSION	templates/docker/Dockerfile.postgres	ARG POSTGRES_VERSION=([0-9]+)"
 "POSTGRES_VERSION	templates/.env.example	^POSTGRES_VERSION=([0-9]+)"

@@ -1,0 +1,144 @@
+# syntax=docker/dockerfile:1.10
+
+# =============================================================================
+# Self-owned multi-stage CI container images for Ovasabi Foundation.
+#
+# Targets:
+#   app-ci        Compact image for fleet apps (Go, Node, golangci-lint, migrate, gosec).
+#   core          Foundation Core CI (adds staticcheck, gopls, govulncheck, Rust, cargo-audit).
+#   frontend-lab  Adds wasm32, nightly rust-src, and Playwright Chromium for browser contracts.
+#
+# All reversible versions are checked against tooling/versions.tsv by
+# tooling/scripts/version_consistency_check.sh.
+# =============================================================================
+
+ARG GO_VERSION=1.26.12
+ARG NODE_VERSION=24
+ARG RUST_VERSION=1.95.0
+ARG RUST_WASM_TOOLCHAIN=nightly-2025-12-29
+ARG GOLANGCI_LINT_VERSION=v2.12.2
+ARG MIGRATE_VERSION=v4.17.0
+ARG STATICCHECK_VERSION=v0.7.0
+ARG GOPLS_VERSION=v0.23.0
+ARG GOVULNCHECK_VERSION=v1.3.0
+ARG GOSEC_VERSION=v2.26.1
+ARG CARGO_AUDIT_VERSION=0.22.2
+ARG ACTIONLINT_VERSION=1.7.7
+
+# --- Shared OS + Go + Node Base ---
+FROM ubuntu:24.04 AS base
+
+ARG TARGETARCH
+ARG GO_VERSION
+ARG NODE_VERSION
+ARG ACTIONLINT_VERSION
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    GOPATH=/usr/local/go-tools \
+    CARGO_HOME=/usr/local/cargo \
+    RUSTUP_HOME=/usr/local/rustup \
+    PLAYWRIGHT_BROWSERS_PATH=/usr/local/ms-playwright \
+    PATH="/usr/local/cargo/bin:/usr/local/go-tools/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
+      bash \
+      build-essential \
+      ca-certificates \
+      capnproto \
+      curl \
+      git \
+      gnupg \
+      make \
+      nginx \
+      perl \
+      pkg-config \
+      python3 \
+      ripgrep \
+      tar \
+      unzip \
+      xz-utils \
+      zsh \
+    && rm -rf /tmp/*
+
+# Install pinned Go release for TARGETARCH.
+RUN set -eu; \
+    arch="${TARGETARCH:-amd64}"; \
+    curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${arch}.tar.gz" -o /tmp/go.tgz; \
+    tar -C /usr/local -xzf /tmp/go.tgz; \
+    rm -f /tmp/go.tgz; \
+    go version
+
+# Install pinned Node major release via NodeSource.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    curl -fsSL "https://deb.nodesource.com/setup_${NODE_VERSION}.x" | bash - && \
+    apt-get install -y --no-install-recommends nodejs && \
+    node --version && npm --version
+
+# Install actionlint for GitHub Actions static validation.
+RUN set -eu; \
+    arch="${TARGETARCH:-amd64}"; \
+    curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_${arch}.tar.gz" -o /tmp/actionlint.tgz; \
+    tar -C /usr/local/bin -xzf /tmp/actionlint.tgz actionlint; \
+    rm -f /tmp/actionlint.tgz; \
+    actionlint -version
+
+# --- Fleet App CI Target ---
+FROM base AS app-ci
+
+ARG GOLANGCI_LINT_VERSION
+ARG MIGRATE_VERSION
+ARG GOSEC_VERSION
+
+RUN --mount=type=cache,target=/root/.cache/go-build,sharing=locked \
+    --mount=type=cache,target=/go/pkg/mod,sharing=locked \
+    set -eu; \
+    GOMODCACHE=/go/pkg/mod go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"; \
+    GOMODCACHE=/go/pkg/mod go install -tags 'postgres' "github.com/golang-migrate/migrate/v4/cmd/migrate@${MIGRATE_VERSION}"; \
+    GOMODCACHE=/go/pkg/mod go install "github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}"; \
+    chmod -R a+rX "${GOPATH}/bin"
+
+# --- Foundation Core CI Target ---
+FROM app-ci AS core
+
+ARG RUST_VERSION
+ARG STATICCHECK_VERSION
+ARG GOPLS_VERSION
+ARG GOVULNCHECK_VERSION
+ARG CARGO_AUDIT_VERSION
+
+RUN --mount=type=cache,target=/root/.cache/go-build,sharing=locked \
+    --mount=type=cache,target=/go/pkg/mod,sharing=locked \
+    set -eu; \
+    GOMODCACHE=/go/pkg/mod go install "honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION}"; \
+    GOMODCACHE=/go/pkg/mod go install "golang.org/x/tools/gopls@${GOPLS_VERSION}"; \
+    GOMODCACHE=/go/pkg/mod go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"; \
+    chmod -R a+rX "${GOPATH}/bin"
+
+RUN set -eu; \
+    curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain "${RUST_VERSION}" --profile minimal --component clippy,rustfmt; \
+    cargo install cargo-audit --version "${CARGO_AUDIT_VERSION}" --locked; \
+    rm -rf "${CARGO_HOME}/registry/cache" "${CARGO_HOME}/registry/src"; \
+    chmod -R a+rX "${CARGO_HOME}" "${RUSTUP_HOME}"
+
+# --- Frontend Lab Browser + WASM Target ---
+FROM core AS frontend-lab
+
+ARG RUST_WASM_TOOLCHAIN
+
+RUN set -eu; \
+    rustup target add wasm32-unknown-unknown; \
+    rustup toolchain install "${RUST_WASM_TOOLCHAIN}" --profile minimal --component rust-src; \
+    chmod -R a+rX "${RUSTUP_HOME}"
+
+# Install Playwright Chromium matching frontend-lab/package-lock.json.
+COPY frontend-lab/package-lock.json /tmp/frontend-lab-package-lock.json
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    set -eu; \
+    pw_ver="$(node -e 'const lock = JSON.parse(require("fs").readFileSync("/tmp/frontend-lab-package-lock.json","utf8")); const p = lock.packages?.["node_modules/playwright"]?.version || lock.packages?.["node_modules/playwright-core"]?.version; if (!p) process.exit(1); console.log(p);')"; \
+    npx --yes "playwright@${pw_ver}" install --with-deps chromium; \
+    rm -f /tmp/frontend-lab-package-lock.json; \
+    chmod -R a+rX "${PLAYWRIGHT_BROWSERS_PATH}"

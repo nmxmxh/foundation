@@ -865,7 +865,16 @@ export const ${benchmarkName}: readonly PrototypeBenchmarkFixture[] = [
 `;
 }
 
+// `[] as const` has the element type `never`, so a project without app
+// contracts would not compile. An empty list gets its declared type instead.
+function renderRegistryList(name, elementType, body, isEmpty) {
+  return isEmpty
+    ? `export const ${name}: readonly ${elementType}[] = [];`
+    : `export const ${name} = [${body}] as const satisfies readonly ${elementType}[];`;
+}
+
 function renderRegistry({ protoRootLabel, schemas }) {
+  const isEmpty = schemas.length === 0;
   const schemaNames = schemas.map((schema) => `${lowerFirst(safePascalIdentifier(schema.messageName))}Schema`);
   const constantsNames = schemas.map((schema) => `${lowerFirst(safePascalIdentifier(schema.messageName))}RuntimeConstants`);
   const benchmarkNames = schemas.map((schema) => `${lowerFirst(safePascalIdentifier(schema.messageName))}BenchmarkFixtures`);
@@ -891,21 +900,17 @@ function renderRegistry({ protoRootLabel, schemas }) {
 
   return `export const prototypeSchemaSource = ${JSON.stringify(protoRootLabel)};
 
-export const prototypeSchemas = [${schemaNames.join(", ")}] as const satisfies readonly DummySchemaSpec[];
+${renderRegistryList("prototypeSchemas", "DummySchemaSpec", schemaNames.join(", "), isEmpty)}
 
-export const prototypeSchemaRuntimeConstants = [${constantsNames.join(", ")}] as const satisfies readonly PrototypeSchemaRuntimeConstants[];
+${renderRegistryList("prototypeSchemaRuntimeConstants", "PrototypeSchemaRuntimeConstants", constantsNames.join(", "), isEmpty)}
 
 export const prototypeSchemaByCollection = {
 ${schemaEntries}
 } as const;
 
-export const prototypeBenchmarkFixtures = [
-${benchmarkNames.map((name) => `  ...${name},`).join("\n")}
-] as const satisfies readonly PrototypeBenchmarkFixture[];
+${renderRegistryList("prototypeBenchmarkFixtures", "PrototypeBenchmarkFixture", `\n${benchmarkNames.map((name) => `  ...${name},`).join("\n")}\n`, isEmpty)}
 
-export const prototypeDomains = [
-${domainEntries}
-] as const satisfies readonly PrototypeDomainRuntime[];
+${renderRegistryList("prototypeDomains", "PrototypeDomainRuntime", `\n${domainEntries}\n`, isEmpty)}
 
 export const createPrototypeTenantStores = (
   tenantId: string,

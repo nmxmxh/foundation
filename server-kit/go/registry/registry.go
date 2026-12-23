@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/bootstrap"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/domainerr"
 	eventcontract "github.com/nmxmxh/ovasabi_foundation/server-kit/go/events"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/extension"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/graceful"
@@ -502,7 +503,7 @@ func (r *ServiceRegistry) DispatchInput(ctx context.Context, eventType string, i
 		input.ResponseEncoding = normalizeResponseEncoding(input.ResponseEncoding, input.PayloadEncoding)
 		request, pooled, err := method.decodeRequest(input.PayloadEncoding, input.Payload, input.PayloadBytes, input.Metadata)
 		if err != nil {
-			return DispatchResult{}, true, err
+			return DispatchResult{}, true, domainerr.Validation("invalid_payload", err.Error()).WithCause(err)
 		}
 		response, err := method.typedHandler(ctx, request)
 		if err != nil {

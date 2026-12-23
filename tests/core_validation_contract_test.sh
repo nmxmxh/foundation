@@ -16,12 +16,26 @@ for contract in \
   'FOUNDATION_REQUIRE_TS_DEPS: "1"' \
   'GOVULNCHECK_STRICT: "1"' \
   'RUST_RUNTIME_LOOM: "1"' \
+  'merge_group:' \
+  'make lint-fast' \
+  'make lint-go' \
+  'make test-go-race' \
+  'make lint-rust' \
+  'make test-rust' \
+  'make test-bench-runtime-layers' \
   'make install-ts-deps' \
   'make audit-ts-deps' \
-  'make test-frontend-lab-contracts' \
-  'make verify'; do
+  'make lint-ts' \
+  'make test-ts' \
+  'make lint-scaffold' \
+  'make check-scaffold-smoke' \
+  'make test-nginx-edge' \
+  'make test-frontend-lab-contracts'; do
   grep -Fq -- "$contract" "$workflow" || fail "Core CI is missing: $contract"
 done
+
+[[ -f "$ROOT/.github/workflows/ci-image.yml" ]] || fail "CI image workflow is missing"
+[[ -f "$ROOT/tooling/ci/Dockerfile.ci" ]] || fail "CI image Dockerfile is missing"
 
 grep -Fq 'npm --prefix frontend-lab audit --audit-level=high' "$workflow" || fail "frontend lab dependencies bypass audit"
 grep -Fq 'check-latest: true' "$workflow" || fail "Go setup can reuse an older patch release"

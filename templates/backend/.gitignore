@@ -24,6 +24,7 @@ coverage/
 # Local tool/test cache
 .cache/
 .docker-cache/
+*.tsbuildinfo
 
 # Go workspace
 go.work

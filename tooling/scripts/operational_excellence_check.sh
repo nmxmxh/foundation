@@ -89,7 +89,11 @@ if [[ -d "$target/server-kit/go" && -d "$target/runtime-sdk" && -d "$target/tool
   check_contains "Core CI exercises Loom models" "$core_ci" 'RUST_RUNTIME_LOOM: "1"'
   check_contains "Core CI installs reproducible TypeScript dependencies" "$core_ci" "make install-ts-deps"
   check_contains "Core CI gates high TypeScript dependency findings" "$core_ci" "make audit-ts-deps"
-  check_contains "Core CI runs the local verification contract" "$core_ci" "make verify"
+  check_contains "Core CI runs parallel static checks" "$core_ci" "make lint-fast"
+  check_contains "Core CI runs Go lint and race verification" "$core_ci" "make test-go-race"
+  check_contains "Core CI runs Rust verification" "$core_ci" "make test-rust"
+  check_contains "Core CI runs TypeScript verification" "$core_ci" "make test-ts"
+  check_contains "Core CI runs scaffold smoke and edge verification" "$core_ci" "make test-nginx-edge"
 fi
 
 security_workflow="$(first_existing \

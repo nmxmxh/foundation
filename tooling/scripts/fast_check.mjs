@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -25,6 +26,8 @@ const parseArgs = (argv) => {
     .split(/[,\s]+/)
     .map(normalizeRelPath)
     .filter(Boolean);
+  const rawJobs = Number.parseInt(option("--jobs", process.env.FAST_CHECK_JOBS || ""), 10);
+  const jobs = Number.isFinite(rawJobs) && rawJobs > 0 ? rawJobs : Math.max(1, Math.min(os.cpus().length || 2, 4));
   return {
     rootDir: path.resolve(option("--root", process.cwd())),
     baseRef: option("--base", process.env.BASE || ""),
@@ -32,6 +35,8 @@ const parseArgs = (argv) => {
     dryRun: has("--dry-run"),
     json: has("--json") || process.env.FAST_CHECK_JSON === "1",
     noRace: has("--no-race"),
+    reverseDeps: !has("--no-reverse-deps") && process.env.FAST_CHECK_NO_REVERSE_DEPS !== "1",
+    jobs,
   };
 };
 
@@ -60,7 +65,49 @@ const parseMakefileTargets = (rootDir) => {
   return targets;
 };
 
-const collectGoSlices = (rootDir, paths, derivedRisk) => {
+const resolveGoReverseDependents = (goCwd, directRelPkgs, env) => {
+  if (directRelPkgs.includes("./...") || directRelPkgs.length === 0) return [];
+  const goModPath = path.join(goCwd, "go.mod");
+  if (!existsSync(goModPath)) return [];
+  const modMatch = readFileSync(goModPath, "utf8").match(/^module\s+(\S+)/m);
+  if (!modMatch) return [];
+  const modulePath = modMatch[1];
+  const directImportPaths = new Set(
+    directRelPkgs.map((relPkg) => {
+      const clean = relPkg.replace(/^\.\/?/, "");
+      return clean ? `${modulePath}/${clean}` : modulePath;
+    }),
+  );
+
+  try {
+    const out = execFileSync(
+      "go",
+      ["list", "-e", "-f", '{{.ImportPath}}\t{{join .Imports " "}} {{join .TestImports " "}}', "./..."],
+      {
+        cwd: goCwd,
+        env: { ...env, GOWORK: "off", GOFLAGS: "-mod=readonly" },
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      },
+    );
+    const reverse = new Set();
+    for (const line of out.split(/\r?\n/)) {
+      if (!line) continue;
+      const [impPath, rawDeps = ""] = line.split("\t");
+      if (!impPath || directImportPaths.has(impPath)) continue;
+      const deps = rawDeps.split(/\s+/).filter(Boolean);
+      if (deps.some((dep) => directImportPaths.has(dep))) {
+        const suffix = impPath === modulePath ? "" : impPath.slice(modulePath.length + 1);
+        reverse.add(suffix ? `./${suffix}` : "./");
+      }
+    }
+    return Array.from(reverse).sort();
+  } catch {
+    return [];
+  }
+};
+
+const collectGoSlices = (rootDir, paths, derivedRisk, reverseDeps) => {
   const byModule = new Map();
   for (const relPath of paths) {
     const isGoFile = relPath.endsWith(".go") || path.basename(relPath) === "go.mod" || path.basename(relPath) === "go.sum";
@@ -93,6 +140,18 @@ const collectGoSlices = (rootDir, paths, derivedRisk) => {
     steps.push({ label: `go test (${modDir}: ${pkgs.join(" ")})`, cmd: "go", args: ["test", ...pkgs], cwd: goCwd, env });
     if (derivedRisk === "tier1") {
       steps.push({ label: `go test -race (${modDir}: ${pkgs.join(" ")})`, cmd: "go", args: ["test", "-race", ...pkgs], cwd: goCwd, env });
+    }
+    if (reverseDeps && !pkgSet.has("./...")) {
+      const revPkgs = resolveGoReverseDependents(goCwd, pkgs, env);
+      if (revPkgs.length > 0) {
+        steps.push({
+          label: `go test reverse-deps (${modDir}: ${revPkgs.join(" ")})`,
+          cmd: "go",
+          args: ["test", ...revPkgs],
+          cwd: goCwd,
+          env,
+        });
+      }
     }
   }
   return steps;
@@ -243,7 +302,7 @@ const collectMakeLintTargets = (rootDir, paths, derived) => {
     }));
 };
 
-export const planFastCheck = ({ rootDir, paths, baseRef = "", noRace = false }) => {
+export const planFastCheck = ({ rootDir, paths, baseRef = "", noRace = false, reverseDeps = true }) => {
   const targetPaths = paths.length > 0 ? paths : resolveGitChangedPaths(rootDir, baseRef);
   if (targetPaths.length === 0) {
     return {
@@ -260,7 +319,7 @@ export const planFastCheck = ({ rootDir, paths, baseRef = "", noRace = false }) 
   const derived = deriveRisk({ root: rootDir, paths: targetPaths });
   const effectiveRisk = noRace ? "tier2" : derived.risk;
   const steps = [
-    ...collectGoSlices(rootDir, targetPaths, effectiveRisk),
+    ...collectGoSlices(rootDir, targetPaths, effectiveRisk, reverseDeps),
     ...collectRustSlices(rootDir, targetPaths),
     ...collectTsSlices(rootDir, targetPaths),
     ...collectMakeLintTargets(rootDir, targetPaths, derived),
@@ -277,7 +336,35 @@ export const planFastCheck = ({ rootDir, paths, baseRef = "", noRace = false }) 
   };
 };
 
-const runPlan = (plan, dryRun, jsonOut) => {
+const runSingleStep = (step, captureOutput) =>
+  new Promise((resolve) => {
+    const start = Date.now();
+    if (step.env?.GOCACHE) mkdirSync(step.env.GOCACHE, { recursive: true });
+    const chunks = [];
+    const child = spawn(step.cmd, step.args, {
+      cwd: step.cwd,
+      env: step.env || process.env,
+      stdio: captureOutput ? ["ignore", "pipe", "pipe"] : "inherit",
+    });
+    if (captureOutput) {
+      child.stdout.on("data", (buf) => chunks.push(buf));
+      child.stderr.on("data", (buf) => chunks.push(buf));
+    }
+    child.on("error", (err) => {
+      resolve({ label: step.label, ok: false, code: 1, ms: Date.now() - start, output: `${err.message}\n` });
+    });
+    child.on("close", (code) => {
+      resolve({
+        label: step.label,
+        ok: code === 0,
+        code: code ?? 1,
+        ms: Date.now() - start,
+        output: Buffer.concat(chunks).toString("utf8"),
+      });
+    });
+  });
+
+const runPlan = async (plan, dryRun, jsonOut, jobs) => {
   if (plan.empty) {
     if (jsonOut) {
       process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
@@ -292,34 +379,60 @@ const runPlan = (plan, dryRun, jsonOut) => {
     return;
   }
 
+  const workerCount = Math.max(1, Math.min(jobs || 1, plan.steps.length || 1));
   if (!jsonOut) {
-    process.stdout.write(`[FAST-CHECK] risk=${plan.risk} approval=${plan.approval} paths=${plan.paths.length}\n`);
+    process.stdout.write(`[FAST-CHECK] risk=${plan.risk} approval=${plan.approval} paths=${plan.paths.length} jobs=${workerCount}\n`);
     if (plan.capabilities.length > 0) process.stdout.write(`[CAPS] ${plan.capabilities.join(", ")}\n`);
     if (plan.ownerDocs.length > 0) process.stdout.write(`[DOCS] ${plan.ownerDocs.join(", ")}\n`);
     for (const reason of plan.riskReasons) process.stdout.write(`[RISK] ${reason}\n`);
   }
 
-  const results = [];
-  for (const step of plan.steps) {
-    const start = Date.now();
-    if (!jsonOut) process.stdout.write(`[RUN] ${step.label}\n`);
-    if (!dryRun) {
-      if (step.env?.GOCACHE) mkdirSync(step.env.GOCACHE, { recursive: true });
-      execFileSync(step.cmd, step.args, {
-        cwd: step.cwd,
-        env: step.env || process.env,
-        stdio: jsonOut ? "pipe" : "inherit",
-      });
+  const wallStart = Date.now();
+  const indexed = plan.steps.map((step, index) => ({ step, index }));
+  const orderedResults = new Array(plan.steps.length);
+  const captureOutput = jsonOut || workerCount > 1;
+
+  if (dryRun) {
+    for (const { step, index } of indexed) {
+      if (!jsonOut) process.stdout.write(`[RUN] ${step.label}\n[OK] ${step.label} (0ms)\n`);
+      orderedResults[index] = { label: step.label, ok: true, code: 0, ms: 0, output: "" };
     }
-    const ms = Date.now() - start;
-    results.push({ label: step.label, ms });
-    if (!jsonOut) process.stdout.write(`[OK] ${step.label} (${ms}ms)\n`);
+  } else {
+    const queue = [...indexed];
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (queue.length > 0) {
+        const item = queue.shift();
+        if (!item) break;
+        if (!jsonOut) process.stdout.write(`[RUN] ${item.step.label}\n`);
+        const res = await runSingleStep(item.step, captureOutput);
+        orderedResults[item.index] = res;
+        if (!jsonOut) {
+          if (res.ok) {
+            process.stdout.write(`[OK] ${res.label} (${res.ms}ms)\n`);
+          } else {
+            process.stdout.write(`[FAIL] ${res.label} (${res.ms}ms)\n`);
+            if (res.output.trim()) process.stdout.write(`${res.output.trimEnd()}\n`);
+          }
+        }
+      }
+    });
+    await Promise.all(workers);
   }
 
+  const wallMs = Date.now() - wallStart;
+  const failed = orderedResults.filter((r) => r && !r.ok);
+  const executed = orderedResults.map(({ label, ok, code, ms }) => ({ label, ok, code, ms }));
+
   if (jsonOut) {
-    process.stdout.write(`${JSON.stringify({ ...plan, executed: results }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ ...plan, wall_ms: wallMs, jobs: workerCount, executed }, null, 2)}\n`);
+  } else if (failed.length === 0) {
+    process.stdout.write(`[OK] check-fast passed (${wallMs}ms wall; note: make verify remains the full merge gate)\n`);
   } else {
-    process.stdout.write("[OK] check-fast passed (note: make verify remains the full merge gate)\n");
+    process.stdout.write(`[FAIL] check-fast failed (${failed.length} step(s), ${wallMs}ms wall)\n`);
+  }
+
+  if (failed.length > 0) {
+    process.exit(failed[0].code || 1);
   }
 };
 
@@ -335,5 +448,8 @@ const isDirectEntry = () => {
 if (isDirectEntry()) {
   const opts = parseArgs(process.argv.slice(2));
   const plan = planFastCheck(opts);
-  runPlan(plan, opts.dryRun, opts.json);
+  runPlan(plan, opts.dryRun, opts.json, opts.jobs).catch((err) => {
+    process.stderr.write(`${err.stack || err.message}\n`);
+    process.exit(1);
+  });
 }

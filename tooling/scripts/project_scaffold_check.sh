@@ -453,7 +453,9 @@ if [[ "${PROFILE:-}" == "full" || "${PROFILE:-}" == "backend" ]]; then
   check_file_contains "server makes API docs UI public" "$target/foundation/server-kit/go/httpserver/server.go" '"/docs"'
   if [[ -f "$target/Dockerfile" ]]; then
     check_file_contains "Docker server image generates OpenAPI spec" "$target/Dockerfile" "go run ./cmd/docgen > /tmp/openapi.json"
-    check_file_contains "Docker server image embeds OpenAPI spec" "$target/Dockerfile" "COPY --from=builder /tmp/openapi.json ./openapi.json"
+    check_file_contains_any "Docker server image embeds OpenAPI spec" "$target/Dockerfile" \
+      "COPY --from=builder /tmp/openapi.json ./openapi.json" \
+      "COPY --chown=app:app --from=builder /tmp/openapi.json ./openapi.json"
     # Every `file:` dependency the frontend links must reach the Docker build
     # context. A linked package the image never copies still resolves on a dev
     # machine (node_modules symlinks into ./foundation), so the gap only shows
