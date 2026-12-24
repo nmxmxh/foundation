@@ -592,24 +592,27 @@ mod tests {
     const SIM_BASE_US: u64 = 100;
     /// Added cost when a path stalls.
     ///
-    /// Sized so the pass/fail threshold can sit far above the scheduler-noise
-    /// floor. A sleeping thread's wake latency under a loaded machine reaches
-    /// hundreds of microseconds or a few milliseconds; a stall measured in
-    /// tens of milliseconds keeps the threshold unreachable by noise alone.
-    const SIM_STALL_MS: u64 = 10;
+    /// The threshold is half of this value, so this value sets the noise margin.
+    /// On a loaded machine, p95 wake latency exceeded 5 ms. A 10 ms stall was
+    /// thus too short to separate a stall from scheduler noise.
+    const SIM_STALL_MS: u64 = 50;
     /// How often each path stalls, independently.
     const SIM_STALL_PROBABILITY: f64 = 0.10;
-    /// Idle time between frames.
+    /// Upper bound on the wait for idle paths between frames.
+    const SIM_IDLE_LIMIT: Duration = Duration::from_secs(5);
+
+    /// Waits until no path is mid-send.
     ///
-    /// Longer than the stall, and that is load-bearing rather than cosmetic. A
-    /// path is skipped while it is mid-send, so back-to-back frames issued
-    /// faster than a stall lasts would all find the stalled path busy — turning
-    /// one stall into a burst of single-path races and making the two paths'
-    /// failures correlated. The gap is what makes them independent, and it is
-    /// also what control-frame traffic actually looks like: bursty and idle, not
-    /// saturating. Under genuine saturation a slow path is simply absent, which
-    /// `a_busy_path_is_skipped_rather_than_queued` covers directly.
-    const SIM_GAP_MS: u64 = 12;
+    /// The race skips a busy path. Without this wait, one stall would cause many
+    /// single-path races, and the stalls of the two paths would correlate.
+    /// `a_busy_path_is_skipped_rather_than_queued` covers the saturated case.
+    fn wait_until_idle(racer: &Racer) {
+        let limit = Instant::now() + SIM_IDLE_LIMIT;
+        while racer.workers.iter().any(|worker| worker.busy.load(Ordering::Acquire)) {
+            assert!(Instant::now() < limit, "a simulated path did not become idle");
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    }
 
     fn collect_samples(racer: &Racer, iterations: usize) -> Vec<Duration> {
         let mut samples = Vec::with_capacity(iterations);
@@ -619,7 +622,7 @@ mod tests {
                 .expect("a 13 byte frame is raceable");
             assert!(outcome.delivered(), "the simulation has no failing paths");
             samples.push(outcome.elapsed);
-            std::thread::sleep(Duration::from_millis(SIM_GAP_MS));
+            wait_until_idle(racer);
         }
         samples.sort_unstable();
         samples
@@ -673,12 +676,9 @@ mod tests {
         println!("solo   p50={solo_p50:?} p95={solo_p95:?} p99={solo_p99:?}");
         println!("raced  p50={raced_p50:?} p95={raced_p95:?} p99={raced_p99:?}");
 
-        // The threshold sits between the base cost and the stall, far from
-        // both in absolute terms: fifty times the base, half the stall. A
-        // loaded scheduler inflates a healthy send by single-digit
-        // milliseconds at worst, which cannot cross five milliseconds; a
-        // stalled send cannot get under it either.
-        let threshold = Duration::from_micros(5_000);
+        // Half the stall. A stalled send cannot finish below it, and a healthy
+        // send needs 25 ms of scheduler delay to cross it.
+        let threshold = Duration::from_millis(SIM_STALL_MS / 2);
 
         assert!(
             solo_p95 > threshold,

@@ -204,6 +204,27 @@ func TestSafeDialContextRejectsPrivateIPs(t *testing.T) {
 	}
 }
 
+func TestSafeDialContextTriesEachAddress(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+
+	dial := SafeDialContext(OutboundURLPolicy{
+		AllowPrivateNetworks: true,
+		Resolver: func(context.Context, string) ([]net.IP, error) {
+			return []net.IP{net.IPv6loopback, net.ParseIP("127.0.0.1")}, nil
+		},
+	})
+	conn, err := dial(context.Background(), "tcp", net.JoinHostPort("dual.example.com", port))
+	if err != nil {
+		t.Fatalf("the second address was not tried: %v", err)
+	}
+	_ = conn.Close()
+}
+
 func TestExportedSafeHelpers(t *testing.T) {
 	if !IsPrivateOrLocalIP(net.ParseIP("127.0.0.1")) {
 		t.Fatal("expected 127.0.0.1 to be private/local")

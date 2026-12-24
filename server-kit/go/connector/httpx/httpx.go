@@ -88,13 +88,7 @@ func New(endpoint string, options map[string]any) (connector.Driver, error) {
 		d.outboundPolicy = &v
 	}
 	if d.outboundPolicy != nil {
-		if d.client.Transport == nil {
-			d.client.Transport = security.SafeHTTPTransport(*d.outboundPolicy)
-		} else if t, ok := d.client.Transport.(*http.Transport); ok && t.DialContext == nil {
-			cloned := t.Clone()
-			cloned.DialContext = security.SafeDialContext(*d.outboundPolicy)
-			d.client.Transport = cloned
-		}
+		d.client.Transport = guardTransport(d.client.Transport, *d.outboundPolicy)
 	}
 	// ValidateOutboundURL vets the first hop only. Each redirect re-runs it so a
 	// public target cannot 302 to a private or non-routable address.
@@ -102,6 +96,26 @@ func New(endpoint string, options map[string]any) (connector.Driver, error) {
 		d.client.CheckRedirect = d.redirectPolicy()
 	}
 	return d, nil
+}
+
+// guardTransport makes each connection obey the policy. The URL check does its
+// own DNS lookup, and the answer can change before the connection.
+//
+// The two shared default transports already have a dialer, so a dialer alone does
+// not show that a caller chose it. They are matched by identity and cloned.
+// CAUTION: A caller's own dialer or RoundTripper is kept, and must apply the
+// policy itself. The driver cannot see whether it does.
+func guardTransport(rt http.RoundTripper, policy security.OutboundURLPolicy) http.RoundTripper {
+	if rt == nil {
+		return security.SafeHTTPTransport(policy)
+	}
+	t, ok := rt.(*http.Transport)
+	if !ok || (t.DialContext != nil && rt != http.DefaultTransport && t != httptransport.Shared()) {
+		return rt
+	}
+	guarded := t.Clone()
+	guarded.DialContext = security.SafeDialContext(policy)
+	return guarded
 }
 
 // redirectPolicy re-applies the outbound policy to every redirect hop. A caller

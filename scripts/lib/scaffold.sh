@@ -248,6 +248,21 @@ scaffold_report_seed_drift() {
     fi
 }
 
+# Appends the project's own Docker ignore rules to the stock file. The last
+# matching rule wins in a Docker ignore file, so project rules must come after
+# the stock rules. The stock file is written in full before each append, so a
+# repeated update gives the same result.
+scaffold_append_dockerignore_local() {
+    local dest="$1"
+    local local_rules="$PROJECT_PATH/.dockerignore.local"
+    [[ -f "$local_rules" ]] || return 0
+
+    {
+        printf '\n# --- Project rules from .dockerignore.local. Edit that file, not this section. ---\n'
+        cat "$local_rules"
+    } >>"$dest"
+}
+
 scaffold_copy_file() {
     local source="$1"
     local dest="$2"
@@ -299,6 +314,7 @@ scaffold_copy_file() {
     mkdir -p "$(dirname "$dest")"
     cp "$source" "$dest"
     foundation_render_file "$dest"
+    [[ "$dest_rel" == ".dockerignore" ]] && scaffold_append_dockerignore_local "$dest"
     [[ "$(basename "$dest")" == "start.sh" ]] && chmod +x "$dest" 2>/dev/null || true
 
     if [[ "$mode" == "create" ]]; then

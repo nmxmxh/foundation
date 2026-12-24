@@ -1,3 +1,6 @@
+# Foundation owns this file, and each foundation update replaces it.
+# Put project rules in .dockerignore.local. The update appends them here.
+
 # Git
 .git
 .gitignore
@@ -51,6 +54,7 @@ testdata/
 Dockerfile*
 docker-compose*.yml
 .dockerignore
+.dockerignore.local
 
 # Node modules
 **/node_modules/

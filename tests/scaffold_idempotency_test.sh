@@ -48,4 +48,39 @@ if [[ -n "$metadata_drift" ]]; then
     exit 1
 fi
 
+test_step "assert project Docker ignore rules survive updates"
+stock_dockerignore="$(cat "$PROJECT_DIR/.dockerignore")"
+# No newline at the end, and a stale project rule in the managed file: the
+# update must accept the first and remove the second.
+printf '# Project exception\n!docs/reports/*_summary.json\n**/*.checkpoint' >"$PROJECT_DIR/.dockerignore.local"
+printf 'stale-project-rule/\n' >>"$PROJECT_DIR/.dockerignore"
+local_rules="$(cat "$PROJECT_DIR/.dockerignore.local")"
+
+"$FOUNDATION_DIR/scripts/update-project.sh" "$PROJECT_DIR" --skip-deps --allow-dirty >/dev/null
+first_dockerignore="$(cat "$PROJECT_DIR/.dockerignore")"
+if [[ "$first_dockerignore" != "$stock_dockerignore"*"$local_rules" ]]; then
+    echo ".dockerignore must hold the stock rules, then the .dockerignore.local rules:" >&2
+    echo "$first_dockerignore" >&2
+    exit 1
+fi
+assert_not_contains ".dockerignore" "stale-project-rule"
+
+"$FOUNDATION_DIR/scripts/update-project.sh" "$PROJECT_DIR" --skip-deps --allow-dirty >/dev/null
+if [[ "$(cat "$PROJECT_DIR/.dockerignore")" != "$first_dockerignore" ]]; then
+    echo "a second update changed .dockerignore" >&2
+    exit 1
+fi
+if [[ "$(cat "$PROJECT_DIR/.dockerignore.local")" != "$local_rules" ]]; then
+    echo "an update changed the project-owned .dockerignore.local" >&2
+    exit 1
+fi
+
+test_step "assert .dockerignore returns to the stock rules without a local file"
+rm "$PROJECT_DIR/.dockerignore.local"
+"$FOUNDATION_DIR/scripts/update-project.sh" "$PROJECT_DIR" --skip-deps --allow-dirty >/dev/null
+if [[ "$(cat "$PROJECT_DIR/.dockerignore")" != "$stock_dockerignore" ]]; then
+    echo ".dockerignore must equal the stock file when .dockerignore.local is absent" >&2
+    exit 1
+fi
+
 echo "foundation scaffold idempotency test passed"

@@ -734,6 +734,13 @@ COPY foundation/$package_path ./foundation/$package_path"
       replace_in_file "$file" "$search" "$replace" "runtime Docker source: $package_path"
     fi
   done
+  # Projects initialized with --no-native do not vendor foundation/runtime-native
+  # or depend on @ovasabi/runtime-native; remove stale COPY instructions that
+  # would break docker build.
+  if [[ ! -d "$target/foundation/runtime-native/ts" ]] && ! grep -Fq '"@ovasabi/runtime-native"' "$package_json"; then
+    replace_in_file "$file" $'COPY foundation/runtime-native/ts/package.json ./foundation/runtime-native/ts/\n' "" "remove absent runtime-native Docker package manifest"
+    replace_in_file "$file" $'COPY foundation/runtime-native/ts ./foundation/runtime-native/ts\n' "" "remove absent runtime-native Docker source"
+  fi
 }
 
 # patch_agent_guide_api_names corrects server-kit names in the scaffolded guides.

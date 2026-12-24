@@ -1,7 +1,9 @@
 package protoapi
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/extension"
 	testprotos "github.com/nmxmxh/ovasabi_foundation/server-kit/go/protoapi/testprotos"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/scratch"
@@ -699,6 +701,26 @@ func TestScalarConversionRoundTripsEveryProtoKind(t *testing.T) {
 	}
 }
 
+// JSON carries bytes as base64, and a response writes them that way.
+func TestBytesSurviveJSON(t *testing.T) {
+	want := []byte{0, 1, 250, 251, 255}
+	raw, err := json.Marshal(extension.Object{"by": extension.Bytes(want)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var in extension.Object
+	if err := json.Unmarshal(raw, &in); err != nil {
+		t.Fatal(err)
+	}
+	dm := dynamicpb.NewMessage(allScalarsDescriptor(t))
+	if err := objectIntoMessage(dm, in, true); err != nil {
+		t.Fatalf("objectIntoMessage(%s): %v", raw, err)
+	}
+	if got, _ := messageToObject(dm)["by"].BytesValue(); !bytes.Equal(got, want) {
+		t.Fatalf("by = %v want %v", got, want)
+	}
+}
+
 func TestScalarConversionRejectsBoundaryAndWrongTypes(t *testing.T) {
 	md := allScalarsDescriptor(t)
 	fields := md.Fields()
@@ -722,6 +744,7 @@ func TestScalarConversionRejectsBoundaryAndWrongTypes(t *testing.T) {
 		{"bool wrong type", "b", extension.String("x")},
 		{"string wrong type", "s", extension.Int(1)},
 		{"bytes wrong type", "by", extension.Int(1)},
+		{"bytes from text that is not base64", "by", extension.String("not base64!")},
 		{"double wrong type", "f64", extension.String("x")},
 		{"int64 wrong type", "i64", extension.String("x")},
 		{"enum unknown value", "color", extension.String("PURPLE")},
@@ -922,7 +945,7 @@ func presenceDescriptor(t *testing.T) protoreflect.MessageDescriptor {
 		field := scalarField(name, num, typ)
 		field.Label = descriptorpb.FieldDescriptorProto_LABEL_REPEATED.Enum()
 		if typeName != "" {
-			field.TypeName = proto.String(typeName)
+			field.TypeName = new(typeName)
 		}
 		return field
 	}
@@ -931,31 +954,31 @@ func presenceDescriptor(t *testing.T) protoreflect.MessageDescriptor {
 		return field
 	}
 	file := &descriptorpb.FileDescriptorProto{
-		Name: proto.String("presence.proto"), Package: proto.String("presence"), Syntax: proto.String("proto3"),
+		Name: new("presence.proto"), Package: new("presence"), Syntax: new("proto3"),
 		MessageType: []*descriptorpb.DescriptorProto{
 			{
-				Name: proto.String("Item"),
+				Name: new("Item"),
 				Field: []*descriptorpb.FieldDescriptorProto{
 					scalarField("name", 1, descriptorpb.FieldDescriptorProto_TYPE_STRING),
 					inOneof(scalarField("amount", 2, descriptorpb.FieldDescriptorProto_TYPE_INT64)),
 					inOneof(scalarField("flag", 3, descriptorpb.FieldDescriptorProto_TYPE_BOOL)),
 				},
-				OneofDecl: []*descriptorpb.OneofDescriptorProto{{Name: proto.String("value")}},
+				OneofDecl: []*descriptorpb.OneofDescriptorProto{{Name: new("value")}},
 			},
 			{
-				Name: proto.String("Order"),
+				Name: new("Order"),
 				Field: []*descriptorpb.FieldDescriptorProto{
 					repeated("items", 1, descriptorpb.FieldDescriptorProto_TYPE_MESSAGE, ".presence.Item"),
 					repeated("tags", 2, descriptorpb.FieldDescriptorProto_TYPE_STRING, ""),
 					repeated("labels", 3, descriptorpb.FieldDescriptorProto_TYPE_MESSAGE, ".presence.Order.LabelsEntry"),
 				},
 				NestedType: []*descriptorpb.DescriptorProto{{
-					Name: proto.String("LabelsEntry"),
+					Name: new("LabelsEntry"),
 					Field: []*descriptorpb.FieldDescriptorProto{
 						scalarField("key", 1, descriptorpb.FieldDescriptorProto_TYPE_STRING),
 						scalarField("value", 2, descriptorpb.FieldDescriptorProto_TYPE_STRING),
 					},
-					Options: &descriptorpb.MessageOptions{MapEntry: proto.Bool(true)},
+					Options: &descriptorpb.MessageOptions{MapEntry: new(true)},
 				}},
 			},
 		},
@@ -1029,6 +1052,26 @@ func TestListsRejectInvalidItems(t *testing.T) {
 		}
 		if proto.Size(order) != 0 {
 			t.Errorf("%s: a refused list must not change the message", name)
+		}
+	}
+}
+
+// A value in a URL query arrives as a string.
+func TestWholeNumbersCanBeDecimalStrings(t *testing.T) {
+	for raw, want := range map[string]int64{"0": 0, "15": 15, "-15": -15, "9223372036854775807": math.MaxInt64} {
+		if got, ok := int64FromValue(extension.String(raw)); !ok || got != want {
+			t.Errorf("int64 %q = (%d,%v)", raw, got, ok)
+		}
+	}
+	if got, ok := uint64FromValue(extension.String("18446744073709551615")); !ok || got != math.MaxUint64 {
+		t.Errorf("uint64 = (%d,%v)", got, ok)
+	}
+	for _, raw := range []string{"", " 1", "1.5", "0x10", "1e3", "x", "18446744073709551616"} {
+		if _, ok := int64FromValue(extension.String(raw)); ok {
+			t.Errorf("int64 accepted %q", raw)
+		}
+		if _, ok := uint64FromValue(extension.String(raw)); ok {
+			t.Errorf("uint64 accepted %q", raw)
 		}
 	}
 }

@@ -2,9 +2,11 @@ package protoapi
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -370,7 +372,7 @@ func scalarToProtoValue(field protoreflect.FieldDescriptor, value extension.Valu
 		}
 		return protoreflect.ValueOfString(raw), nil
 	case protoreflect.BytesKind:
-		raw, ok := value.BytesValue()
+		raw, ok := bytesFromValue(value)
 		if !ok {
 			return protoreflect.Value{}, errors.New("expected bytes")
 		}
@@ -426,7 +428,27 @@ func scalarToProtoValue(field protoreflect.FieldDescriptor, value extension.Valu
 	}
 }
 
+// bytesFromValue also accepts base64 text, because that is how JSON carries
+// bytes and how a response writes them.
+func bytesFromValue(value extension.Value) ([]byte, bool) {
+	if raw, ok := value.BytesValue(); ok {
+		return raw, true
+	}
+	text, ok := value.StringValue()
+	if !ok {
+		return nil, false
+	}
+	raw, err := base64.StdEncoding.DecodeString(text)
+	return raw, err == nil
+}
+
+// int64FromValue also reads a decimal string. The JSON form of protobuf allows
+// it for every whole number, and a value in a URL query is always a string.
 func int64FromValue(value extension.Value) (int64, bool) {
+	if raw, ok := value.StringValue(); ok {
+		number, err := strconv.ParseInt(raw, 10, 64)
+		return number, err == nil
+	}
 	if raw, ok := value.IntValue(); ok {
 		return raw, true
 	}
@@ -440,6 +462,10 @@ func int64FromValue(value extension.Value) (int64, bool) {
 }
 
 func uint64FromValue(value extension.Value) (uint64, bool) {
+	if raw, ok := value.StringValue(); ok {
+		number, err := strconv.ParseUint(raw, 10, 64)
+		return number, err == nil
+	}
 	if raw, ok := value.UintValue(); ok {
 		return raw, true
 	}

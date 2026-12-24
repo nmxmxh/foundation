@@ -807,6 +807,8 @@ if [[ "${WITH_DOCKER:-}" == "true" ]]; then
       else
         echo "[OK] frontend lock absent before npm install"
       fi
+    elif [[ ! -d "$target/foundation/runtime-native/ts" ]]; then
+      check_file_not_contains "Docker omits absent runtime-native source" "$target/Dockerfile" "foundation/runtime-native/ts"
     fi
     check_exists "postgresql config" "$target/config/postgresql.conf"
     check_exists "Postgres hba config" "$target/config/pg_hba.conf"

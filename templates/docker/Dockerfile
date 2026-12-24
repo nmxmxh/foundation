@@ -142,7 +142,6 @@ WORKDIR /app
 COPY foundation/runtime-transport/ts/package.json ./foundation/runtime-transport/ts/
 COPY foundation/frontend-kit/ts/package.json ./foundation/frontend-kit/ts/
 COPY foundation/ui-minimal/ts/package.json ./foundation/ui-minimal/ts/
-COPY foundation/runtime-native/ts/package.json ./foundation/runtime-native/ts/
 COPY foundation/runtime-sdk/ts/browser-host/package.json ./foundation/runtime-sdk/ts/browser-host/
 COPY frontend/package.json frontend/package-lock.json* ./frontend/
 
@@ -154,7 +153,6 @@ RUN --mount=type=cache,id=${CACHE_NAMESPACE}-npm,target=/root/.npm,sharing=locke
 COPY foundation/runtime-transport/ts ./foundation/runtime-transport/ts
 COPY foundation/frontend-kit/ts ./foundation/frontend-kit/ts
 COPY foundation/ui-minimal/ts ./foundation/ui-minimal/ts
-COPY foundation/runtime-native/ts ./foundation/runtime-native/ts
 COPY foundation/runtime-sdk/ts/browser-host ./foundation/runtime-sdk/ts/browser-host
 
 # Every app and package tsconfig extends this shared base. Without it, tsc

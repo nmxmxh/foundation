@@ -276,8 +276,17 @@ func SafeDialContext(policy OutboundURLPolicy) func(ctx context.Context, network
 			Timeout:   30 * time.Second,
 			KeepAlive: 30 * time.Second,
 		}
-		target := net.JoinHostPort(ips[0].String(), port)
-		return dialer.DialContext(ctx, network, target)
+		// Every address passed the check. Try each one: the first can be IPv6 on
+		// a host that has no IPv6 route.
+		var dialErr error
+		for _, ip := range ips {
+			conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if err == nil {
+				return conn, nil
+			}
+			dialErr = errors.Join(dialErr, err)
+		}
+		return nil, dialErr
 	}
 }
 

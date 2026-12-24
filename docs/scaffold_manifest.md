@@ -88,6 +88,40 @@ that was seeded, later removed, and has now been written back as a per-file
 warning naming `.foundation-seeds.ignore`. A resurrection is the one create-mode
 write no project asks for, so it is never silent.
 
+## Project Docker Ignore Rules: `.dockerignore.local`
+
+`.dockerignore` has the mode `overwrite`, so each update replaces it with the
+stock file. Do not add project rules to it. Put them in `.dockerignore.local`
+at the project root, and commit that file. Foundation never writes to it.
+
+When `init-project.sh` or `update-project.sh` writes `.dockerignore`, it appends
+the lines of `.dockerignore.local` after the stock rules. In a Docker ignore
+file the last matching rule wins, so a project rule can override a stock rule.
+The project continues to receive changes to the stock rules.
+
+The stock file excludes `docs/`. This example puts one group of files back into
+the build context and excludes one more file type:
+
+```text
+# The frontend image reads these records.
+!docs/reports/*_summary.json
+**/*.checkpoint
+```
+
+One exception is sufficient. Docker finds a file that an exception names, even
+when a stock rule excludes its parent folder. The other files under `docs/` stay
+excluded.
+
+- A change to `.dockerignore.local` has an effect only after the next update.
+  To use it before then, also add the same lines at the end of `.dockerignore`.
+- Before the first update that uses this file, move all project rules out of
+  `.dockerignore`. The update does not keep rules that are only in that file.
+- `docker_build_closure.mjs` reads the combined `.dockerignore` and adds its own
+  `foundation/` rules last. A project rule for a path under `foundation/` thus
+  has no effect in `Dockerfile.dockerignore`.
+
+`make check-scaffold-idempotency` proves that project rules survive an update.
+
 ## Tooling
 
 Synchronize project files without dependency resolution:

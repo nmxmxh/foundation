@@ -48,6 +48,10 @@ Seeds:
   seed comes back on the next update. List destinations you removed on purpose
   in .foundation-seeds.ignore (one project-relative path per line) and they are
   never seeded again. See docs/scaffold_manifest.md.
+
+Docker ignore rules:
+  .dockerignore is replaced on each update. Put project rules in
+  .dockerignore.local; they are appended after the stock rules.
 EOF
 }
 

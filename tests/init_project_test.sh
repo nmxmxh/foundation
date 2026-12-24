@@ -77,6 +77,8 @@ assert_absent "api/protos/hermes"
 assert_file "foundation/runtime-sdk/go/go.mod"
 assert_file "foundation/runtime-native/rust/Cargo.toml"
 assert_file "foundation/runtime-native/ts/package.json"
+assert_contains "Dockerfile" "COPY foundation/runtime-native/ts/package.json ./foundation/runtime-native/ts/"
+assert_contains "Dockerfile" "COPY foundation/runtime-native/ts ./foundation/runtime-native/ts"
 assert_file "native/package.json"
 assert_file "native/src-tauri/tauri.conf.json"
 assert_file "native/src-tauri/tauri.dev.conf.json"
@@ -178,5 +180,33 @@ test_step "run generated contract drift check"
 "$PROJECT_DIR/scripts/checks/contract_drift_check.sh" "$PROJECT_DIR"
 assert_file "tests/contract/generated_lifecycle_test.go"
 assert_contains "tests/contract/generated_lifecycle_test.go" "VerifyCommandLifecycle"
+
+test_step "verify --no-native scaffold omits absent runtime-native COPY lines from Dockerfile"
+NO_NATIVE_DIR="$TMP_DIR/foundation_no_native_fixture"
+"$FOUNDATION_DIR/scripts/init-project.sh" foundation_no_native_fixture full \
+    --project-dir "$NO_NATIVE_DIR" \
+    --no-native \
+    --go-module github.com/ovasabi/foundation_no_native_fixture \
+    --skip-deps >/dev/null
+grep -Fq 'WITH_NATIVE=false' "$NO_NATIVE_DIR/.foundation" || { echo "expected WITH_NATIVE=false in .foundation" >&2; exit 1; }
+[[ ! -e "$NO_NATIVE_DIR/native" ]] || { echo "expected native/ to be absent with --no-native" >&2; exit 1; }
+[[ ! -e "$NO_NATIVE_DIR/foundation/runtime-native" ]] || { echo "expected foundation/runtime-native to be absent with --no-native" >&2; exit 1; }
+if grep -Fq 'foundation/runtime-native/ts' "$NO_NATIVE_DIR/Dockerfile"; then
+    echo "Dockerfile must not copy absent foundation/runtime-native/ts when --no-native is set" >&2
+    exit 1
+fi
+"$NO_NATIVE_DIR/scripts/checks/project_scaffold_check.sh" "$NO_NATIVE_DIR"
+
+# Also verify managed patch strips stale runtime-native COPY lines from an
+# already-created --no-native project whose Dockerfile was generated pre-fix.
+perl -0pi -e '
+  s{COPY foundation/ui-minimal/ts/package\.json \./foundation/ui-minimal/ts/\n}{COPY foundation/ui-minimal/ts/package.json ./foundation/ui-minimal/ts/\nCOPY foundation/runtime-native/ts/package.json ./foundation/runtime-native/ts/\n};
+  s{COPY foundation/ui-minimal/ts \./foundation/ui-minimal/ts\n}{COPY foundation/ui-minimal/ts ./foundation/ui-minimal/ts\nCOPY foundation/runtime-native/ts ./foundation/runtime-native/ts\n};
+' "$NO_NATIVE_DIR/Dockerfile"
+"$FOUNDATION_DIR/tooling/scripts/scaffold_managed_patches.sh" "$NO_NATIVE_DIR" >/dev/null
+if grep -Fq 'foundation/runtime-native/ts' "$NO_NATIVE_DIR/Dockerfile"; then
+    echo "managed patch failed to strip stale foundation/runtime-native/ts COPY lines" >&2
+    exit 1
+fi
 
 echo "foundation init-project test passed"

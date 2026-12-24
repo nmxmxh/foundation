@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/connector"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/connector/httptransport"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/security"
 )
 
@@ -226,8 +227,16 @@ func TestHTTPXRedirectBlocksEndToEnd(t *testing.T) {
 			return []net.IP{net.ParseIP("93.184.216.34")}, nil
 		},
 	}
+	// The caller's own dialer is kept, so the first hop reaches the test server
+	// and not the public address.
+	client := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+		},
+	}}
 	driver, err := New(strings.Replace(srv.URL, "127.0.0.1", "localhost", 1), map[string]any{
 		"outbound_policy": policy,
+		"client":          client,
 	})
 	if err != nil {
 		t.Fatalf("failed to create driver: %v", err)
@@ -376,5 +385,52 @@ func TestURLIsDeterministicAndExtendsExistingQuery(t *testing.T) {
 		if got := d.url(r); got != want {
 			t.Fatalf("url = %q, want %q", got, want)
 		}
+	}
+}
+
+// rebindingPolicy resolves to a public address for the URL check, then to
+// loopback for the connection, as a hostile DNS server does.
+func rebindingPolicy() security.OutboundURLPolicy {
+	lookups := 0
+	return security.OutboundURLPolicy{
+		AllowedSchemes: []string{"http"},
+		Resolver: func(context.Context, string) ([]net.IP, error) {
+			lookups++
+			if lookups == 1 {
+				return []net.IP{net.ParseIP("93.184.216.34")}, nil
+			}
+			return []net.IP{net.ParseIP("127.0.0.1")}, nil
+		},
+	}
+}
+
+// The default transports already have a dialer. The driver once took that for a
+// caller's choice and connected without the policy.
+func TestHTTPXPolicyChecksTheConnectionAddress(t *testing.T) {
+	for name, options := range map[string]map[string]any{
+		"driver default":         {},
+		"client, no transport":   {"client": &http.Client{}},
+		"client, shared":         {"client": httptransport.NewClient(time.Second)},
+		"client, http default":   {"client": &http.Client{Transport: http.DefaultTransport}},
+		"client, without dialer": {"client": &http.Client{Transport: &http.Transport{}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reached := false
+			srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
+			defer srv.Close()
+
+			options["outbound_policy"] = rebindingPolicy()
+			driver, err := New(strings.Replace(srv.URL, "127.0.0.1", "localhost", 1), options)
+			if err != nil {
+				t.Fatalf("failed to create driver: %v", err)
+			}
+			_, err = driver.Call(context.Background(), connector.Request{})
+			if !errors.Is(err, security.ErrUnsafeURL) {
+				t.Errorf("error = %v, want ErrUnsafeURL", err)
+			}
+			if reached {
+				t.Error("the driver connected to a private address")
+			}
+		})
 	}
 }
