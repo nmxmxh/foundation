@@ -2,25 +2,48 @@ package httpapi
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/extension"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/registry"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
 )
+
+// messageTyper is a handler registration that knows its protobuf messages, such as
+// bootstrap.TypedHandlerRegistration.
+type messageTyper interface {
+	MessageTypes() (request, response proto.Message)
+}
 
 // RoutesFromHandlerMap derives deterministic HTTP routes from a service handler
 // map keyed by event_type. It is the canonical fallback catalogue for dynamic
-// map-based services whose HTTP shape can be inferred from event names.
+// map-based services whose HTTP shape can be inferred from event names. A route
+// takes the message types of its handler when the handler is typed, so its
+// command travels as protobuf.
 func RoutesFromHandlerMap[T any](handlers map[string]T) []registry.HTTPRoute {
 	eventTypes := make([]string, 0, len(handlers))
-	for eventType := range handlers {
+	typers := make(map[string]messageTyper, len(handlers))
+	for eventType, handler := range handlers {
 		eventType = strings.TrimSpace(eventType)
-		if eventType != "" {
-			eventTypes = append(eventTypes, eventType)
+		if eventType == "" {
+			continue
+		}
+		eventTypes = append(eventTypes, eventType)
+		if typer, ok := any(handler).(messageTyper); ok {
+			typers[eventType] = typer
 		}
 	}
-	return RoutesFromEventTypes(eventTypes)
+	routes := RoutesFromEventTypes(eventTypes)
+	for i := range routes {
+		if typer, ok := typers[routes[i].EventType]; ok {
+			routes[i].RequestType, routes[i].ResponseType = typer.MessageTypes()
+		}
+	}
+	return routes
 }
 
 // RoutesFromEventTypes derives deterministic HTTP routes from event_type names.
@@ -44,6 +67,40 @@ func RoutesFromEventTypes(eventTypes []string) []registry.HTTPRoute {
 		routes = append(routes, RouteFromEventType(eventType))
 	}
 	return routes
+}
+
+// ResolveMessages finds the messages that routes name in RequestSchema and ResponseSchema.
+// It looks for <project>.<domain>.v1.<name>, where the domain is the first part of the event_type.
+// Use an empty project when the packages have no project name, such as billing.v1.
+// The generated packages must be imported. A route keeps the types it has already. A route with its own
+// handler, or with a name that is not a message, is not changed.
+func ResolveMessages(project string, routes []registry.HTTPRoute) []registry.HTTPRoute {
+	out := slices.Clone(routes)
+	for i := range out {
+		if out[i].Handler != nil {
+			continue
+		}
+		domain, _, _ := strings.Cut(out[i].EventType, ":")
+		if out[i].RequestType == nil {
+			out[i].RequestType = findMessage(project, domain, out[i].RequestSchema)
+		}
+		if out[i].ResponseType == nil {
+			out[i].ResponseType = findMessage(project, domain, out[i].ResponseSchema)
+		}
+	}
+	return out
+}
+
+func findMessage(project, domain, name string) proto.Message {
+	if domain == "" || name == "" {
+		return nil
+	}
+	fullName := strings.TrimPrefix(project+"."+domain+".v1."+name, ".")
+	found, err := protoregistry.GlobalTypes.FindMessageByName(protoreflect.FullName(fullName))
+	if err != nil {
+		return nil
+	}
+	return found.Zero().Interface()
 }
 
 // DerivedRouteSource marks a route whose method and path were inferred from its
@@ -76,8 +133,9 @@ const DerivedRouteSource = "event_type"
 // Only the fallback is dropped. Two *stated* routes for one event are a
 // conflict this cannot resolve — nothing distinguishes them, and picking by
 // declaration order would decide a contract by the order of two appends — so
-// both survive here and ValidateRouteCatalog reports them. Order is otherwise
-// preserved, and routes without an event_type, served directly by their own
+// both survive here and ValidateRouteCatalog reports them. A stated route that
+// names no message types takes those of the route it replaces, unless it has its
+// own handler, which reads the request itself. Order is otherwise preserved, and routes without an event_type, served directly by their own
 // handler, are all kept.
 func MergeRoutes(derived []registry.HTTPRoute, stated ...[]registry.HTTPRoute) []registry.HTTPRoute {
 	combined := make([]registry.HTTPRoute, 0, len(derived))
@@ -94,9 +152,19 @@ func MergeRoutes(derived []registry.HTTPRoute, stated ...[]registry.HTTPRoute) [
 		}
 	}
 
+	typed := make(map[string]registry.HTTPRoute, len(derived))
+	for _, route := range combined {
+		if isDerivedRoute(route) && route.RequestType != nil && route.ResponseType != nil {
+			typed[strings.TrimSpace(route.EventType)] = route
+		}
+	}
+
 	merged := make([]registry.HTTPRoute, 0, len(combined))
 	for _, route := range combined {
 		eventType := strings.TrimSpace(route.EventType)
+		if source, ok := typed[eventType]; ok && route.Handler == nil && route.RequestType == nil && route.ResponseType == nil {
+			route.RequestType, route.ResponseType = source.RequestType, source.ResponseType
+		}
 		if eventType != "" && isDerivedRoute(route) {
 			if _, stated := claimed[eventType]; stated {
 				continue

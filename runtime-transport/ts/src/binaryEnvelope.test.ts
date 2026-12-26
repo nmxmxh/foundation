@@ -4,6 +4,7 @@ import {
   decodeJSONRuntimeEnvelope,
   decodeRuntimeEnvelope,
   encodeJSONRuntimeEnvelope,
+  encodeOneWayEnvelope,
   encodeRuntimeEnvelope,
   tryDecodeRuntimeEnvelope,
 } from "./binaryEnvelope";
@@ -39,5 +40,23 @@ describe("runtime binary envelope codec", () => {
     expect(decoded.payload).toEqual({});
     expect(decoded.payloadEncoding).toBe("json");
     expect(() => decodeJSONRuntimeEnvelope('{"event_type":"asset:get:v1:requested","schema_version":"v99"}')).toThrow("unsupported envelope schema version");
+  });
+
+  it("sends each id once and reads the same metadata back", () => {
+    const envelope = createEnvelope({ eventType: "runtime:dispatch:v1:requested", payload: {} });
+    const bytes = encodeRuntimeEnvelope(envelope);
+    const text = new TextDecoder().decode(bytes);
+    for (const id of [envelope.metadata.correlationId, envelope.metadata.requestId, envelope.metadata.idempotencyKey]) {
+      expect(text.split(id).length - 1).toBe(1);
+    }
+    expect(decodeRuntimeEnvelope(bytes).metadata).toEqual(envelope.metadata);
+  });
+
+  it("adds only the event type to a one-way message", () => {
+    const eventType = "communication:media_frame:v1:requested";
+    const payload = new Uint8Array(100).fill(7);
+    const bytes = encodeOneWayEnvelope(eventType, payload);
+    expect(bytes.length - payload.length - eventType.length).toBeLessThanOrEqual(6);
+    expect(decodeRuntimeEnvelope(bytes)).toMatchObject({ eventType, payload, payloadEncoding: "binary" });
   });
 });

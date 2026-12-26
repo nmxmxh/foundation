@@ -1,3 +1,4 @@
+import { refusalFrom } from "./refusal";
 import {
   createEnvelope,
   eventTerminalState,
@@ -311,7 +312,7 @@ export const createWebSocketTransport = (options: WebSocketTransportOptions): We
           if (request) {
             pending.delete(correlationId);
             if (terminal === "failed") {
-              request.reject(new Error(JSON.stringify(envelope.payload)));
+              request.reject(refusalFrom(envelope.payload) ?? new Error(JSON.stringify(envelope.payload)));
               return;
             }
             request.resolve(envelope.payload);

@@ -66,10 +66,12 @@ A command is a typed dispatch, not a bespoke REST call:
 
 ```ts
 import { createAppRuntime } from "@ovasabi/runtime-transport";
+import { runtimeCodecs } from "@/generated/runtimeCodecs";
 import { createAppRouteRegistry } from "@/generated/runtimeRoutes";
 
 export const runtime = createAppRuntime({
   registry: createAppRouteRegistry(),
+  codecs: runtimeCodecs, // protobuf in both directions
   strategies: [/* HTTP + WebSocket transports */],
 });
 

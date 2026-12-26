@@ -133,6 +133,31 @@ check_frontend_prototype_runtime() {
   fi
 }
 
+# Protobuf is the default for a command. This fails when a command has no codec
+# and command_exceptions.tsv does not list it.
+check_frontend_commands() {
+  local catalog="$target/docs/references/lifecycle/route_catalog.json"
+  local routes="$target/frontend/src/generated/runtimeRoutes.ts"
+  if [[ ! -f "$catalog" || ! -f "$routes" ]]; then
+    echo "[OK] no generated frontend commands"
+    return 0
+  fi
+
+  local generator=""
+  if [[ -f "$target/scripts/checks/generate_frontend_commands.mjs" ]]; then
+    generator="$target/scripts/checks/generate_frontend_commands.mjs"
+  elif ! generator="$(resolve_path "foundation/tooling/scripts/generate_frontend_commands.mjs" 2>/dev/null)"; then
+    echo "[FAIL] frontend command generator present"
+    echo "  missing: foundation/tooling/scripts/generate_frontend_commands.mjs"
+    failed=1
+    return 0
+  fi
+
+  if ! (cd "$target" && run_with_timeout "${FOUNDATION_LINT_CHECK_TIMEOUT_SEC:-300}" node "${generator:A}" --check); then
+    failed=1
+  fi
+}
+
 check_runtime_contract_manifest() {
   local generator schema_root out_path generator_timeout_sec
   if ! generator="$(resolve_path "foundation/tooling/scripts/generate_runtime_contract_manifest.mjs" 2>/dev/null)"; then
@@ -235,6 +260,7 @@ fi
 
 check_lifecycle_contracts
 check_frontend_prototype_runtime
+check_frontend_commands
 
 if [[ "$app_proto_count" -gt 0 && -d "$target/internal" ]]; then
   typed_hits="$(rg -n "typedHandler|GetTypedHandlers|BuildTypedServiceHandlers|TypedServiceHandlers|func \\(s \\*Service\\) [A-Za-z0-9_]+V1\\(ctx context\\.Context, req \\*.*v1\\.[A-Za-z0-9_]+Request\\)" "$target/internal" \

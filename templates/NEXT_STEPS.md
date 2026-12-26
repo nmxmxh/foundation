@@ -81,15 +81,20 @@ HTTP fallback, binary envelopes, compression, and route metadata. Domain
 payloads are generated from your app protos into `frontend/src/types/protos`.
 
 ```typescript
-import { createEnvelope } from '@ovasabi/runtime-transport'
-import { LoginRequest } from './types/protos/user/v1/user'
+import { createAppRuntime, createHTTPTransport } from '@ovasabi/runtime-transport'
+import { runtimeCodecs } from './generated/runtimeCodecs'
+import { createAppRouteRegistry } from './generated/runtimeRoutes'
 
-const payload: LoginRequest = { email, password }
-const envelope = createEnvelope({
-  eventType: 'user:login:v1:requested',
-  payload,
+export const runtime = createAppRuntime({
+  registry: createAppRouteRegistry(),
+  codecs: runtimeCodecs, // protobuf in both directions, with typed requests and answers
+  strategies: [createHTTPTransport({ baseUrl, getHeaders })],
 })
 ```
+
+Commands travel as protobuf by default. A command that must stay on JSON needs a
+row with a reason. See "Payload format" in
+`docs/foundation/frontend_command_registry.md`.
 
 See `foundation/runtime-transport/ts/` for TypeScript envelope utilities.
 

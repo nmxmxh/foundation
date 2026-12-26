@@ -816,6 +816,35 @@ copies at build time. nginx serves them through `brotli_static` and
 The root shell drops from 6,985 B to 6,131 B. A clients-only-gzip request,
 common for crawlers, gets the gzip 9 copy as a file read.
 
+### Protobuf answers on the HTTP lane
+
+Measured on 2026-12-25 on Apple M1 Pro with Vizi's real server and PostgreSQL. The browser
+asks for brotli. "Before" is protobuf as the server sent it, with no compression and
+the request metadata repeated in the answer.
+
+| Answer | JSON, brotli 5 | Protobuf before | Protobuf now |
+| :--- | ---: | ---: | ---: |
+| 50 ledger entries | 3,762 B | 15,137 B | 2,939 B |
+| Chart of accounts | 2,367 B | 4,928 B | 1,908 B |
+| Search results | 1,993 B | 4,155 B | 1,326 B |
+| Spending report | 876 B | 819 B | 230 B |
+| Workspace list | 760 B | 489 B | 158 B |
+
+About 331 bytes of each saving come from Vizi, which no longer copies the request metadata
+into its answers. Do not return `req.GetMetadata()` in a response.
+
+Brotli level 5 stays. Level 11 saves about 10 percent more on the large answers and takes
+18 ms of CPU for the entries, against 0.24 ms. Zstandard is about 7 times faster than
+brotli 5, but its small answers are up to 11 percent larger.
+
+| Socket message | Before | Now |
+| :--- | ---: | ---: |
+| Small command | 327 B | 218 B |
+| Empty answer | 353 B | 232 B |
+| Media frame, without its payload | 222 B (1) | 44 B |
+
+(1) After the ids were reduced. To build one frame took 5.57 us, and takes 0.80 us now.
+
 ## GPU Host, Wasmtime, and Native Rust Pass (2026-11-27)
 
 Measured on Apple M1 Pro (`darwin/arm64`, Rust `1.92.0`, Go `1.26.6`, Node `v24.1.0`).

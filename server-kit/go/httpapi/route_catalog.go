@@ -9,12 +9,13 @@ import (
 
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/registry"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/security"
+	"google.golang.org/protobuf/proto"
 )
 
 // RouteCatalogSchemaVersion identifies the on-disk catalog contract. Bump it
 // when the entry shape changes so stale frontend artifacts are caught by the
 // generator's --check gate.
-const RouteCatalogSchemaVersion = "1.0"
+const RouteCatalogSchemaVersion = "1.1"
 
 // RouteCatalogEntry is the client-facing projection of a registered HTTPRoute.
 // It carries exactly the fields the runtime-transport RuntimeRoute needs, so the
@@ -28,6 +29,16 @@ type RouteCatalogEntry struct {
 	EventType          string `json:"event_type"`
 	RequiredCapability string `json:"required_capability"`
 	Permission         string `json:"permission"`
+	// Request and Response are set only when a client may send protobuf: the
+	// registry answers the route, and both message types are declared.
+	Request  *RouteMessage `json:"request,omitempty"`
+	Response *RouteMessage `json:"response,omitempty"`
+}
+
+// RouteMessage names a protobuf message and the file that declares it.
+type RouteMessage struct {
+	File string `json:"file"`
+	Name string `json:"name"`
 }
 
 // RouteCatalog is the serialized, deterministic catalog consumed by
@@ -72,7 +83,10 @@ func BuildRouteCatalog(routes []registry.HTTPRoute) RouteCatalog {
 		}
 		seen[key] = struct{}{}
 
+		request, response := messagesFor(route)
 		entries = append(entries, RouteCatalogEntry{
+			Request:            request,
+			Response:           response,
 			Method:             method,
 			Path:               path,
 			EventType:          eventType,
@@ -96,6 +110,22 @@ func BuildRouteCatalog(routes []registry.HTTPRoute) RouteCatalog {
 		GeneratedBy:   "server-kit/go/httpapi.BuildRouteCatalog",
 		Routes:        entries,
 	}
+}
+
+// messagesFor names the messages of a route that the registry answers. A route
+// with its own handler reads the request itself, so its types only document it.
+func messagesFor(route registry.HTTPRoute) (request, response *RouteMessage) {
+	if route.Handler != nil || route.IncludeRawBody || route.RequestType == nil || route.ResponseType == nil {
+		return nil, nil
+	}
+	return routeMessage(route.RequestType), routeMessage(route.ResponseType)
+}
+
+func routeMessage(message proto.Message) *RouteMessage {
+	descriptor := message.ProtoReflect().Descriptor()
+	file := descriptor.ParentFile()
+	name := strings.TrimPrefix(string(descriptor.FullName()), string(file.Package())+".")
+	return &RouteMessage{File: file.Path(), Name: name}
 }
 
 // ValidateRouteCatalog reports a catalog the generated clients cannot index.

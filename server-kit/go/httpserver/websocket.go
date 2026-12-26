@@ -1362,6 +1362,11 @@ func (s *Server) decodeWSEnvelope(messageType int, payload []byte) (events.Envel
 }
 
 func buildWSDispatchResponseEnvelope(request events.Envelope, md metadata.EnvelopeMetadata, result registry.DispatchResult) events.Envelope {
+	if result.PayloadEncoding == events.PayloadEncodingProtobuf {
+		// The caller has its own identity and its own request already. On a small answer
+		// they are most of the bytes. The correlation id is enough to match the answer.
+		md = metadata.EnvelopeMetadata{RequestID: md.RequestID}
+	}
 	meta := md.ToObject()
 	meta["status"] = extension.Int(int64(http.StatusOK))
 	envelope := events.Envelope{

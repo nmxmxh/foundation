@@ -80,7 +80,7 @@ make migrate-create # Create new migration
 Foundation uses **event-driven WebSocket communication** with compressed binary envelopes:
 
 1. **Envelope Format**: All messages wrapped in `events.Envelope`
-2. **Binary/JSON**: Clients negotiate format via `?format=binary`
+2. **Protobuf by default**: `createAppRuntime` sends each command as protobuf. A JSON command needs a row in `command_exceptions.tsv`
 3. **Compression**: Automatic brotli/gzip/flate for large payloads
 4. **Correlation**: Every request has `correlation_id` for tracing
 

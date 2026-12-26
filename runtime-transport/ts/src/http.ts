@@ -1,6 +1,7 @@
 import type { RuntimeEnvelope, RuntimeRoute, TransportStrategy } from "./index";
 import { compressRuntimeBytes, type RuntimeCompressionOptions } from "./compression";
 import { type JsonRecord } from "./jsonRecord";
+import { refusalFrom } from "./refusal";
 
 type HTTPTransportOptions = {
   baseUrl: string;
@@ -33,8 +34,7 @@ export const createHTTPTransport = (options: HTTPTransportOptions): TransportStr
       }).finally(cleanup);
 
       if (!response.ok) {
-        const errorBody = await parseErrorBody(response);
-        throw new Error(errorBody);
+        throw await errorFrom(response);
       }
 
       const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
@@ -122,7 +122,9 @@ const buildRequest = async <TPayload>(options: HTTPTransportOptions, route: Runt
   // the braces are never percent-encoded into the path. Keys consumed by the
   // path are then stripped from the body/query so a value is never sent twice
   // (the server re-derives path params from the URL regardless).
-  const { path: resolvedPath, consumed } = resolvePathParams(route.path, envelope.payload);
+  const isBinary = envelope.payloadEncoding === "protobuf";
+  const fields = isBinary ? envelope.fields : envelope.payload;
+  const { path: resolvedPath, consumed } = resolvePathParams(route.path, fields);
   const url = new URL(resolvedPath, options.baseUrl);
   const headers = new Headers({
     "X-Correlation-ID": envelope.metadata.correlationId,
@@ -137,12 +139,15 @@ const buildRequest = async <TPayload>(options: HTTPTransportOptions, route: Runt
   }
 
   const method = route.method.toUpperCase();
-  const responseEncoding = envelope.payloadEncoding === "protobuf" ? CONTENT_TYPE_PROTOBUF : CONTENT_TYPE_JSON;
+  const responseEncoding = isBinary ? CONTENT_TYPE_PROTOBUF : CONTENT_TYPE_JSON;
   headers.set("Accept", responseEncoding);
   headers.set("Accept-Encoding", "br, gzip, deflate");
 
   if (method === "GET" || method === "DELETE") {
-    appendQuery(url, envelope.payload, consumed);
+    if (isBinary && fields === undefined && toBytes(envelope.payload).length > 0) {
+      throw new Error(`${method} ${route.path} has no body, so a protobuf envelope needs "fields" for its query`);
+    }
+    appendQuery(url, fields, consumed);
     return {
       url: url.toString(),
       method,
@@ -151,9 +156,8 @@ const buildRequest = async <TPayload>(options: HTTPTransportOptions, route: Runt
   }
 
   let body: BodyInit;
-  if (envelope.payloadEncoding === "protobuf") {
-    const bytes = toBytes(envelope.payload);
-    body = new Uint8Array(bytes);
+  if (isBinary) {
+    body = toBytes(envelope.payload) as Uint8Array<ArrayBuffer>;
     headers.set("Content-Type", CONTENT_TYPE_PROTOBUF);
   } else {
     body = JSON.stringify(omitKeys(envelope.payload, consumed) ?? {});
@@ -172,7 +176,7 @@ const buildRequest = async <TPayload>(options: HTTPTransportOptions, route: Runt
 const compressIfNeeded = async (
   body: BodyInit,
   headers: Headers,
-  options: RuntimeCompressionOptions = { enabled: true, minBytes: 4096, preferred: ["gzip"] }
+  options: RuntimeCompressionOptions = { enabled: true, minBytes: 1024, preferred: ["gzip"] }
 ): Promise<BodyInit> => {
   let data: Uint8Array;
   if (typeof body === "string") {
@@ -188,7 +192,7 @@ const compressIfNeeded = async (
     return body;
   }
   headers.set("Content-Encoding", compressed.encoding);
-  return new Uint8Array(compressed.bytes).buffer as ArrayBuffer;
+  return compressed.bytes as Uint8Array<ArrayBuffer>;
 };
 
 const optionsHeaders = (options: HTTPTransportOptions): Headers => {
@@ -235,7 +239,8 @@ const PATH_PARAM_PATTERN = /\{([^{}]*)\}/g;
  * resolvePathParams replaces `{name}` segments in a route path with values pulled
  * from the payload, returning the resolved path and the set of consumed keys.
  *
- * - The value is taken from a top-level payload field named exactly `name`.
+ * - The value is taken from a top-level payload field named `name`, or its
+ *   camelCase form, which generated TypeScript types use.
  * - Each value is encodeURIComponent-escaped so it stays a single path segment.
  * - A missing/blank value, or a non-scalar value, throws — emitting a request to
  *   `/orders/undefined/...` or `/orders/[object Object]/...` is never correct.
@@ -261,7 +266,8 @@ const resolvePathParams = (
     if (name === "") {
       throw new Error(`route path "${routePath}" has an empty path parameter`);
     }
-    const value = record[name];
+    const key = name in record ? name : name.replace(/_([a-z0-9])/g, (_, letter: string) => letter.toUpperCase());
+    const value = record[key];
     if (value === undefined || value === null || value === "") {
       throw new Error(`route path parameter "${name}" is required for "${routePath}"`);
     }
@@ -270,7 +276,7 @@ const resolvePathParams = (
         `route path parameter "${name}" must be a scalar, got ${Array.isArray(value) ? "array" : "object"}`,
       );
     }
-    consumed.add(name);
+    consumed.add(key);
     return encodeURIComponent(String(value));
   });
   return { path, consumed };
@@ -300,27 +306,31 @@ const toBytes = (payload: unknown): Uint8Array => {
   throw new Error("protobuf HTTP payloads require Uint8Array bodies");
 };
 
-const parseErrorBody = async (response: Response): Promise<string> => {
+const errorFrom = async (response: Response): Promise<Error> => {
   const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
   if (contentType.includes("application/json")) {
     try {
       const body = (await response.json()) as JsonRecord;
+      const refusal = refusalFrom(body, response.status);
+      if (refusal) {
+        return refusal;
+      }
       if (typeof body.error === "object" && body.error !== null) {
         const message = (body.error as JsonRecord).message;
         if (typeof message === "string" && message.trim() !== "") {
-          return message;
+          return new Error(message);
         }
       }
-      return JSON.stringify(body);
+      return new Error(JSON.stringify(body));
     } catch {
-      return `http transport failed with status ${response.status}`;
+      return new Error(`http transport failed with status ${response.status}`);
     }
   }
   try {
     const text = await response.text();
     if (text.trim() !== "") {
-      return text;
+      return new Error(text);
     }
   } catch {}
-  return `http transport failed with status ${response.status}`;
+  return new Error(`http transport failed with status ${response.status}`);
 };

@@ -29,6 +29,18 @@ type TypedHandlerRegistration struct {
 	Handler TypedHandlerFunc
 }
 
+// MessageTypes returns an empty request and response of the handler, or nil for a
+// missing one. httpapi.RoutesFromHandlerMap uses it to type the route.
+func (r TypedHandlerRegistration) MessageTypes() (request, response proto.Message) {
+	if r.Binding.Request != nil {
+		request = r.Binding.Request()
+	}
+	if r.Binding.Response != nil {
+		response = r.Binding.Response()
+	}
+	return request, response
+}
+
 // TypedServiceHandlers maps event types to typed handler registrations.
 type TypedServiceHandlers map[string]TypedHandlerRegistration
 

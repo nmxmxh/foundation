@@ -229,7 +229,7 @@ func New(cfg *Config, reg *registry.ServiceRegistry, handler ...*graceful.Handle
 		crawlerVerify:           true,
 		crawlerRefresh:          os.Getenv("CRAWLER_IP_REFRESH") != "off",
 		httpCompressionEnabled:  true,
-		httpCompressionMinBytes: 1024,
+		httpCompressionMinBytes: wsFrameCompressionMinBytes,
 		httpCompressionLevel:    5,
 		wsEnabled:               true,
 		wsMaxConnections:        10000,

@@ -15,7 +15,7 @@ import { isJsonRecord, type JsonRecord } from "./jsonRecord";
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
-const emptyJSONBytes = textEncoder.encode("{}");
+const noBytes = new Uint8Array(0);
 
 /** Encodes a value with sorted object keys, so equal values give equal text in any key order. */
 export const encodeCanonicalJSON = (value: unknown): string =>
@@ -23,11 +23,15 @@ export const encodeCanonicalJSON = (value: unknown): string =>
     isJsonRecord(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item
   );
 
+/**
+ * Encodes the envelope that a socket carries. Each id travels once: the correlation id in the
+ * envelope, and the request id in the metadata. Every decoder fills the other place from it.
+ */
 export const encodeRuntimeEnvelope = <TPayload>(envelope: RuntimeEnvelope<TPayload>): Uint8Array => {
   const payloadEncoding = normalizePayloadEncoding(envelope.payloadEncoding);
   const metadata = normalizeEnvelopeMetadata(envelope.metadata);
   return ProtoEventEnvelope.encode({
-    id: metadata.requestId,
+    id: "",
     eventType: envelope.eventType,
     payload: encodePayload(envelope.payload, payloadEncoding),
     metadata: encodeMetadata(metadata),
@@ -38,6 +42,23 @@ export const encodeRuntimeEnvelope = <TPayload>(envelope: RuntimeEnvelope<TPaylo
     sourceNodeId: "",
   }).finish();
 };
+
+/**
+ * Encodes a message that expects no answer, such as a media frame. It has no ids and no metadata,
+ * because the receiver matches nothing to it. A command needs `encodeRuntimeEnvelope`.
+ */
+export const encodeOneWayEnvelope = (eventType: string, payload: Uint8Array): Uint8Array =>
+  ProtoEventEnvelope.encode({
+    id: "",
+    eventType,
+    payload,
+    metadata: undefined,
+    correlationId: "",
+    schemaVersion: "",
+    occurredAt: undefined,
+    payloadEncoding: ProtoPayloadEncoding.PAYLOAD_ENCODING_BINARY,
+    sourceNodeId: "",
+  }).finish();
 
 export const decodeRuntimeEnvelope = (bytes: Uint8Array): RuntimeEnvelope<unknown> => {
   const envelope = ProtoEventEnvelope.decode(bytes);
@@ -140,7 +161,7 @@ const encodeMetadata = (metadata: EnvelopeMetadata): ProtoMetadata => ({
   sourceRef: "",
   validityPeriod: undefined,
   gamificationState: "",
-  correlationId: metadata.correlationId,
+  correlationId: "",
   causationId: "",
   requestId: metadata.requestId,
   idempotencyKey: metadata.idempotencyKey,
@@ -249,7 +270,7 @@ const reservedMetadataKeys = new Set([
 
 const encodeExtras = (extra: JsonRecord | undefined): Uint8Array => {
   if (!extra || Object.keys(extra).length === 0) {
-    return emptyJSONBytes;
+    return noBytes;
   }
   return textEncoder.encode(JSON.stringify(extra));
 };

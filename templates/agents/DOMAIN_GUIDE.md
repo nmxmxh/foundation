@@ -267,13 +267,10 @@ should not create ad hoc JSON projection messages.
 
 ## Compression Thresholds
 
-| Payload Size | Format | Compression |
-| -------------- | -------- | ------------- |
-| < 1KB | JSON | None |
-| 1KB - 100KB | Binary | Brotli |
-| > 100KB | Binary | Gzip |
-
-The server-kit handles this automatically. Clients can request binary format with `?format=binary`.
+Commands travel as protobuf at every size. The server compresses an HTTP answer or a
+socket frame from 384 bytes. `createAppRuntime` and `createWebSocketTransport` choose the
+binary format for you. JSON is for callers that need it, such as passkeys, MCP, and outside
+API clients.
 
 ---
 

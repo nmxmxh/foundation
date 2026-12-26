@@ -3,10 +3,43 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"testing"
+
+	"google.golang.org/protobuf/types/known/structpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/registry"
 )
+
+func TestBuildRouteCatalog_NamesMessagesOnlyForRegistryRoutes(t *testing.T) {
+	t.Parallel()
+	typed := func(event string) registry.HTTPRoute {
+		route := MakeEventRoute("POST", "/v1/"+event, event+":create:v1:requested", "", "", "")
+		route.RequestType, route.ResponseType = &timestamppb.Timestamp{}, &structpb.Struct{}
+		return route
+	}
+	plain, custom, raw, half := typed("a"), typed("b"), typed("c"), typed("d")
+	custom.Handler = func(http.ResponseWriter, *http.Request) {}
+	raw.IncludeRawBody = true
+	half.ResponseType = nil
+
+	entries := BuildRouteCatalog([]registry.HTTPRoute{plain, custom, raw, half}).Routes
+	if len(entries) != 4 {
+		t.Fatalf("routes=%d want 4", len(entries))
+	}
+	if got := entries[0].Request; got == nil || *got != (RouteMessage{File: "google/protobuf/timestamp.proto", Name: "Timestamp"}) {
+		t.Errorf("request=%+v", got)
+	}
+	if got := entries[0].Response; got == nil || *got != (RouteMessage{File: "google/protobuf/struct.proto", Name: "Struct"}) {
+		t.Errorf("response=%+v", got)
+	}
+	for _, entry := range entries[1:] {
+		if entry.Request != nil || entry.Response != nil {
+			t.Errorf("%s must not offer protobuf: %+v %+v", entry.EventType, entry.Request, entry.Response)
+		}
+	}
+}
 
 func TestBuildRouteCatalog_ProjectsAndSorts(t *testing.T) {
 	t.Parallel()

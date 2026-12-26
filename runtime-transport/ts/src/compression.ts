@@ -28,6 +28,10 @@ const ENCODINGS_BY_ID = new Map<number, RuntimeCompressionEncoding>(
   Object.entries(ENCODING_IDS).map(([encoding, id]) => [id, encoding as RuntimeCompressionEncoding])
 );
 
+const SAMPLED_ABOVE_BYTES = 256 * 1024;
+const SAMPLE_BYTES = 16 * 1024;
+const SAMPLE_WORTH_IT = 0.95;
+
 const DEFAULT_PREFERRED: RuntimeCompressionEncoding[] = ["br", "gzip", "deflate", "identity"];
 
 export const compressRuntimeBytes = async (
@@ -39,9 +43,21 @@ export const compressRuntimeBytes = async (
     return { bytes, encoding: "identity", rawLength: bytes.byteLength };
   }
 
+  // A photo or a PDF is already compressed. A sample shows that much sooner than the whole file.
+  const sample = bytes.byteLength > SAMPLED_ABOVE_BYTES ? middleOf(bytes, SAMPLE_BYTES) : undefined;
+
   for (const encoding of options.preferred ?? DEFAULT_PREFERRED) {
     if (encoding === "identity") {
       return { bytes, encoding: "identity", rawLength: bytes.byteLength };
+    }
+    if (sample) {
+      const probe = await tryCompress(sample, encoding);
+      if (!probe) {
+        continue;
+      }
+      if (probe.byteLength > SAMPLE_BYTES * SAMPLE_WORTH_IT) {
+        break;
+      }
     }
     const compressed = await tryCompress(bytes, encoding);
     if (compressed && compressed.byteLength < bytes.byteLength) {
@@ -182,6 +198,11 @@ export const supportedRuntimeCompressionEncodings = (): RuntimeCompressionEncodi
   }
   encodings.push("identity");
   return Array.from(new Set(encodings));
+};
+
+const middleOf = (bytes: Uint8Array, size: number): Uint8Array => {
+  const start = (bytes.byteLength - size) >> 1;
+  return bytes.subarray(start, start + size);
 };
 
 const tryCompress = async (bytes: Uint8Array, encoding: RuntimeCompressionEncoding): Promise<Uint8Array | null> => {

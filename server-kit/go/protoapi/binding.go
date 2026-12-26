@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
+	"strings"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -208,8 +210,211 @@ func (b Binding) ResponseFromObject(payload extension.Object) (proto.Message, er
 	return msg, nil
 }
 
+// DecodeRequestFields decodes protobuf bytes to an object of the fields that the caller set.
+// A field at its default is absent, because protobuf does not send it.
+// Mark a field optional when a handler must tell "empty" from "not sent".
+func (b Binding) DecodeRequestFields(payload []byte) (extension.Object, error) {
+	msg, err := b.NewRequest()
+	if err != nil {
+		return nil, err
+	}
+	if err := proto.Unmarshal(payload, msg); err != nil {
+		return nil, err
+	}
+	fields := setFieldsToObject(msg.ProtoReflect())
+	// The handler gets request metadata from the context, as it does for a JSON request.
+	if metadata := metadataFieldDescriptor(msg); metadata != nil && metadata.Message().FullName() == "foundation.v1.Metadata" {
+		delete(fields, "metadata")
+	}
+	for name, value := range fields {
+		fields[name] = wholeNumbers(value)
+	}
+	return fields, nil
+}
+
+// wholeNumbers turns 5.0 into the integer 5. A browser writes both as 5 in JSON, so a handler that reads
+// integers, or prints a number, gets the same value in both formats.
+func wholeNumbers(value extension.Value) extension.Value {
+	if number, ok := value.FloatValue(); ok {
+		if number == math.Trunc(number) && number >= math.MinInt64 && number < math.MaxInt64 {
+			return extension.Int(int64(number))
+		}
+		return value
+	}
+	if object, ok := value.ObjectView(); ok {
+		for name, item := range object {
+			object[name] = wholeNumbers(item)
+		}
+		return extension.ObjectValueOwned(object)
+	}
+	if items, ok := value.ListValue(); ok {
+		out := make([]extension.Value, len(items))
+		for i, item := range items {
+			out[i] = wholeNumbers(item)
+		}
+		return extension.List(out)
+	}
+	return value
+}
+
+// EncodeResponseFields encodes an answer object as the response message.
+// It is an error when protobuf would lose something: an unknown field, a value of another type,
+// or null in a field that cannot be null.
+func (b Binding) EncodeResponseFields(payload extension.Object) ([]byte, error) {
+	msg, err := b.NewResponse()
+	if err != nil {
+		return nil, err
+	}
+	if err := checkNulls(msg.ProtoReflect().Descriptor(), payload); err != nil {
+		return nil, err
+	}
+	if err := objectIntoMessage(msg.ProtoReflect(), payload, true); err != nil {
+		return nil, err
+	}
+	return b.EncodeResponseBytes(msg)
+}
+
+// ResponseHas reports whether the response message has a field with this protobuf name.
+func (b Binding) ResponseHas(name string) bool {
+	msg, err := b.NewResponse()
+	return err == nil && msg.ProtoReflect().Descriptor().Fields().ByName(protoreflect.Name(name)) != nil
+}
+
+// AnswerDifferences lists what a caller of the protobuf format would see that a JSON caller would not.
+// Use it in tests of an object handler that has a binding. An empty result means both callers see the same.
+func (b Binding) AnswerDifferences(payload extension.Object) []string {
+	encoded, err := b.EncodeResponseFields(payload)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	msg, err := b.NewResponse()
+	if err != nil {
+		return []string{err.Error()}
+	}
+	if err := proto.Unmarshal(encoded, msg); err != nil {
+		return []string{err.Error()}
+	}
+	differences := objectDifferences("", payload, messageToObject(msg.ProtoReflect()))
+	sort.Strings(differences)
+	return differences
+}
+
+func objectDifferences(path string, want, got extension.Object) []string {
+	var out []string
+	for key, value := range got {
+		original, sent := want[key]
+		at := strings.TrimPrefix(path+"."+key, ".")
+		if !sent {
+			// An absent message, an empty list, and null all read as "nothing" in both formats.
+			if value.Kind() != extension.KindNull && value.Kind() != extension.KindList &&
+				value.Kind() != extension.KindObject {
+				out = append(out, fmt.Sprintf("%s is absent in JSON and %v in protobuf", at, value.Interface()))
+			}
+			continue
+		}
+		out = append(out, valueDifferences(at, original, value)...)
+	}
+	return out
+}
+
+func valueDifferences(at string, want, got extension.Value) []string {
+	if object, ok := want.ObjectValue(); ok {
+		decoded, _ := got.ObjectValue()
+		return objectDifferences(at, object, decoded)
+	}
+	if items, ok := want.ListValue(); ok {
+		var out []string
+		decoded, _ := got.ListValue()
+		for i := range min(len(items), len(decoded)) {
+			out = append(out, valueDifferences(at+"[]", items[i], decoded[i])...)
+		}
+		return out
+	}
+	if want.Kind() == extension.KindNull && got.Kind() == extension.KindList {
+		return nil
+	}
+	want, got = wholeNumbers(want), wholeNumbers(got)
+	if fmt.Sprint(want.Interface()) != fmt.Sprint(got.Interface()) {
+		return []string{fmt.Sprintf("%s is %v in JSON and %v in protobuf", at, want.Interface(), got.Interface())}
+	}
+	return nil
+}
+
+// checkNulls refuses null where the message would turn it into zero, false, or empty text.
+func checkNulls(message protoreflect.MessageDescriptor, payload extension.Object) error {
+	for key, value := range payload {
+		field := message.Fields().ByJSONName(key)
+		if field == nil {
+			field = message.Fields().ByName(protoreflect.Name(key))
+		}
+		if field == nil {
+			return fmt.Errorf("unknown protobuf field %q", key)
+		}
+		if value.Kind() == extension.KindNull {
+			if !field.HasPresence() && !field.IsList() && !field.IsMap() {
+				return fmt.Errorf("field %q is null, but the message does not mark it optional", key)
+			}
+			continue
+		}
+		if field.Kind() != protoreflect.MessageKind || field.IsMap() {
+			continue
+		}
+		if isFreeForm(field.Message()) {
+			continue
+		}
+		if object, ok := value.ObjectValue(); ok {
+			if err := checkNulls(field.Message(), object); err != nil {
+				return fmt.Errorf("%s: %w", key, err)
+			}
+		}
+		if items, ok := value.ListValue(); ok {
+			for _, item := range items {
+				if object, ok := item.ObjectValue(); ok {
+					if err := checkNulls(field.Message(), object); err != nil {
+						return fmt.Errorf("%s: %w", key, err)
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func setFieldsToObject(msg protoreflect.Message) extension.Object {
+	out := extension.Object{}
+	msg.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
+		name := string(field.Name())
+		message := field.Kind() == protoreflect.MessageKind || field.Kind() == protoreflect.GroupKind
+		switch {
+		case field.IsMap():
+			out[name] = mapToExtension(field.MapValue(), value.Map())
+		case field.IsList() && message:
+			items := make([]extension.Value, value.List().Len())
+			for i := range items {
+				items[i] = setMessageToValue(value.List().Get(i).Message())
+			}
+			out[name] = extension.List(items)
+		case field.IsList():
+			out[name] = listToExtension(field, value.List())
+		case message:
+			out[name] = setMessageToValue(value.Message())
+		default:
+			out[name] = protoValueToExtension(field, value)
+		}
+		return true
+	})
+	return out
+}
+
+func setMessageToValue(msg protoreflect.Message) extension.Value {
+	if isFreeForm(msg.Descriptor()) {
+		return freeFormToValue(msg.Interface())
+	}
+	return extension.ObjectValueOwned(setFieldsToObject(msg))
+}
+
 // MessageToObject converts msg to an extension.Object with protobuf field names.
-// A field that tracks presence is null when it is not set. Map fields are left out.
+// A field that tracks presence is null when it is not set. An empty list or map stays empty.
 func MessageToObject(msg proto.Message) (extension.Object, error) {
 	if msg == nil {
 		return extension.Object{}, nil
@@ -302,22 +507,18 @@ func metadataFieldDescriptorForMessage(msg protoreflect.Message) protoreflect.Fi
 }
 
 func setFieldValue(msg protoreflect.Message, field protoreflect.FieldDescriptor, value extension.Value, strictUnknown bool) error {
-	if field.IsMap() {
-		return errors.New("map protobuf fields are not supported by typed object binding yet")
-	}
 	if value.Kind() == extension.KindNull {
 		msg.Clear(field)
 		return nil
+	}
+	if field.IsMap() {
+		return setMapValue(msg, field, value, strictUnknown)
 	}
 	if field.IsList() {
 		return setListValue(msg, field, value, strictUnknown)
 	}
 	if field.Kind() == protoreflect.MessageKind || field.Kind() == protoreflect.GroupKind {
-		object, ok := value.ObjectValue()
-		if !ok {
-			return errors.New("expected object")
-		}
-		return objectIntoMessage(msg.Mutable(field).Message(), object, strictUnknown)
+		return valueIntoMessage(msg.Mutable(field).Message(), value, strictUnknown)
 	}
 	converted, err := scalarToProtoValue(field, value)
 	if err != nil {
@@ -334,27 +535,78 @@ func setListValue(msg protoreflect.Message, field protoreflect.FieldDescriptor, 
 		return errors.New("expected list")
 	}
 	list := msg.NewField(field).List()
+	newElement := list.NewElement
 	for i, item := range items {
-		if field.Message() == nil {
-			converted, err := scalarToProtoValue(field, item)
-			if err != nil {
-				return fmt.Errorf("item %d: %w", i, err)
-			}
-			list.Append(converted)
-			continue
-		}
-		object, ok := item.ObjectView()
-		if !ok {
-			return fmt.Errorf("item %d: expected object", i)
-		}
-		element := list.NewElement()
-		if err := objectIntoMessage(element.Message(), object, strictUnknown); err != nil {
+		element, err := elementToProtoValue(field, item, newElement, strictUnknown)
+		if err != nil {
 			return fmt.Errorf("item %d: %w", i, err)
 		}
 		list.Append(element)
 	}
 	msg.Set(field, protoreflect.ValueOfList(list))
 	return nil
+}
+
+// setMapValue replaces the map in field. It changes nothing when an entry is not valid.
+func setMapValue(msg protoreflect.Message, field protoreflect.FieldDescriptor, value extension.Value, strictUnknown bool) error {
+	entries, ok := value.ObjectView()
+	if !ok {
+		return errors.New("expected object")
+	}
+	out := msg.NewField(field).Map()
+	newValue := out.NewValue
+	for name, item := range entries {
+		key, err := mapKeyFromName(field.MapKey(), name)
+		if err != nil {
+			return fmt.Errorf("key %q: %w", name, err)
+		}
+		if out.Has(key) {
+			return fmt.Errorf("key %q: the same key is there twice", name)
+		}
+		element, err := elementToProtoValue(field.MapValue(), item, newValue, strictUnknown)
+		if err != nil {
+			return fmt.Errorf("key %q: %w", name, err)
+		}
+		out.Set(key, element)
+	}
+	msg.Set(field, protoreflect.ValueOfMap(out))
+	return nil
+}
+
+// elementToProtoValue converts one list item or map value. newElement makes an empty message.
+func elementToProtoValue(field protoreflect.FieldDescriptor, item extension.Value, newElement func() protoreflect.Value, strictUnknown bool) (protoreflect.Value, error) {
+	if field.Message() == nil {
+		return scalarToProtoValue(field, item)
+	}
+	element := newElement()
+	return element, valueIntoMessage(element.Message(), item, strictUnknown)
+}
+
+func valueIntoMessage(msg protoreflect.Message, value extension.Value, strictUnknown bool) error {
+	if isFreeForm(msg.Descriptor()) {
+		return freeFormFromValue(msg.Interface(), value)
+	}
+	object, ok := value.ObjectView()
+	if !ok {
+		return errors.New("expected object")
+	}
+	return objectIntoMessage(msg, object, strictUnknown)
+}
+
+// mapKeyFromName reads a map key. JSON has only text keys, so a number or a bool arrives as text.
+func mapKeyFromName(field protoreflect.FieldDescriptor, name string) (protoreflect.MapKey, error) {
+	value := extension.String(name)
+	if field.Kind() == protoreflect.BoolKind {
+		if name != "true" && name != "false" {
+			return protoreflect.MapKey{}, errors.New("expected true or false")
+		}
+		value = extension.Bool(name == "true")
+	}
+	key, err := scalarToProtoValue(field, value)
+	if err != nil {
+		return protoreflect.MapKey{}, err
+	}
+	return key.MapKey(), nil
 }
 
 func scalarToProtoValue(field protoreflect.FieldDescriptor, value extension.Value) (protoreflect.Value, error) {
@@ -502,8 +754,7 @@ func messageToObject(msg protoreflect.Message) extension.Object {
 		name := string(field.Name())
 		switch {
 		case field.IsMap():
-			// Maps are not supported. DecodeRequestObject refuses them.
-			continue
+			out[name] = mapToExtension(field.MapValue(), msg.Get(field).Map())
 		case field.IsList():
 			out[name] = listToExtension(field, msg.Get(field).List())
 		case field.HasPresence() && !msg.Has(field):
@@ -522,6 +773,16 @@ func listToExtension(field protoreflect.FieldDescriptor, list protoreflect.List)
 		items[i] = protoValueToExtension(field, list.Get(i))
 	}
 	return extension.List(items)
+}
+
+// mapToExtension writes keys as text, as protobuf JSON does.
+func mapToExtension(value protoreflect.FieldDescriptor, entries protoreflect.Map) extension.Value {
+	out := make(extension.Object, entries.Len())
+	entries.Range(func(key protoreflect.MapKey, item protoreflect.Value) bool {
+		out[key.String()] = protoValueToExtension(value, item)
+		return true
+	})
+	return extension.ObjectValueOwned(out)
 }
 
 func protoValueToExtension(field protoreflect.FieldDescriptor, value protoreflect.Value) extension.Value {
@@ -549,6 +810,9 @@ func protoValueToExtension(field protoreflect.FieldDescriptor, value protoreflec
 	case protoreflect.MessageKind, protoreflect.GroupKind:
 		if !value.Message().IsValid() {
 			return extension.Null()
+		}
+		if isFreeForm(value.Message().Descriptor()) {
+			return freeFormToValue(value.Message().Interface())
 		}
 		return extension.ObjectValue(messageToObject(value.Message()))
 	default:

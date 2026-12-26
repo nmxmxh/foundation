@@ -179,8 +179,8 @@ export class BrowserRuntimeHost {
       },
       ovrt_get_now: () => Date.now(),
       ovrt_fill_random: (ptr: number, len: number) => {
-        const slice = this.getMemoryView(ptr, len);
-        crypto.getRandomValues(slice);
+        // A browser refuses to fill shared memory, so fill a copy.
+        this.getMemoryView(ptr, len).set(crypto.getRandomValues(new Uint8Array(len)));
       },
     };
 

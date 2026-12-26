@@ -19,3 +19,7 @@
 #
 # airplane: ## Run the airplane workflow for this app
 # 	@echo "running airplane..."
+
+# Commands travel as protobuf in both directions. The browser needs the encoders,
+# and `make communication-contracts` then writes frontend/src/generated/runtimeCodecs.ts.
+TS_PROTO_OPT := esModuleInterop=true,forceLong=string,useOptionals=messages,outputJsonMethods=false,outputClientImpl=false

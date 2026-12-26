@@ -1,9 +1,14 @@
 package httpapi
 
 import (
+	"net/http"
 	"testing"
 
+	foundationpb "github.com/nmxmxh/ovasabi_foundation/runtime-transport/go/generated/foundation/v1"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/bootstrap"
+	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/protoapi"
 	"github.com/nmxmxh/ovasabi_foundation/server-kit/go/registry"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestRoutesFromHandlerMapDerivesStableCatalogue(t *testing.T) {
@@ -123,5 +128,45 @@ func TestMergeRoutesKeepsStatedConflictsForValidation(t *testing.T) {
 
 	if len(merged) != 2 {
 		t.Fatalf("routes=%d want both stated routes kept: %+v", len(merged), merged)
+	}
+}
+
+// A typed handler types its route, so its command gets a protobuf codec without a
+// second list of messages.
+func TestRoutesTakeTheMessagesOfTheirTypedHandler(t *testing.T) {
+	const typed, untyped = "order:create:v1:requested", "order:cancel:v1:requested"
+	derived := RoutesFromHandlerMap(map[string]any{
+		" " + typed: bootstrap.TypedHandlerRegistration{Binding: protoapi.Binding{
+			Request:  func() proto.Message { return &foundationpb.RecordMutation{} },
+			Response: func() proto.Message { return &foundationpb.Metadata{} },
+		}},
+		untyped: bootstrap.HandlerFunc(nil),
+	})
+	own := MakeEventRoute("POST", "/v1/orders/import", typed, "", "", "")
+	own.Handler = func(http.ResponseWriter, *http.Request) {}
+
+	for name, tc := range map[string]struct {
+		routes []registry.HTTPRoute
+		want   string
+	}{
+		"derived":               {derived, "RecordMutation"},
+		"stated":                {MergeRoutes(derived, []registry.HTTPRoute{MakeEventRoute("POST", "/v1/orders", typed, "", "", "")}), "RecordMutation"},
+		"reads its own request": {MergeRoutes(derived, []registry.HTTPRoute{own}), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := map[string]string{}
+			for _, entry := range BuildRouteCatalog(tc.routes).Routes {
+				got[entry.EventType] = ""
+				if entry.Request != nil {
+					got[entry.EventType] = entry.Request.Name
+				}
+			}
+			if got[typed] != tc.want || got[untyped] != "" || len(got) != 2 {
+				t.Fatalf("messages by event = %v, want %q for the typed command only", got, tc.want)
+			}
+		})
+	}
+	if request, response := (bootstrap.TypedHandlerRegistration{}).MessageTypes(); request != nil || response != nil {
+		t.Fatal("a registration without a binding has no messages")
 	}
 }

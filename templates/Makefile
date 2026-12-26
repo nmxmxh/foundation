@@ -5,11 +5,10 @@ GO_MODULE := $(shell grep -m1 "^module " go.mod 2>/dev/null | cut -d' ' -f2)
 FOUNDATION_PATH := $(shell grep -m1 "^FOUNDATION_PATH=" .foundation 2>/dev/null | cut -d'=' -f2 | sed 's/\\ / /g')
 PROTO_PATH := api/protos
 
-# ts-proto codegen options. Types only by default: the envelope is protobuf
-# (encoded by @ovasabi/runtime-transport) and domain payloads travel as JSON
-# inside it, so the encoders would be dead weight in the bundle. An app that
-# encodes domain messages itself overrides this in Makefile.local, which is
-# read before this assignment and therefore wins:
+# ts-proto codegen options. This default writes types only, so domain payloads
+# travel as JSON inside the protobuf envelope. A new project turns the encoders
+# on in Makefile.local, which is read before this assignment and therefore wins.
+# runtimeCodecs.ts loads them on first use, so they add little to the first load:
 #
 #   TS_PROTO_OPT := esModuleInterop=true,forceLong=string,useOptionals=messages,outputJsonMethods=false,outputClientImpl=false
 TS_PROTO_OPT ?= esModuleInterop=true,forceLong=string,useOptionals=messages,outputEncodeMethods=false,outputJsonMethods=false,outputClientImpl=false

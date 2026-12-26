@@ -1,5 +1,6 @@
 import { encodeCanonicalJSON } from "./binaryEnvelope";
 import { type JsonRecord } from "./jsonRecord";
+import { CommandRefusedError } from "./refusal";
 export type TransportKind = "postMessage" | "transferable" | "sab" | "native" | "webtransport" | "ws" | "http" | "wasm";
 /** How an envelope payload is encoded on the wire. */
 export type PayloadEncoding = "json" | "protobuf" | "capnp" | "binary";
@@ -26,6 +27,8 @@ export type RuntimeEnvelope<TPayload = JsonRecord> = {
   payload: TPayload;
   payloadEncoding: PayloadEncoding;
   metadata: EnvelopeMetadata;
+  /** The request before it became bytes. HTTP reads the path and the query from it. It is not sent. */
+  fields?: unknown;
 };
 
 /** Maps one event type to its HTTP method and path, the capability it needs, and the transports to try in order. */
@@ -37,6 +40,8 @@ export type RuntimeRoute = {
   permission: "view" | "write" | "admin";
   transportOrder?: TransportKind[];
   deliveryMode?: "stream" | "datagram";
+  /** An accepted exception: this command travels as JSON. The generator sets it from command_exceptions.tsv. */
+  json?: true;
 };
 
 export type TransportDiagnostics = {
@@ -251,7 +256,7 @@ export const createEnvelope = <TPayload>(input: EnvelopeFactoryInput<TPayload>):
 
 export const createProtobufEnvelope = <TPayload>(
   input: EnvelopeFactoryInput<TPayload>,
-  codec: ProtobufCodec<TPayload>
+  codec: Pick<ProtobufCodec<TPayload>, "encode">
 ): RuntimeEnvelope<Uint8Array> => {
   const envelope = createEnvelope({
     ...input,
@@ -260,10 +265,11 @@ export const createProtobufEnvelope = <TPayload>(
   return {
     ...envelope,
     payloadEncoding: "protobuf",
+    fields: input.payload,
   };
 };
 
-export const decodeProtobufPayload = <TPayload>(payload: unknown, codec: ProtobufCodec<TPayload>): TPayload => {
+export const decodeProtobufPayload = <TPayload>(payload: unknown, codec: Pick<ProtobufCodec<TPayload>, "decode">): TPayload => {
   if (payload instanceof Uint8Array) {
     return codec.decode(payload);
   }
@@ -460,6 +466,9 @@ export const createCommandBus = (options: CommandBusOptions) => {
               attempt: index + 1,
               error: lastError.message,
             });
+            if (error instanceof CommandRefusedError) {
+              throw error;
+            }
           }
         }
 
@@ -470,7 +479,7 @@ export const createCommandBus = (options: CommandBusOptions) => {
       }
       // Identical reads in flight share one request: several mounted views
       // asking for the same catalogue at once otherwise fan out N copies.
-      const key = `${normalizedEnvelope.eventType}|${encodeCanonicalJSON(normalizedEnvelope.payload)}`;
+      const key = `${normalizedEnvelope.eventType}|${encodeCanonicalJSON(normalizedEnvelope.fields ?? normalizedEnvelope.payload)}`;
       const pending = inflightReads.get(key);
       if (pending) {
         return pending;
@@ -500,6 +509,7 @@ export * from "./offlineQueue";
 export * from "./projectionCodec";
 export * from "./projectionSource";
 export * from "./realtimeFrame";
+export * from "./refusal";
 export * from "./realtimeDatagram";
 export {
   RealtimeDatagramOffer,

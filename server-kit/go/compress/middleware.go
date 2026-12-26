@@ -174,6 +174,8 @@ func isCompressibleContentType(contentType string) bool {
 	compressible := []string{
 		"application/wasm",
 		"application/json",
+		"application/x-protobuf",
+		"application/protobuf",
 		"text/",
 		"application/javascript",
 		"application/x-capnp",

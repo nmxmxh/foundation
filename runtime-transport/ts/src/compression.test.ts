@@ -59,6 +59,39 @@ describe("runtime transport compression", () => {
     await expect(compressRuntimeBytes(bytes, { enabled: false })).resolves.toMatchObject({ encoding: "identity" });
   });
 
+  it("does not compress all of a large file that is already compressed", async () => {
+    const photo = new Uint8Array(1024 * 1024);
+    for (let i = 0; i < photo.length; i += 65536) {
+      crypto.getRandomValues(photo.subarray(i, i + 65536));
+    }
+    let fed = 0;
+    const Native = globalThis.CompressionStream;
+    vi.stubGlobal(
+      "CompressionStream",
+      class {
+        readable: ReadableStream<Uint8Array>;
+        writable: WritableStream<Uint8Array>;
+        constructor(format: CompressionFormat) {
+          const count = new TransformStream<Uint8Array, Uint8Array>({
+            transform(chunk, controller) {
+              fed += chunk.byteLength;
+              controller.enqueue(chunk);
+            },
+          });
+          this.writable = count.writable;
+          this.readable = count.readable.pipeThrough(new Native(format) as TransformStream<Uint8Array, Uint8Array>);
+        }
+      },
+    );
+    const sent = await compressRuntimeBytes(photo, { enabled: true, preferred: ["gzip"] });
+    expect(sent).toEqual({ bytes: photo, encoding: "identity", rawLength: photo.length });
+    expect(fed).toBeGreaterThan(0);
+    expect(fed).toBeLessThan(64 * 1024);
+
+    const text = new Uint8Array(1024 * 1024).fill(65);
+    expect((await compressRuntimeBytes(text, { enabled: true, preferred: ["gzip"] })).encoding).toBe("gzip");
+  });
+
   it("rejects corrupt compressed payloads and declared raw-length mismatches", async () => {
     if (typeof CompressionStream === "undefined" || typeof DecompressionStream === "undefined") return;
     await expect(decompressRuntimeBytes(new Uint8Array([1, 2, 3]), "gzip")).rejects.toThrow("failed to decompress gzip");

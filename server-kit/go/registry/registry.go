@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -47,6 +48,9 @@ var ErrDuplicateEventType = errors.New("event_type is already registered")
 // no registered handler — a published URL that can only answer 404.
 var ErrRouteWithoutHandler = errors.New("http route has no registered handler")
 
+// registeredMethod has a typed handler, an object handler, or both.
+// With both, the typed handler serves protobuf and the object handler serves JSON.
+// An object handler with a binding serves both formats: see BindMessages.
 type registeredMethod struct {
 	handler      bootstrap.HandlerFunc
 	typedHandler bootstrap.TypedHandlerFunc
@@ -250,6 +254,76 @@ func (r *ServiceRegistry) RegisterTypedWithOptions(eventType string, binding pro
 	return nil
 }
 
+// RegisterTypedWithJSON adds a protobuf handler that keeps an older JSON answer.
+// jsonHandler serves a caller that asks for JSON. handler serves a caller that asks for protobuf.
+// Use it only when outside callers depend on a JSON shape that the message does not have.
+func (r *ServiceRegistry) RegisterTypedWithJSON(eventType string, binding protoapi.Binding, handler bootstrap.TypedHandlerFunc, jsonHandler bootstrap.HandlerFunc, opts ConcurrencyOptions) error {
+	if jsonHandler == nil {
+		return fmt.Errorf("json handler is required for %s", eventType)
+	}
+	if err := r.RegisterTypedWithOptions(eventType, binding, handler, opts); err != nil {
+		return err
+	}
+	if opts.MaxConcurrent <= 0 {
+		opts.MaxConcurrent = 64
+	}
+	wrapped := bootstrap.NewHandlerExecutionController(opts).Wrap(jsonHandler)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	method := r.methods[eventType]
+	method.handler = wrapped
+	r.methods[eventType] = method
+	return nil
+}
+
+// BindMessages gives a registered object handler its protobuf messages, so it serves both formats.
+// JSON callers see no change. A protobuf request reaches the handler as an object of the fields
+// that the caller set. The answer is encoded as the response message.
+//
+// An answer that does not fit the message is sent as JSON and logged as an error, because
+// protobuf would lose the field. Such an entry means that the .proto file is wrong.
+func (r *ServiceRegistry) BindMessages(eventType string, binding protoapi.Binding) error {
+	if err := binding.Validate(); err != nil {
+		return fmt.Errorf("invalid protobuf binding for %s: %w", eventType, err)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	method, ok := r.methods[eventType]
+	if !ok {
+		return fmt.Errorf("%s has no registered handler", eventType)
+	}
+	if method.typedHandler != nil || method.binding != nil {
+		return fmt.Errorf("%s has its messages already", eventType)
+	}
+	method.binding = &binding
+	r.methods[eventType] = method
+	return nil
+}
+
+// BindRoutes gives each object handler the messages that its route names, so both formats are served.
+// It skips a route without messages, a route with its own HTTP handler, and a typed handler.
+func (r *ServiceRegistry) BindRoutes(routes []HTTPRoute) error {
+	for _, route := range routes {
+		if route.Handler != nil || route.RequestType == nil || route.ResponseType == nil {
+			continue
+		}
+		r.mu.RLock()
+		method, registered := r.methods[route.EventType]
+		r.mu.RUnlock()
+		if !registered || method.binding != nil {
+			continue
+		}
+		request, response := route.RequestType.ProtoReflect().Type(), route.ResponseType.ProtoReflect().Type()
+		if err := r.BindMessages(route.EventType, protoapi.Binding{
+			Request:  func() proto.Message { return request.New().Interface() },
+			Response: func() proto.Message { return response.New().Interface() },
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // VerifyRoutes reports advertised HTTP routes that have no registered handler.
 //
 // This closes the other half of the same seam. A project declares its HTTP
@@ -424,7 +498,7 @@ func (r *ServiceRegistry) dispatchEnvelope(ctx context.Context, payload []byte) 
 		})
 	}
 
-	if method.typedHandler != nil && method.binding != nil {
+	if method.servesTyped(env.PayloadEncoding) {
 		req, pooled, err := method.decodeRequest(env.PayloadEncoding, payloadObject, env.PayloadBytes, metaObject)
 		if err != nil {
 			r.log.ErrorContext(ctx, "failed to decode typed payload", "event_type", env.EventType, "error", err)
@@ -438,10 +512,17 @@ func (r *ServiceRegistry) dispatchEnvelope(ctx context.Context, payload []byte) 
 		return
 	}
 
-	// Legacy map-based handler
+	// Object handler
 	if env.PayloadEncoding == protoapi.PayloadEncodingProtobuf {
-		r.log.ErrorContext(ctx, "handler does not support protobuf payload dispatch", "event_type", env.EventType)
-		return
+		if method.binding == nil {
+			r.log.ErrorContext(ctx, "handler does not support protobuf payload dispatch", "event_type", env.EventType)
+			return
+		}
+		payloadObject, err = method.binding.DecodeRequestFields(env.PayloadBytes)
+		if err != nil {
+			r.log.ErrorContext(ctx, "failed to decode protobuf payload", "event_type", env.EventType, "error", err)
+			return
+		}
 	}
 	_, err = method.handler(ctx, payloadObject)
 	if err != nil && r.handler != nil {
@@ -499,8 +580,8 @@ func (r *ServiceRegistry) DispatchInput(ctx context.Context, eventType string, i
 		})
 	}
 
-	if method.typedHandler != nil && method.binding != nil {
-		input.ResponseEncoding = normalizeResponseEncoding(input.ResponseEncoding, input.PayloadEncoding)
+	input.ResponseEncoding = normalizeResponseEncoding(input.ResponseEncoding, input.PayloadEncoding)
+	if method.servesTyped(input.ResponseEncoding) {
 		request, pooled, err := method.decodeRequest(input.PayloadEncoding, input.Payload, input.PayloadBytes, input.Metadata)
 		if err != nil {
 			return DispatchResult{}, true, domainerr.Validation("invalid_payload", err.Error()).WithCause(err)
@@ -534,9 +615,15 @@ func (r *ServiceRegistry) DispatchInput(ctx context.Context, eventType string, i
 		return result, true, nil
 	}
 
-	input.ResponseEncoding = normalizeEncoding(input.ResponseEncoding)
 	if input.PayloadEncoding == protoapi.PayloadEncodingProtobuf {
-		return DispatchResult{}, true, fmt.Errorf("handler %q does not support protobuf payload dispatch", eventType)
+		if method.binding == nil {
+			return DispatchResult{}, true, fmt.Errorf("handler %q does not support protobuf payload dispatch", eventType)
+		}
+		fields, err := method.binding.DecodeRequestFields(input.PayloadBytes)
+		if err != nil {
+			return DispatchResult{}, true, domainerr.Validation("invalid_payload", err.Error()).WithCause(err)
+		}
+		input.Payload = fields
 	}
 	response, err := method.handler(ctx, input.Payload)
 	if err != nil {
@@ -557,8 +644,35 @@ func (r *ServiceRegistry) DispatchInput(ctx context.Context, eventType string, i
 	default:
 		// Stream handles (channels) and other handler-owned response objects.
 		result.Stream = response
+		return result, true, nil
+	}
+	if input.ResponseEncoding == protoapi.PayloadEncodingProtobuf && method.binding != nil {
+		payloadBytes, err := method.binding.EncodeResponseFields(withoutLabels(*method.binding, eventType, result.Payload))
+		if err != nil {
+			r.log.ErrorContext(ctx, "answer does not fit its protobuf message, sent as JSON", "event_type", eventType, "error", err)
+			return result, true, nil
+		}
+		result.Payload, result.PayloadBytes, result.PayloadEncoding = nil, payloadBytes, protoapi.PayloadEncodingProtobuf
 	}
 	return result, true, nil
+}
+
+// withoutLabels leaves out the domain, event and state that bootstrap.BuildServiceHandlers adds to every answer,
+// where the message has no field for them. The envelope carries the same facts.
+// Any state other than the added "success" stays, so a message that lacks the field is still reported.
+func withoutLabels(binding protoapi.Binding, eventType string, payload extension.Object) extension.Object {
+	if event, _ := payload.GetString("event"); event != eventType {
+		return payload
+	}
+	out := maps.Clone(payload)
+	for _, label := range []string{"domain", "event", "state"} {
+		value, _ := payload.GetString(label)
+		if (label == "state" && value != "success") || binding.ResponseHas(label) {
+			continue
+		}
+		delete(out, label)
+	}
+	return out
 }
 
 // RegisteredEventTypes returns the registered event types, in no fixed order.
@@ -588,6 +702,12 @@ func normalizeResponseEncoding(value, requestEncoding string) string {
 		return normalizeEncoding(requestEncoding)
 	}
 	return normalizeEncoding(value)
+}
+
+// servesTyped reports whether the typed handler serves a caller that uses encoding.
+func (m registeredMethod) servesTyped(encoding string) bool {
+	return m.typedHandler != nil && m.binding != nil &&
+		(m.handler == nil || normalizeEncoding(encoding) == protoapi.PayloadEncodingProtobuf)
 }
 
 func (m registeredMethod) decodeRequest(encoding string, payload extension.Object, payloadBytes []byte, metadata extension.Object) (proto.Message, bool, error) {

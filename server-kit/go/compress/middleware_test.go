@@ -345,3 +345,25 @@ func TestMiddlewareAllocationBudget(t *testing.T) {
 		})
 	}
 }
+
+// A protobuf answer that is sent raw is larger than the same answer as compressed JSON.
+func TestMiddlewareCompressesProtobuf(t *testing.T) {
+	for _, contentType := range []string{"application/x-protobuf", "application/protobuf"} {
+		payload := bytes.Repeat([]byte("\x0a\x07account\x10\x05"), 100)
+		wrapped := HTTPMiddleware(true, 384, 5)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", contentType)
+			_, _ = w.Write(payload)
+		}))
+		req := httptest.NewRequest(http.MethodGet, "/v1/x", nil)
+		req.Header.Set("Accept-Encoding", "gzip, br")
+		rec := httptest.NewRecorder()
+		wrapped.ServeHTTP(rec, req)
+		if got := rec.Header().Get("Content-Encoding"); got != "br" {
+			t.Fatalf("%s: Content-Encoding = %q, want br", contentType, got)
+		}
+		decoded, err := DecompressWithEncoding(rec.Body.Bytes(), "br")
+		if err != nil || !bytes.Equal(decoded, payload) {
+			t.Fatalf("%s: the decoded answer differs, err %v", contentType, err)
+		}
+	}
+}

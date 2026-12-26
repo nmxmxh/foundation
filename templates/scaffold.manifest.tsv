@@ -96,9 +96,7 @@ templates/frontend/src/components/ui/Button.tsx	{{FRONTEND_ROOT}}/src/components
 templates/frontend/src/components/ui/Input.tsx	{{FRONTEND_ROOT}}/src/components/ui/Input.tsx	full,frontend	always	create
 templates/frontend/src/components/ui/index.ts	{{FRONTEND_ROOT}}/src/components/ui/index.ts	full,frontend	always	create
 templates/frontend/src/features/.gitkeep	{{FRONTEND_ROOT}}/src/features/.gitkeep	full,frontend	always	create
-templates/frontend/src/hooks/useApi.ts	{{FRONTEND_ROOT}}/src/hooks/useApi.ts	full,frontend	always	create
 templates/frontend/src/hooks/useIdleLogout.ts	{{FRONTEND_ROOT}}/src/hooks/useIdleLogout.ts	full,frontend	always	create
-templates/frontend/src/lib/api.ts	{{FRONTEND_ROOT}}/src/lib/api.ts	full,frontend	always	create
 templates/frontend/src/lib/serviceWorker.ts	{{FRONTEND_ROOT}}/src/lib/serviceWorker.ts	full,frontend	always	create
 templates/frontend/src/lib/sessionActivity.ts	{{FRONTEND_ROOT}}/src/lib/sessionActivity.ts	full,frontend	always	create
 templates/frontend/src/lib/timestamp.ts	{{FRONTEND_ROOT}}/src/lib/timestamp.ts	full,frontend	always	create

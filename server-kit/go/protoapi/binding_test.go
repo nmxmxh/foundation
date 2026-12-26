@@ -938,7 +938,7 @@ func BenchmarkEncodeResponseBytes_Arena(b *testing.B) {
 	}
 }
 
-// presenceDescriptor describes a message with lists, a oneof and a map.
+// presenceDescriptor describes a message with lists, a oneof and maps.
 func presenceDescriptor(t *testing.T) protoreflect.MessageDescriptor {
 	t.Helper()
 	repeated := func(name string, num int32, typ descriptorpb.FieldDescriptorProto_Type, typeName string) *descriptorpb.FieldDescriptorProto {
@@ -953,6 +953,14 @@ func presenceDescriptor(t *testing.T) protoreflect.MessageDescriptor {
 		field.OneofIndex = proto.Int32(0)
 		return field
 	}
+	entry := func(name string, key descriptorpb.FieldDescriptorProto_Type, value *descriptorpb.FieldDescriptorProto) *descriptorpb.DescriptorProto {
+		return &descriptorpb.DescriptorProto{
+			Name: new(name), Field: []*descriptorpb.FieldDescriptorProto{scalarField("key", 1, key), value},
+			Options: &descriptorpb.MessageOptions{MapEntry: new(true)},
+		}
+	}
+	item := scalarField("value", 2, descriptorpb.FieldDescriptorProto_TYPE_MESSAGE)
+	item.TypeName = new(".presence.Item")
 	file := &descriptorpb.FileDescriptorProto{
 		Name: new("presence.proto"), Package: new("presence"), Syntax: new("proto3"),
 		MessageType: []*descriptorpb.DescriptorProto{
@@ -971,15 +979,18 @@ func presenceDescriptor(t *testing.T) protoreflect.MessageDescriptor {
 					repeated("items", 1, descriptorpb.FieldDescriptorProto_TYPE_MESSAGE, ".presence.Item"),
 					repeated("tags", 2, descriptorpb.FieldDescriptorProto_TYPE_STRING, ""),
 					repeated("labels", 3, descriptorpb.FieldDescriptorProto_TYPE_MESSAGE, ".presence.Order.LabelsEntry"),
+					repeated("counts", 4, descriptorpb.FieldDescriptorProto_TYPE_MESSAGE, ".presence.Order.CountsEntry"),
+					repeated("flags", 5, descriptorpb.FieldDescriptorProto_TYPE_MESSAGE, ".presence.Order.FlagsEntry"),
+					repeated("parts", 6, descriptorpb.FieldDescriptorProto_TYPE_MESSAGE, ".presence.Order.PartsEntry"),
+					repeated("sizes", 7, descriptorpb.FieldDescriptorProto_TYPE_MESSAGE, ".presence.Order.SizesEntry"),
 				},
-				NestedType: []*descriptorpb.DescriptorProto{{
-					Name: new("LabelsEntry"),
-					Field: []*descriptorpb.FieldDescriptorProto{
-						scalarField("key", 1, descriptorpb.FieldDescriptorProto_TYPE_STRING),
-						scalarField("value", 2, descriptorpb.FieldDescriptorProto_TYPE_STRING),
-					},
-					Options: &descriptorpb.MessageOptions{MapEntry: new(true)},
-				}},
+				NestedType: []*descriptorpb.DescriptorProto{
+					entry("LabelsEntry", descriptorpb.FieldDescriptorProto_TYPE_STRING, scalarField("value", 2, descriptorpb.FieldDescriptorProto_TYPE_STRING)),
+					entry("CountsEntry", descriptorpb.FieldDescriptorProto_TYPE_INT32, scalarField("value", 2, descriptorpb.FieldDescriptorProto_TYPE_INT64)),
+					entry("FlagsEntry", descriptorpb.FieldDescriptorProto_TYPE_BOOL, scalarField("value", 2, descriptorpb.FieldDescriptorProto_TYPE_STRING)),
+					entry("PartsEntry", descriptorpb.FieldDescriptorProto_TYPE_STRING, item),
+					entry("SizesEntry", descriptorpb.FieldDescriptorProto_TYPE_UINT64, scalarField("value", 2, descriptorpb.FieldDescriptorProto_TYPE_DOUBLE)),
+				},
 			},
 		},
 	}
@@ -1019,12 +1030,8 @@ func TestListsRoundTripAndKeepAbsentValuesAbsent(t *testing.T) {
 	if tags, _ := out["tags"].ListValue(); len(tags) != 2 {
 		t.Fatalf("tags = %v", tags)
 	}
-	if _, present := out["labels"]; present {
-		t.Fatal("maps are not supported and must stay out")
-	}
 
 	again := dynamicpb.NewMessage(order.Descriptor())
-	delete(out, "labels")
 	if err := objectIntoMessage(again, out, true); err != nil {
 		t.Fatalf("decode the encoded object: %v", err)
 	}
@@ -1039,19 +1046,69 @@ func TestListsRoundTripAndKeepAbsentValuesAbsent(t *testing.T) {
 	}
 }
 
-func TestListsRejectInvalidItems(t *testing.T) {
+// JSON must say the same as binary protobuf, so a map field may not disappear.
+func TestMapsRoundTripThroughJSON(t *testing.T) {
+	order := dynamicpb.NewMessage(presenceDescriptor(t))
+	in := protoObject(t, map[string]any{
+		"labels": map[string]any{"colour": "red", "": "no name"},
+		"counts": map[string]any{"-7": 0, "2147483647": 9007199254740993},
+		"flags":  map[string]any{"true": "on", "false": "off"},
+		"parts":  map[string]any{"a": map[string]any{"name": "wheel", "amount": 0}, "b": map[string]any{}},
+		"sizes":  map[string]any{"18446744073709551615": 1.5},
+	})
+	if err := objectIntoMessage(order, in, true); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	text, err := messageToObject(order).MarshalJSON()
+	if err != nil {
+		t.Fatalf("MarshalJSON: %v", err)
+	}
+	object, err := extension.ObjectFromJSON(text)
+	if err != nil {
+		t.Fatalf("ObjectFromJSON: %v", err)
+	}
+	again := dynamicpb.NewMessage(order.Descriptor())
+	if err := objectIntoMessage(again, object, true); err != nil {
+		t.Fatalf("decode %s: %v", text, err)
+	}
+	if !proto.Equal(order, again) {
+		t.Fatalf("round trip changed the message: %v != %v", again, order)
+	}
+	parts, _ := object["parts"].ObjectValue()
+	wheel, _ := parts["a"].ObjectValue()
+	if v, ok := wheel["amount"].IntValue(); !ok || v != 0 {
+		t.Fatalf("a zero in a map must stay zero: %s", text)
+	}
+
+	if err := objectIntoMessage(again, extension.Object{"labels": extension.Null()}, true); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	if labels, ok := messageToObject(again)["labels"].ObjectValue(); !ok || len(labels) != 0 {
+		t.Fatalf("an empty map must stay an object: (%v,%v)", labels, ok)
+	}
+}
+
+func TestListsAndMapsRejectInvalidItems(t *testing.T) {
 	for name, payload := range map[string]map[string]any{
 		"scalar in a message list": {"items": []any{"x"}},
 		"unknown field in an item": {"items": []any{map[string]any{"nope": 1}}},
 		"wrong scalar type":        {"tags": []any{"ok", 5}},
-		"map field":                {"labels": map[string]any{"a": "b"}},
+		"list for a map":           {"labels": []any{"a"}},
+		"wrong value type":         {"labels": map[string]any{"a": "b", "c": 5}},
+		"null value":               {"labels": map[string]any{"a": nil}},
+		"key that is no number":    {"counts": map[string]any{"one": 1}},
+		"key that is too large":    {"counts": map[string]any{"2147483648": 1}},
+		"one key in two forms":     {"counts": map[string]any{"1": 1, "01": 2}},
+		"key that is no bool":      {"flags": map[string]any{"yes": "x"}},
+		"scalar in a message map":  {"parts": map[string]any{"a": "x"}},
+		"unknown field in a part":  {"parts": map[string]any{"a": map[string]any{"nope": 1}}},
 	} {
 		order := dynamicpb.NewMessage(presenceDescriptor(t))
 		if err := objectIntoMessage(order, protoObject(t, payload), true); err == nil {
 			t.Errorf("%s: expected an error", name)
 		}
 		if proto.Size(order) != 0 {
-			t.Errorf("%s: a refused list must not change the message", name)
+			t.Errorf("%s: a refused value must not change the message", name)
 		}
 	}
 }

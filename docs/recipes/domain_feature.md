@@ -150,7 +150,7 @@ Wire the new service in `internal/bootstrap/services.go` in three places:
 
 1. Add the service field to `Services`.
 2. Merge `s.Order.GetTypedHandlers()` into the typed handler map (never discard `registry.ErrDuplicateEventType`).
-3. Append `order.GetHTTPRoutes()` into `HTTPRoutes()` so both `cmd/server` and `cmd/docgen` read one catalogue.
+3. Return `httpapi.MergeRoutes(httpapi.RoutesFromHandlerMap(s.AllHandlers()), order.GetHTTPRoutes())` from `HTTPRoutes()`. Both `cmd/server` and `cmd/docgen` then read one catalogue, and each route takes the message types of its typed handler. A route without them has no protobuf codec, and `make check-contract-drift` fails.
 
 **CAUTION**: Advertising a route without registering its handler fails server boot. Registering two handlers under one event name returns `registry.ErrDuplicateEventType`.
 
@@ -160,7 +160,7 @@ Wire the new service in `internal/bootstrap/services.go` in three places:
 
 Create `frontend/src/features/<domain>/`:
 
-- Dispatch commands through the generated route registry and `@ovasabi/runtime-transport` (`createAppRuntime`, `createCommandBus`).
+- Dispatch commands through `createAppRuntime` from `@ovasabi/runtime-transport`, with `createAppRouteRegistry()` and `runtimeCodecs` from `frontend/src/generated/`. Commands travel as protobuf.
 - Wrap UI primitives from `@ovasabi/ui-minimal` (`MinimalButton`, `MinimalInput`) and tokens from `@ovasabi/ui-minimal/tokens`.
 - Compare timestamps with numeric helpers from `@ovasabi/frontend-kit` (never `created_at.localeCompare(...)`).
 - Never construct `MutationObserver` or open raw `new WebSocket(...)` in feature components.
